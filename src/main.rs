@@ -8,6 +8,7 @@ use pqc_anything::report::cbom::{
     cbom, check_output_target, check_pcap_output_target, pcap_cbom, probe_cbom,
 };
 use pqc_anything::report::{json, sarif::sarif, text};
+use pqc_anything::rules;
 use pqc_anything::scan::{load_checked_control, scan};
 use pqc_anything::targets::{add_not_assessed, check_targets};
 use pqc_anything::tree::{open_commit, open_dir, open_on_demand};
@@ -50,6 +51,9 @@ enum Cmd {
         /// Exit 1 when a target date has passed and its target is missed.
         #[arg(long)]
         check_targets: bool,
+        /// Print every rule (id, source, kind, algorithm) instead of scanning.
+        #[arg(long, conflicts_with_all = ["cbom", "check_targets"])]
+        list_rules: bool,
     },
     /// Connect to TLS or SSH endpoints and read the key exchange and signature they use.
     Probe {
@@ -253,6 +257,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         cbom: cbom_file,
         sarif: sarif_file,
         check_targets: check,
+        list_rules,
     } = cli.command
     else {
         unreachable!("`mcp`, `pcap` and `probe` returned above")
@@ -274,6 +279,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         bail!("--cbom and --sarif name the same file; give each its own file");
     }
     let control = load_checked_control(tree.as_ref(), config.as_deref())?;
+    if list_rules {
+        let set = rules::load_rules(&control.user_rules_yaml, &control.ontology)?;
+        emit(
+            &mut std::io::stdout(),
+            &rules::render_list(&rules::list(&set), as_json),
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut r = scan(tree.as_ref(), &control, &as_of);
     if let Some(file) = &cbom_file {
         let text = serde_json::to_string_pretty(&cbom(&r, &control.ontology))? + "\n";
