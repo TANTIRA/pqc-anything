@@ -4,7 +4,7 @@ use pqc_anything::config::is_date;
 use pqc_anything::probe::list::{ListInput, endpoints};
 use pqc_anything::probe::{self, check};
 use pqc_anything::record::today;
-use pqc_anything::report::cbom::{cbom, check_cbom_target};
+use pqc_anything::report::cbom::{cbom, check_cbom_target, probe_cbom};
 use pqc_anything::report::{json, text};
 use pqc_anything::scan::{load_checked_control, scan};
 use pqc_anything::targets::{add_not_assessed, check_targets};
@@ -162,6 +162,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         };
         let mut rows = probe::run(&list, &control, &opts);
         check::add_checks(&mut rows, &control, &as_of);
+        if let Some(file) = &cbom_file {
+            let text = serde_json::to_string_pretty(&probe_cbom(&rows, &as_of))? + "\n";
+            std::fs::write(file, text)
+                .with_context(|| format!("cannot write {}", file.display()))?;
+        }
         let policy = &control.policy.name;
         let out = if as_json {
             json::render_probe(&rows, &as_of, policy)

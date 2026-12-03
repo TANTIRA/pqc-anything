@@ -384,13 +384,134 @@ fn works_without_a_git_repository() {
 }
 
 #[test]
-fn cbom_inside_the_directory_is_refused() {
+fn probe_cbom_inside_the_current_directory_is_refused() {
     let d = tempfile::tempdir().unwrap();
-    let o = run(d.path(), &["--cbom", "out.json", "h.test:443"]);
+    // A listener that must see no connection: the refusal comes before any connect.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    let o = run(d.path(), &["--cbom", "out.json", &addr]);
     assert_eq!(code(&o), 3, "{}", stderr(&o));
     assert!(
         stderr(&o).contains("inside the directory being read"),
         "{}",
         stderr(&o)
+    );
+    assert_eq!(
+        l.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(!d.path().join("out.json").exists());
+}
+
+fn components(b: &Value) -> Vec<(String, Value)> {
+    b["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["name"].as_str().unwrap().to_string(), c.clone()))
+        .collect()
+}
+
+#[test]
+fn probe_cbom_is_written() {
+    let p = ec();
+    let addr = hybrid(&p);
+    let d = dir_with(&p, None);
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("b.json");
+    let args = ["--ca", "ca.pem", "--cbom", file.to_str().unwrap()];
+    let o = run(
+        d.path(),
+        &[&addr.to_string(), args[0], args[1], args[2], args[3]],
+    );
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let text = std::fs::read_to_string(&file).unwrap();
+    let b: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(b["bomFormat"], "CycloneDX");
+    assert_eq!(b["specVersion"], "1.7");
+    let cs = components(&b);
+    let kx = &cs.iter().find(|(n, _)| n == "X25519MLKEM768").unwrap().1;
+    assert_eq!(
+        kx["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"],
+        3
+    );
+    let occ = &kx["evidence"]["occurrences"][0];
+    assert_eq!(occ["location"], format!("tls://{addr}"));
+    assert!(occ.get("line").is_none());
+    let ecdsa = &cs.iter().find(|(n, _)| n == "ECDSA").unwrap().1;
+    assert_eq!(
+        ecdsa["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"],
+        0
+    );
+    // Deterministic: a second run gives the same bytes, apart from nothing (the date is fixed).
+    let file2 = out.path().join("b2.json");
+    let o = run(
+        d.path(),
+        &[
+            &addr.to_string(),
+            "--ca",
+            "ca.pem",
+            "--as-of",
+            "2026-01-01",
+            "--cbom",
+            file2.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let o = run(
+        d.path(),
+        &[
+            &addr.to_string(),
+            "--ca",
+            "ca.pem",
+            "--as-of",
+            "2026-01-01",
+            "--cbom",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        std::fs::read(&file2).unwrap()
+    );
+}
+
+#[test]
+fn probe_cbom_skips_an_error_row_and_reads_ssh() {
+    let d = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("b.json");
+    let dead = dead_addr().to_string();
+    let o = run(
+        d.path(),
+        &[&dead, "--timeout", "100", "--cbom", file.to_str().unwrap()],
+    );
+    // An unread endpoint exits 3, and still gets its CBOM, with no component.
+    assert_eq!(code(&o), 3, "{}", stderr(&o));
+    let b: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(b["components"].as_array().unwrap().is_empty());
+
+    let ssh = ssh_server(
+        b"SSH-2.0-t\r\n",
+        &["mlkem768x25519-sha256", "curve25519-sha256"],
+        &["ssh-ed25519"],
+    );
+    let o = run(
+        d.path(),
+        &["--ssh", &ssh.to_string(), "--cbom", file.to_str().unwrap()],
+    );
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let b: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let cs = components(&b);
+    let k = &cs
+        .iter()
+        .find(|(n, _)| n == "mlkem768x25519-sha256")
+        .unwrap()
+        .1;
+    assert_eq!(
+        k["evidence"]["occurrences"][0]["location"],
+        format!("ssh://{ssh}")
     );
 }

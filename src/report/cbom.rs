@@ -7,6 +7,7 @@
 //! `evidence.occurrences[]` {`location`, `line`}.
 use crate::model::{KeySize, Kind, Primitive};
 use crate::ontology::Ontology;
+use crate::probe::Row;
 use crate::scan::ScanResult;
 use anyhow::bail;
 use serde_json::{Value, json};
@@ -37,49 +38,100 @@ pub fn cbom(r: &ScanResult) -> Value {
     let components: Vec<Value> = groups
         .into_iter()
         .map(|((name, size), places)| {
-            let a = ont.algorithm(name);
-            let primitive = match a.map(|a| (&a.primitive, a.quantum_vulnerable)) {
-                Some((Primitive::KeyEstablishment, true)) => "key-agree",
-                Some((Primitive::KeyEstablishment, false)) => "kem",
-                Some((Primitive::PublicKeyEncryption, _)) => "pke",
-                Some((Primitive::Signature, _)) => "signature",
-                Some((Primitive::Hash, _)) => "hash",
-                Some((Primitive::SymmetricCipher | Primitive::Protocol, _)) => "other",
-                None => "unknown",
-            };
-            let mut props = json!({ "primitive": primitive });
-            if let Some(n) = size {
-                props["parameterSetIdentifier"] = n.to_string().into();
-            }
-            // A quantum-vulnerable algorithm meets no NIST category: the schema's 0.
-            let level = a.and_then(|a| a.category.or(a.quantum_vulnerable.then_some(0)));
-            if let Some(l) = level {
-                props["nistQuantumSecurityLevel"] = l.into();
-            }
-            let occurrences: Vec<Value> = places
+            let occurrences = places
                 .into_iter()
                 .map(|(location, line)| json!({ "location": location, "line": line }))
                 .collect();
-            let bom_ref = match size {
-                Some(n) => format!("crypto/algorithm/{name}/{n}"),
-                None => format!("crypto/algorithm/{name}"),
-            };
-            json!({
-                "type": "cryptographic-asset",
-                "bom-ref": bom_ref,
-                "name": name,
-                "cryptoProperties": { "assetType": "algorithm", "algorithmProperties": props },
-                "evidence": { "occurrences": occurrences },
-            })
+            component(&ont, name, size, occurrences)
         })
         .collect();
+    bom(&r.as_of, components)
+}
+
+/// One component per algorithm a probe observed; occurrences "tls://host:port" or "ssh://host:port".
+pub fn probe_cbom(rows: &[Row], as_of: &str) -> Value {
+    let ont = Ontology::embedded();
+    let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for row in rows {
+        let (scheme, names): (_, Vec<&String>) = match (&row.tls, &row.ssh) {
+            (Some(t), _) => (
+                "tls",
+                [&t.key_exchange.algorithm, &t.signature.algorithm]
+                    .into_iter()
+                    .flatten()
+                    .chain(&t.chain)
+                    .collect(),
+            ),
+            // shortcut: SSH names the ontology does not know are left out, not listed as "unknown".
+            (_, Some(s)) => (
+                "ssh",
+                s.pq_kex
+                    .iter()
+                    .chain(&s.kex)
+                    .chain(&s.host_key)
+                    .filter(|n| ont.algorithm(n).is_some())
+                    .collect(),
+            ),
+            _ => continue,
+        };
+        for n in names {
+            groups
+                .entry(n.clone())
+                .or_default()
+                .insert(format!("{scheme}://{}", row.endpoint));
+        }
+    }
+    let components = groups
+        .iter()
+        .map(|(name, places)| {
+            let occurrences = places.iter().map(|l| json!({ "location": l })).collect();
+            component(&ont, name, None, occurrences)
+        })
+        .collect();
+    bom(as_of, components)
+}
+
+fn component(ont: &Ontology, name: &str, size: Option<u32>, occurrences: Vec<Value>) -> Value {
+    let a = ont.algorithm(name);
+    let primitive = match a.map(|a| (&a.primitive, a.quantum_vulnerable)) {
+        Some((Primitive::KeyEstablishment, true)) => "key-agree",
+        Some((Primitive::KeyEstablishment, false)) => "kem",
+        Some((Primitive::PublicKeyEncryption, _)) => "pke",
+        Some((Primitive::Signature, _)) => "signature",
+        Some((Primitive::Hash, _)) => "hash",
+        Some((Primitive::SymmetricCipher | Primitive::Protocol, _)) => "other",
+        None => "unknown",
+    };
+    let mut props = json!({ "primitive": primitive });
+    if let Some(n) = size {
+        props["parameterSetIdentifier"] = n.to_string().into();
+    }
+    // A quantum-vulnerable algorithm meets no NIST category: the schema's 0.
+    let level = a.and_then(|a| a.category.or(a.quantum_vulnerable.then_some(0)));
+    if let Some(l) = level {
+        props["nistQuantumSecurityLevel"] = l.into();
+    }
+    let bom_ref = match size {
+        Some(n) => format!("crypto/algorithm/{name}/{n}"),
+        None => format!("crypto/algorithm/{name}"),
+    };
+    json!({
+        "type": "cryptographic-asset",
+        "bom-ref": bom_ref,
+        "name": name,
+        "cryptoProperties": { "assetType": "algorithm", "algorithmProperties": props },
+        "evidence": { "occurrences": occurrences },
+    })
+}
+
+fn bom(as_of: &str, components: Vec<Value>) -> Value {
     // No serialNumber (optional in the schema, and a random one would break repeatability); the
     // timestamp is the `--as-of` date.
     json!({
         "bomFormat": "CycloneDX",
         "specVersion": "1.7",
         "version": 1,
-        "metadata": { "timestamp": format!("{}T00:00:00Z", r.as_of) },
+        "metadata": { "timestamp": format!("{as_of}T00:00:00Z") },
         "components": components,
     })
 }
