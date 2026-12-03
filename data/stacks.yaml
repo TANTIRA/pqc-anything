@@ -1,0 +1,69 @@
+# Default key-exchange group lists of each TLS and SSH stack, by version. Every row was read at
+# the URL beside it on 2026-12-03. A version with no row reads `unknown`.
+# `from` is the first version a row holds for; `before` (optional) is the first version it does not.
+# A group list is in preference order; `value_of_list` turns it into a capability value.
+#
+# Left out (not confirmed): Go before 1.18; rustls before 0.23.27 and from 0.24 (no provider is a
+# default feature there); Node 27 and later; OpenSSL 1.1.1 and the base images that ship it
+# (Alpine up to 3.19, Debian 11); OpenSSH before 9.0; Alpine, Debian and Ubuntu releases not listed.
+
+# Go crypto/tls, `defaultCurvePreferences` in src/crypto/tls of the Go source at the tag named.
+# Go 1.27 keeps the 1.26 defaults: its release notes (https://go.dev/doc/go1.27) add MLKEM1024 only
+# as an opt-in, and src/crypto/tls/defaults.go at go1.27.1 enables the same groups by default.
+# GODEBUG tlsmlkem=0 and tlssecpmlkem=0: https://go.dev/doc/godebug
+go:
+  - {from: '1.26', groups: [X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, X25519, P-256, P-384, P-521], source: 'https://raw.githubusercontent.com/golang/go/go1.26.0/src/crypto/tls/defaults.go'}
+  - {from: '1.24', before: '1.26', groups: [X25519MLKEM768, X25519, P-256, P-384, P-521], source: 'https://raw.githubusercontent.com/golang/go/go1.24.0/src/crypto/tls/defaults.go'}
+  - {from: '1.23', before: '1.24', groups: [X25519Kyber768Draft00, X25519, P-256, P-384, P-521], source: 'https://raw.githubusercontent.com/golang/go/go1.23.0/src/crypto/tls/defaults.go'}
+  - {from: '1.18', before: '1.23', groups: [X25519, P-256, P-384, P-521], source: 'https://raw.githubusercontent.com/golang/go/go1.22.0/src/crypto/tls/common.go (the same list at go1.18 to go1.21.0)'}
+
+# rustls 0.23: `DEFAULT_KX_GROUPS` in rustls/src/crypto/aws_lc_rs/mod.rs and ring/mod.rs at v0.23.27.
+# `prefer-post-quantum` joined the default features in 0.23.27 (rustls/Cargo.toml at tags v0.23.26
+# and v0.23.27: https://raw.githubusercontent.com/rustls/rustls/v/0.23.27/rustls/Cargo.toml).
+# `variant` names the provider and feature set that gives the list.
+rustls:
+  - {from: '0.23.27', before: '0.24.0', variant: aws-lc-rs-prefer-post-quantum, groups: [X25519MLKEM768, X25519, secp256r1, secp384r1], source: 'https://raw.githubusercontent.com/rustls/rustls/v/0.23.27/rustls/src/crypto/aws_lc_rs/mod.rs'}
+  - {from: '0.23.27', before: '0.24.0', variant: aws-lc-rs, groups: [X25519, secp256r1, secp384r1, X25519MLKEM768], source: 'https://raw.githubusercontent.com/rustls/rustls/v/0.23.27/rustls/src/crypto/aws_lc_rs/mod.rs'}
+  - {from: '0.23.27', before: '0.24.0', variant: ring, groups: [X25519, secp256r1, secp384r1], source: 'https://raw.githubusercontent.com/rustls/rustls/v/0.23.27/rustls/src/crypto/ring/mod.rs'}
+
+# OpenSSL default group list: TLS_DEFAULT_GROUP_LIST in ssl/t1_lib.c at tag openssl-3.5.0, and
+# https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.0/CHANGES.md (the new default list;
+# ML-KEM is new in 3.5). `supported_groups_default` is the same classical list at tags openssl-3.0.0,
+# 3.1.0, 3.2.0, 3.3.0 and 3.4.0 (the GOST and finite-field groups after secp384r1 are not listed here).
+openssl:
+  - {from: '3.5', groups: [X25519MLKEM768, X25519, secp256r1, X448, secp384r1, secp521r1, ffdhe2048, ffdhe3072], source: 'https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.0/ssl/t1_lib.c'}
+  - {from: '3.0', before: '3.5', groups: [X25519, secp256r1, X448, secp521r1, secp384r1], source: 'https://raw.githubusercontent.com/openssl/openssl/openssl-3.4.0/ssl/t1_lib.c'}
+
+# The OpenSSL a Node release bundles: `process.versions.openssl` per release in
+# https://nodejs.org/dist/index.json. A version that is only a major line, such as `22`, means the
+# newest release of that line. docker-node builds Node with the default ./configure (bundled OpenSSL):
+# https://raw.githubusercontent.com/nodejs/docker-node/main/24/alpine3.23/Dockerfile
+node:
+  - {from: '18.0.0', before: '22.20.0', openssl: '3.0', source: 'https://nodejs.org/dist/index.json (18 to 21, 22.0.0 to 22.19.x: 3.0.x)'}
+  - {from: '22.20.0', before: '23.0.0', openssl: '3.5', source: 'https://nodejs.org/dist/index.json (22.20.0 is the first 22 with 3.5.2)'}
+  - {from: '23.0.0', before: '24.5.0', openssl: '3.0', source: 'https://nodejs.org/dist/index.json (23.x and 24.0.0 to 24.4.x: 3.0.x)'}
+  - {from: '24.5.0', before: '27.0.0', openssl: '3.5', source: 'https://nodejs.org/dist/index.json (24.5.0 is the first 24 with 3.5.1; 25 and 26: 3.5.x)'}
+
+# The OpenSSL of the base images. Package versions as listed on 2026-12-03; a tag matches a row when
+# it equals one of `tags` or starts with a tag followed by `.` or `-`.
+# Debian release numbers: https://www.debian.org/releases/
+# Ubuntu codenames: https://changelogs.ubuntu.com/meta-release
+images:
+  - {image: alpine, tags: ['3.20'], openssl: '3.3.7', source: 'https://pkgs.alpinelinux.org/packages?name=openssl&branch=v3.20&repo=main&arch=x86_64'}
+  - {image: alpine, tags: ['3.21'], openssl: '3.3.7', source: 'https://pkgs.alpinelinux.org/packages?name=openssl&branch=v3.21&repo=main&arch=x86_64'}
+  - {image: alpine, tags: ['3.22'], openssl: '3.5.10', source: 'https://pkgs.alpinelinux.org/packages?name=openssl&branch=v3.22&repo=main&arch=x86_64'}
+  - {image: alpine, tags: ['3.23'], openssl: '3.5.10', source: 'https://pkgs.alpinelinux.org/packages?name=openssl&branch=v3.23&repo=main&arch=x86_64'}
+  - {image: debian, tags: ['12', bookworm], openssl: '3.0.22', source: 'https://packages.debian.org/search?keywords=openssl&searchon=sourcenames&suite=all&section=all'}
+  - {image: debian, tags: ['13', trixie], openssl: '3.5.9', source: 'https://packages.debian.org/search?keywords=openssl&searchon=sourcenames&suite=all&section=all'}
+  - {image: ubuntu, tags: ['22.04', jammy], openssl: '3.0.2', source: 'https://packages.ubuntu.com/search?keywords=openssl&searchon=sourcenames&suite=all&section=all'}
+  - {image: ubuntu, tags: ['24.04', noble], openssl: '3.0.13', source: 'https://packages.ubuntu.com/search?keywords=openssl&searchon=sourcenames&suite=all&section=all'}
+  - {image: ubuntu, tags: ['26.04', resolute], openssl: '3.5.5', source: 'https://packages.ubuntu.com/search?keywords=openssl&searchon=sourcenames&suite=all&section=all'}
+
+# OpenSSH default KEX list: KEX_SERVER_KEX in myproposal.h of openssh-portable at tags V_10_0_P1,
+# V_9_9_P1 and V_9_0_P1 (V_9_1_P1, V_9_5_P1 and V_9_8_P1 start the same way as 9.0 and have no
+# mlkem). The release notes say mlkem768x25519-sha256 is "available by default" in 9.9 and "used by
+# default" in 10.0: https://www.openssh.org/releasenotes.html
+openssh:
+  - {from: '10.0', groups: [mlkem768x25519-sha256, sntrup761x25519-sha512, curve25519-sha256, ecdh-sha2-nistp256, ecdh-sha2-nistp384, ecdh-sha2-nistp521], source: 'https://raw.githubusercontent.com/openssh/openssh-portable/V_10_0_P1/myproposal.h'}
+  - {from: '9.9', before: '10.0', groups: [sntrup761x25519-sha512, mlkem768x25519-sha256, curve25519-sha256, ecdh-sha2-nistp256, ecdh-sha2-nistp384, ecdh-sha2-nistp521], source: 'https://raw.githubusercontent.com/openssh/openssh-portable/V_9_9_P1/myproposal.h'}
+  - {from: '9.0', before: '9.9', groups: [sntrup761x25519-sha512, curve25519-sha256, ecdh-sha2-nistp256, ecdh-sha2-nistp384, ecdh-sha2-nistp521], source: 'https://raw.githubusercontent.com/openssh/openssh-portable/V_9_0_P1/myproposal.h'}

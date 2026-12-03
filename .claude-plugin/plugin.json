@@ -1,0 +1,11 @@
+{
+  "name": "pqc-anything",
+  "displayName": "PQC Anything",
+  "version": "0.1.0",
+  "description": "A referee for post-quantum cryptography migrations done by coding agents. Early development: the skill is included, the CLI and MCP server are being built.",
+  "author": { "name": "TANTIRA" },
+  "homepage": "https://github.com/TANTIRA/pqc-anything",
+  "repository": "https://github.com/TANTIRA/pqc-anything",
+  "license": "Apache-2.0",
+  "keywords": ["post-quantum", "cryptography", "pqc", "ml-kem", "ml-dsa", "security"]
+}

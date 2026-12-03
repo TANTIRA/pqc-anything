@@ -1,0 +1,1087 @@
+//! The control files under `.pqc-anything/`: policy, assets, expectations,
+//! waivers, ontology and rule additions. A bad control file is always an
+//! error that names the field.
+
+use crate::model::{Dimension, PathClass, Posture};
+use crate::ontology::{CATEGORIES, Ontology, Policy};
+use crate::tree::Tree;
+use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum WitnessMode {
+    #[default]
+    Always,
+    Touched,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub enum Counterparty {
+    #[serde(rename = "self")]
+    SelfOwned,
+    #[default]
+    #[serde(rename = "external")]
+    External,
+}
+
+/// A missing `exposure` counts as `internet`, the more cautious reading.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Exposure {
+    #[default]
+    Internet,
+    Internal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WitnessKind {
+    Handshake,
+    Client,
+    File,
+    Command,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Witness {
+    pub kind: WitnessKind,
+    pub start: String,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub ca: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endpoint {
+    pub address: String,
+    #[serde(default)]
+    pub server_name: Option<String>,
+    #[serde(default)]
+    pub ca: Option<String>,
+    #[serde(default)]
+    pub expect: BTreeMap<Dimension, Posture>,
+    #[serde(default)]
+    pub from: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Asset {
+    pub name: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub counterparty: Counterparty,
+    #[serde(default)]
+    pub persisted: bool,
+    #[serde(default)]
+    pub exposure: Exposure,
+    #[serde(default)]
+    pub secret_for_years: Option<u32>,
+    #[serde(default)]
+    pub migration_years: Option<u32>,
+    #[serde(default)]
+    pub witness: Option<Witness>,
+    #[serde(default)]
+    pub expect: BTreeMap<Dimension, Posture>,
+    #[serde(default)]
+    pub endpoints: Vec<Endpoint>,
+    #[serde(default)]
+    pub min_category: Option<u8>,
+    #[serde(default)]
+    pub chooses_in: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub dimension: Dimension,
+    pub date: String,
+    #[serde(default)]
+    pub posture: Option<Posture>,
+    #[serde(default)]
+    pub asset: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waiver {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub algorithm: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub owner: String,
+    #[serde(default)]
+    pub expires: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Control {
+    pub policy: Policy,
+    pub min_category: u8,
+    pub approvers: Vec<String>,
+    pub witnesses: WitnessMode,
+    pub protected: Vec<String>,
+    pub assets: Vec<Asset>,
+    pub targets: Vec<Target>,
+    pub waivers: Vec<Waiver>,
+    pub ontology: Ontology,
+    /// (path, text) of each `rules/*.yaml`, for the rule loader.
+    pub user_rules_yaml: Vec<(String, String)>,
+    /// True when a `config.yaml` was read.
+    pub present: bool,
+    pub path_globs: PathGlobs,
+}
+
+/// Globs of the `test`, `vendor` and `doc` path classes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathGlobs {
+    pub test: Vec<String>,
+    pub vendor: Vec<String>,
+    pub doc: Vec<String>,
+}
+
+impl Default for PathGlobs {
+    fn default() -> Self {
+        let own = |d: &[&str]| d.iter().map(|s| s.to_string()).collect();
+        PathGlobs {
+            test: own(DEFAULT_TEST),
+            vendor: own(DEFAULT_VENDOR),
+            doc: own(DEFAULT_DOC),
+        }
+    }
+}
+
+/// Globs were validated at load; an invalid one in a hand-built value matches nothing.
+fn matches_any(patterns: &[String], path: &str) -> bool {
+    patterns
+        .iter()
+        .any(|p| glob(p).is_ok_and(|g| g.compile_matcher().is_match(path)))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError {
+    pub file: String,
+    pub field: String,
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.file, self.field)?;
+        if let Some(l) = self.line {
+            write!(f, " (line {l})")?;
+        }
+        write!(f, ": {}", self.message)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+fn err(file: &str, field: impl Into<String>, message: impl Into<String>) -> ConfigError {
+    ConfigError {
+        file: file.to_string(),
+        field: field.into(),
+        line: None,
+        message: message.into(),
+    }
+}
+
+const DEFAULT_TEST: &[&str] = &[
+    "**/test/**",
+    "**/tests/**",
+    "**/testdata/**",
+    "**/*_test.*",
+    "**/*.test.*",
+    "**/*.spec.*",
+];
+const DEFAULT_VENDOR: &[&str] = &["vendor/**", "node_modules/**", "third_party/**"];
+const DEFAULT_DOC: &[&str] = &["**/*.md", "**/*.rst", "**/*.adoc"];
+
+/// The policy used when `config.yaml` names none.
+const DEFAULT_POLICY: &str = "nist";
+const DATE_MSG: &str = "must be a calendar date, YYYY-MM-DD";
+
+fn category_msg() -> String {
+    format!("must be {} to {}", CATEGORIES.start(), CATEGORIES.end())
+}
+
+/// `*` stays inside one path segment; `**` crosses directories.
+fn glob(pattern: &str) -> Result<Glob, globset::Error> {
+    GlobBuilder::new(pattern).literal_separator(true).build()
+}
+
+fn glob_set(file: &str, field: &str, patterns: &[String]) -> Result<GlobSet, ConfigError> {
+    let mut b = GlobSetBuilder::new();
+    for (i, p) in patterns.iter().enumerate() {
+        let g = glob(p).map_err(|e| err(file, format!("{field}[{i}]"), e.to_string()))?;
+        b.add(g);
+    }
+    b.build().map_err(|e| err(file, field, e.to_string()))
+}
+
+/// A real calendar date written `YYYY-MM-DD`.
+fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let num = |r: std::ops::Range<usize>| {
+        s.get(r)
+            .filter(|t| t.bytes().all(|c| c.is_ascii_digit()))
+            .and_then(|t| t.parse::<u32>().ok())
+    };
+    let (Some(y), Some(m), Some(d)) = (num(0..4), num(5..7), num(8..10)) else {
+        return false;
+    };
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&d)
+}
+
+fn dim_name(d: &Dimension) -> &'static str {
+    match d {
+        Dimension::KeyExchange => "key_exchange",
+        Dimension::Signature => "signature",
+        Dimension::StoredData => "stored_data",
+    }
+}
+
+pub fn witness_max(kind: &WitnessKind) -> Posture {
+    match kind {
+        WitnessKind::Handshake | WitnessKind::Client => Posture::PqRequired,
+        WitnessKind::File | WitnessKind::Command => Posture::PqPreferred,
+    }
+}
+
+pub fn witness_covers(kind: &WitnessKind, dim: Dimension) -> bool {
+    match kind {
+        WitnessKind::Handshake | WitnessKind::Client => {
+            matches!(dim, Dimension::KeyExchange | Dimension::Signature)
+        }
+        WitnessKind::File | WitnessKind::Command => dim == Dimension::StoredData,
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawPaths {
+    test: Option<Vec<String>>,
+    vendor: Option<Vec<String>>,
+    doc: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    policy: Option<String>,
+    min_category: Option<u8>,
+    #[serde(default)]
+    approvers: Vec<String>,
+    witnesses: Option<WitnessMode>,
+    #[serde(default)]
+    protected: Vec<String>,
+    paths: Option<RawPaths>,
+    #[serde(default)]
+    assets: Vec<Asset>,
+    #[serde(default)]
+    targets: Vec<Target>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWaivers {
+    #[serde(default)]
+    waivers: Vec<Waiver>,
+}
+
+/// Where control files come from: the tree, or a directory on disk.
+enum Src<'a> {
+    Tree(&'a dyn Tree),
+    Dir { base: PathBuf, config: PathBuf },
+}
+
+impl Src<'_> {
+    /// `Ok(None)` when the file does not exist. Returns (name for messages, text).
+    fn read(&self, name: &str) -> Result<Option<(String, String)>, ConfigError> {
+        match self {
+            Src::Tree(t) => {
+                let path = format!(".pqc-anything/{name}");
+                if !t.entries().iter().any(|e| e.path == path) {
+                    return Ok(None);
+                }
+                let bytes = t
+                    .read(&path)
+                    .map_err(|e| err(&path, "(file)", e.to_string()))?;
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| err(&path, "(file)", "the file is not valid UTF-8"))?;
+                Ok(Some((path, text)))
+            }
+            Src::Dir { base, config } => {
+                let path = if name == "config.yaml" {
+                    config.clone()
+                } else {
+                    base.join(name)
+                };
+                let shown = path.display().to_string();
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => Ok(Some((shown, text))),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(err(&shown, "(file)", e.to_string())),
+                }
+            }
+        }
+    }
+
+    fn rules(&self) -> Result<Vec<(String, String)>, ConfigError> {
+        let mut names: Vec<String> = match self {
+            Src::Tree(t) => t
+                .entries()
+                .iter()
+                .filter_map(|e| e.path.strip_prefix(".pqc-anything/rules/"))
+                .filter(|n| !n.contains('/') && n.ends_with(".yaml"))
+                .map(str::to_string)
+                .collect(),
+            Src::Dir { base, .. } => {
+                let dir = base.join("rules");
+                let shown = dir.display().to_string();
+                match std::fs::read_dir(&dir) {
+                    Ok(rd) => {
+                        let mut v = Vec::new();
+                        for e in rd {
+                            let name = e
+                                .map_err(|e| err(&shown, "(file)", e.to_string()))?
+                                .file_name()
+                                .into_string()
+                                .map_err(|n| {
+                                    err(&shown, "(file)", format!("file name {n:?} is not UTF-8"))
+                                })?;
+                            if name.ends_with(".yaml") {
+                                v.push(name);
+                            }
+                        }
+                        v
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(e) => return Err(err(&shown, "(file)", e.to_string())),
+                }
+            }
+        };
+        names.sort();
+        names
+            .iter()
+            .map(|n| {
+                let name = format!("rules/{n}");
+                self.read(&name)?
+                    .ok_or_else(|| err(&name, "(file)", "the file disappeared while it was read"))
+            })
+            .collect()
+    }
+}
+
+fn parse<T: serde::de::DeserializeOwned>(file: &str, text: &str) -> Result<T, ConfigError> {
+    serde_yaml_ng::from_str(text).map_err(|e| {
+        let msg = e.to_string();
+        let line = e.location().map(|l| l.line());
+        ConfigError {
+            file: file.to_string(),
+            field: field_of(&msg, text, line),
+            line,
+            message: msg,
+        }
+    })
+}
+
+/// serde names the field only for unknown and missing keys. For other
+/// type errors, name the key on the line the error points at.
+fn field_of(msg: &str, text: &str, line: Option<usize>) -> String {
+    for lead in ["unknown field `", "missing field `"] {
+        if let Some(i) = msg.find(lead) {
+            let rest = &msg[i + lead.len()..];
+            if let Some(j) = rest.find('`') {
+                return rest[..j].to_string();
+            }
+        }
+    }
+    let typed = [
+        "invalid type",
+        "unknown variant",
+        "invalid value",
+        "invalid length",
+        "duplicate",
+    ];
+    if typed.iter().any(|k| msg.contains(k))
+        && let Some(src) = line.and_then(|l| text.lines().nth(l.checked_sub(1)?))
+        && let Some((key, _)) = src.trim_start().trim_start_matches("- ").split_once(':')
+    {
+        return key.trim().trim_matches('"').to_string();
+    }
+    "(yaml syntax)".to_string()
+}
+
+fn parse_waivers(file: &str, text: &str) -> Result<Vec<Waiver>, ConfigError> {
+    // Accepts a bare list or a `waivers:` key.
+    let waivers = match parse::<serde_yaml_ng::Value>(file, text)? {
+        serde_yaml_ng::Value::Null => Vec::new(),
+        serde_yaml_ng::Value::Sequence(_) => parse(file, text)?,
+        _ => parse::<RawWaivers>(file, text)?.waivers,
+    };
+    for (i, w) in waivers.iter().enumerate() {
+        for (name, v) in [
+            ("path", &w.path),
+            ("algorithm", &w.algorithm),
+            ("reason", &w.reason),
+            ("owner", &w.owner),
+            ("expires", &w.expires),
+        ] {
+            if v.trim().is_empty() {
+                return Err(err(
+                    file,
+                    format!("waivers[{i}].{name}"),
+                    "is required and must not be empty",
+                ));
+            }
+        }
+        glob(&w.path).map_err(|e| err(file, format!("waivers[{i}].path"), e.to_string()))?;
+        if !is_date(&w.expires) {
+            return Err(err(file, format!("waivers[{i}].expires"), DATE_MSG));
+        }
+    }
+    Ok(waivers)
+}
+
+pub fn load_control(
+    tree: &dyn Tree,
+    config_override: Option<&Path>,
+) -> Result<Control, ConfigError> {
+    let src = match config_override {
+        Some(p) => Src::Dir {
+            base: p
+                .parent()
+                .filter(|b| !b.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .to_path_buf(),
+            config: p.to_path_buf(),
+        },
+        None => Src::Tree(tree),
+    };
+
+    let mut ontology = Ontology::embedded();
+    if let Some((file, text)) = src.read("ontology.yaml")? {
+        ontology = ontology
+            .with_additions(&text)
+            .map_err(|e| err(&file, "ontology", format!("{e:#}")))?;
+    }
+
+    let config = src.read("config.yaml")?;
+    if let (None, Some(p)) = (&config, config_override) {
+        return Err(err(
+            &p.display().to_string(),
+            "(file)",
+            "the configuration file does not exist",
+        ));
+    }
+    let waivers = || -> Result<Vec<Waiver>, ConfigError> {
+        match src.read("waivers.yaml")? {
+            Some((f, text)) => parse_waivers(&f, &text),
+            None => Ok(Vec::new()),
+        }
+    };
+    let Some((file, text)) = config else {
+        return Ok(Control {
+            waivers: waivers()?,
+            ontology,
+            user_rules_yaml: src.rules()?,
+            ..Control::defaults()
+        });
+    };
+    let raw = parse::<Option<RawConfig>>(&file, &text)?.unwrap_or_default();
+
+    let policy_name = raw.policy.as_deref().unwrap_or(DEFAULT_POLICY);
+    let policy = ontology
+        .policy(policy_name)
+        .ok_or_else(|| err(&file, "policy", format!("unknown policy {policy_name:?}")))?
+        .clone();
+    let min_category = match raw.min_category {
+        None => policy.min_category,
+        Some(m) if !CATEGORIES.contains(&m) => {
+            return Err(err(&file, "min_category", category_msg()));
+        }
+        Some(m) if m < policy.min_category => {
+            return Err(err(
+                &file,
+                "min_category",
+                format!(
+                    "cannot be below {}, the minimum of policy {}",
+                    policy.min_category, policy.name
+                ),
+            ));
+        }
+        Some(m) => m,
+    };
+
+    let paths = raw.paths.unwrap_or_default();
+    let d = PathGlobs::default();
+    let path_globs = PathGlobs {
+        test: paths.test.unwrap_or(d.test),
+        vendor: paths.vendor.unwrap_or(d.vendor),
+        doc: paths.doc.unwrap_or(d.doc),
+    };
+    glob_set(&file, "paths.test", &path_globs.test)?;
+    glob_set(&file, "paths.vendor", &path_globs.vendor)?;
+    glob_set(&file, "paths.doc", &path_globs.doc)?;
+    let protected_set = glob_set(&file, "protected", &raw.protected)?;
+
+    let mut names = HashSet::new();
+    for (i, a) in raw.assets.iter().enumerate() {
+        let f = |s: &str| format!("assets[{i}].{s}");
+        if a.name.trim().is_empty() {
+            return Err(err(&file, f("name"), "must not be empty"));
+        }
+        if !names.insert(a.name.as_str()) {
+            return Err(err(
+                &file,
+                f("name"),
+                format!("asset name {:?} is used twice", a.name),
+            ));
+        }
+        if a.min_category.is_some_and(|m| !CATEGORIES.contains(&m)) {
+            return Err(err(&file, f("min_category"), category_msg()));
+        }
+        glob_set(&file, &f("paths"), &a.paths)?;
+        glob_set(&file, &f("chooses_in"), &a.chooses_in)?;
+
+        if let Some(w) = &a.witness {
+            if w.kind == WitnessKind::Command {
+                return Err(err(
+                    &file,
+                    f("witness.kind"),
+                    "witness kind command is planned for Release 2 and is not supported yet",
+                ));
+            }
+            if !protected_set.is_match(&w.start) {
+                return Err(err(
+                    &file,
+                    f("witness.start"),
+                    "must be a file under a path listed in `protected`",
+                ));
+            }
+            for (d, p) in a.expect.iter().filter(|(_, p)| **p > Posture::Classical) {
+                let field = f(&format!("expect.{}", dim_name(d)));
+                if !witness_covers(&w.kind, d.clone()) {
+                    return Err(err(
+                        &file,
+                        field,
+                        "the witness does not cover this dimension",
+                    ));
+                }
+                if *p > witness_max(&w.kind) {
+                    return Err(err(
+                        &file,
+                        field,
+                        "the witness cannot read a posture this high",
+                    ));
+                }
+            }
+        }
+
+        if a.expect.values().any(|p| *p > Posture::Classical) && a.witness.is_none() {
+            return Err(err(
+                &file,
+                f("expect"),
+                "an expectation above classical needs a witness",
+            ));
+        }
+        for (j, e) in a.endpoints.iter().enumerate() {
+            let ef = |s: &str| f(&format!("endpoints[{j}].{s}"));
+            if e.address.trim().is_empty() {
+                return Err(err(&file, ef("address"), "must not be empty"));
+            }
+            if e.from.as_deref().is_some_and(|d| !is_date(d)) {
+                return Err(err(&file, ef("from"), DATE_MSG));
+            }
+            if e.expect.contains_key(&Dimension::StoredData) {
+                return Err(err(
+                    &file,
+                    ef("expect.stored_data"),
+                    "an endpoint speaks only for key_exchange and signature",
+                ));
+            }
+        }
+
+        if a.witness.is_some() {
+            for e in a.endpoints.iter().filter(|e| e.from.is_none()) {
+                for (d, p) in &e.expect {
+                    if a.expect.get(d).unwrap_or(&Posture::Classical) < p {
+                        return Err(err(
+                            &file,
+                            f(&format!("expect.{}", dim_name(d))),
+                            format!(
+                                "is below the expectation of endpoint {} that has no `from` date",
+                                e.address
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    for (i, t) in raw.targets.iter().enumerate() {
+        if !is_date(&t.date) {
+            return Err(err(&file, format!("targets[{i}].date"), DATE_MSG));
+        }
+        if t.asset.as_deref().is_some_and(|n| !names.contains(n)) {
+            return Err(err(&file, format!("targets[{i}].asset"), "names no asset"));
+        }
+    }
+
+    let waivers = waivers()?;
+
+    Ok(Control {
+        policy,
+        min_category,
+        approvers: raw.approvers,
+        witnesses: raw.witnesses.unwrap_or_default(),
+        protected: raw.protected,
+        assets: raw.assets,
+        targets: raw.targets,
+        waivers,
+        ontology,
+        user_rules_yaml: src.rules()?,
+        present: true,
+        path_globs,
+    })
+}
+
+impl Control {
+    /// The state with no control files.
+    pub fn defaults() -> Control {
+        let ontology = Ontology::embedded();
+        let policy = ontology
+            .policy(DEFAULT_POLICY)
+            .expect("the embedded ontology has the default policy")
+            .clone();
+        Control {
+            min_category: policy.min_category,
+            policy,
+            approvers: Vec::new(),
+            witnesses: WitnessMode::Always,
+            protected: Vec::new(),
+            assets: Vec::new(),
+            targets: Vec::new(),
+            waivers: Vec::new(),
+            ontology,
+            user_rules_yaml: Vec::new(),
+            present: false,
+            path_globs: PathGlobs::default(),
+        }
+    }
+
+    /// By globs only; the doc rule for non-text files is applied by the caller.
+    pub fn path_class(&self, path: &str) -> PathClass {
+        let g = &self.path_globs;
+        if matches_any(&g.test, path) {
+            PathClass::Test
+        } else if matches_any(&g.vendor, path) {
+            PathClass::Vendor
+        } else if matches_any(&g.doc, path) {
+            PathClass::Doc
+        } else {
+            PathClass::Product
+        }
+    }
+
+    /// The first asset, in file order, whose paths contain `path`.
+    pub fn asset_of(&self, path: &str) -> Option<&Asset> {
+        self.assets.iter().find(|a| matches_any(&a.paths, path))
+    }
+
+    pub fn waiver_for(&self, path: &str, algorithm: &str, as_of: &str) -> Option<&Waiver> {
+        self.waivers.iter().find(|w| {
+            w.algorithm.eq_ignore_ascii_case(algorithm)
+                && w.expires.as_str() >= as_of
+                && matches_any(std::slice::from_ref(&w.path), path)
+        })
+    }
+
+    pub fn min_category_for(&self, asset: Option<&Asset>) -> u8 {
+        asset
+            .and_then(|a| a.min_category)
+            .map_or(self.min_category, |m| m.max(self.min_category))
+    }
+}
+
+impl Asset {
+    pub fn new(name: &str) -> Asset {
+        Asset {
+            name: name.to_string(),
+            paths: Vec::new(),
+            counterparty: Counterparty::External,
+            persisted: false,
+            exposure: Exposure::Internet,
+            secret_for_years: None,
+            migration_years: None,
+            witness: None,
+            expect: BTreeMap::new(),
+            endpoints: Vec::new(),
+            min_category: None,
+            chooses_in: Vec::new(),
+        }
+    }
+
+    /// The entry for `address` with the latest `from` that is not after
+    /// `as_of` (no `from` counts as the start) speaks; no entry means classical.
+    pub fn endpoint_expectation(&self, address: &str, dim: Dimension, as_of: &str) -> Posture {
+        self.endpoints
+            .iter()
+            .filter(|e| e.address == address && e.from.as_deref().is_none_or(|f| f <= as_of))
+            .max_by(|a, b| a.from.cmp(&b.from))
+            .and_then(|e| e.expect.get(&dim))
+            .cloned()
+            .unwrap_or(Posture::Classical)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::{Entry, EntryKind};
+    use std::collections::HashMap;
+
+    const SKETCH: &str = include_str!("../tests/fixtures/config/sketch.yaml");
+
+    struct MemTree {
+        entries: Vec<Entry>,
+        files: HashMap<String, Vec<u8>>,
+    }
+
+    impl MemTree {
+        fn new(files: &[(&str, &str)]) -> MemTree {
+            MemTree {
+                entries: files
+                    .iter()
+                    .map(|(p, t)| Entry {
+                        path: p.to_string(),
+                        kind: EntryKind::File,
+                        size: t.len() as u64,
+                    })
+                    .collect(),
+                files: files
+                    .iter()
+                    .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
+                    .collect(),
+            }
+        }
+    }
+
+    impl Tree for MemTree {
+        fn entries(&self) -> &[Entry] {
+            &self.entries
+        }
+        fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            self.files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+        }
+        fn is_git(&self) -> bool {
+            false
+        }
+    }
+
+    fn load(config: &str) -> Result<Control, ConfigError> {
+        load_control(
+            &MemTree::new(&[(".pqc-anything/config.yaml", config)]),
+            None,
+        )
+    }
+
+    fn edit(from: &str, to: &str) -> String {
+        assert!(SKETCH.contains(from), "sketch lacks {from:?}");
+        SKETCH.replacen(from, to, 1)
+    }
+
+    const WITNESS_BLOCK: &str = "    witness:\n      kind: handshake\n      start: \"scripts/pqc/run-test-server.sh\"\n      address: \"127.0.0.1:8443\"\n      ca: \"testdata/ca.pem\"\n";
+    const ASSET_EXPECT: &str = "expect: { key_exchange: pq-preferred }       # asset expectation";
+
+    #[test]
+    fn no_control_files_gives_defaults() {
+        let c = load_control(&MemTree::new(&[("src/main.rs", "")]), None).unwrap();
+        assert!(!c.present);
+        assert_eq!(c.policy.name, "nist");
+        assert_eq!(c.min_category, 1);
+        assert_eq!(c.witnesses, WitnessMode::Always);
+        assert!(c.assets.is_empty() && c.waivers.is_empty());
+        for (p, class) in [
+            ("pkg/a_test.go", PathClass::Test),
+            ("tests/x.py", PathClass::Test),
+            ("web/a.spec.ts", PathClass::Test),
+            ("vendor/x.go", PathClass::Vendor),
+            ("node_modules/a/b.js", PathClass::Vendor),
+            ("third_party/z.c", PathClass::Vendor),
+            ("docs/readme.md", PathClass::Doc),
+            ("a.rst", PathClass::Doc),
+            ("a.adoc", PathClass::Doc),
+            ("notes.txt", PathClass::Product),
+            ("src/main.rs", PathClass::Product),
+        ] {
+            assert_eq!(c.path_class(p), class, "{p}");
+        }
+    }
+
+    #[test]
+    fn the_spec_sketch_parses() {
+        let c = load(SKETCH).unwrap();
+        assert!(c.present);
+        assert_eq!(c.assets.len(), 2);
+        assert_eq!(c.asset_of("src/server/main.go").unwrap().name, "api-tls");
+        let rec = c.asset_of("config/crypto.yaml").unwrap();
+        assert_eq!(rec.name, "customer-records");
+        assert!(c.asset_of("README.md").is_none());
+        assert!(rec.persisted);
+        assert_eq!(rec.min_category, Some(5));
+        assert_eq!(rec.chooses_in, ["config/crypto.yaml"]);
+        assert_eq!(c.min_category_for(Some(rec)), 5);
+        assert_eq!(c.min_category_for(None), 3);
+        assert_eq!(c.approvers, ["alice", "bob"]);
+        assert_eq!(c.targets.len(), 1);
+        assert_eq!(c.targets[0].posture, Some(Posture::PqPreferred));
+        // The sketch's own path classes replace the defaults for those classes.
+        assert_eq!(c.path_class("x/a_test.go"), PathClass::Test);
+        assert_eq!(c.path_class("x/a.test.js"), PathClass::Product);
+    }
+
+    #[test]
+    fn first_asset_in_file_order_wins() {
+        let c = load(
+            "assets:\n  - name: one\n    paths: [\"src/**\"]\n  - name: two\n    paths: [\"**/*.go\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.asset_of("src/x.go").unwrap().name, "one");
+        assert_eq!(c.asset_of("lib/x.go").unwrap().name, "two");
+    }
+
+    #[test]
+    fn endpoint_expectation_in_force() {
+        let c = load(SKETCH).unwrap();
+        let a = c.asset_of("src/server/main.go").unwrap();
+        let kx = || Dimension::KeyExchange;
+        let addr = "api.example.com:443";
+        assert_eq!(
+            a.endpoint_expectation(addr, kx(), "2026-12-03"),
+            Posture::PqPreferred
+        );
+        assert_eq!(
+            a.endpoint_expectation(addr, kx(), "2030-01-01"),
+            Posture::PqRequired
+        );
+        assert_eq!(
+            a.endpoint_expectation(addr, kx(), "2031-06-01"),
+            Posture::PqRequired
+        );
+        assert_eq!(
+            a.endpoint_expectation("nowhere:1", kx(), "2031-06-01"),
+            Posture::Classical
+        );
+        let c = load(
+            "assets:\n  - name: a\n    endpoints:\n      - address: \"h:1\"\n        expect: { key_exchange: pq-required }\n        from: 2099-01-01\n",
+        )
+        .unwrap();
+        assert_eq!(
+            c.assets[0].endpoint_expectation("h:1", kx(), "2026-12-03"),
+            Posture::Classical
+        );
+    }
+
+    #[test]
+    fn every_configuration_error_names_its_field() {
+        let cases: Vec<(String, &str)> = vec![
+            (edit("policy: nist", "policy: iso"), "policy"),
+            (edit("min_category: 3", "min_category: 0"), "min_category"),
+            (edit("min_category: 3", "min_category: 6"), "min_category"),
+            (edit("policy: nist", "policy: cnsa-2.0"), "min_category"),
+            (edit(WITNESS_BLOCK, ""), "assets[0].expect"),
+            (
+                edit(ASSET_EXPECT, "expect: { stored_data: pq-preferred }"),
+                "assets[0].expect.stored_data",
+            ),
+            (
+                edit(ASSET_EXPECT, "expect: { key_exchange: classical }"),
+                "assets[0].expect.key_exchange",
+            ),
+            (
+                edit(
+                    "start: \"scripts/pqc/run-test-server.sh\"",
+                    "start: \"make run\"",
+                ),
+                "assets[0].witness.start",
+            ),
+            (
+                edit("kind: handshake", "kind: command"),
+                "assets[0].witness.kind",
+            ),
+            (
+                edit("- name: customer-records", "- name: api-tls"),
+                "assets[1].name",
+            ),
+            (
+                edit("from: 2030-01-01", "from: 2030-13-01"),
+                "assets[0].endpoints[1].from",
+            ),
+            (format!("polcy: nist\n{SKETCH}"), "polcy"),
+        ];
+        for (yaml, field) in cases {
+            let e = load(&yaml)
+                .err()
+                .unwrap_or_else(|| panic!("{field}: loaded"));
+            assert_eq!(e.field, field, "{e}");
+            assert_eq!(e.file, ".pqc-anything/config.yaml");
+            assert!(e.to_string().contains(field));
+        }
+        let e = load(&edit("kind: handshake", "kind: command"))
+            .err()
+            .unwrap();
+        assert!(e.message.contains("Release 2"), "{e}");
+    }
+
+    #[test]
+    fn broken_yaml_is_an_error_with_a_line() {
+        let e = load("assets: [\n  - name: x\n   paths: [").err().unwrap();
+        assert!(e.line.is_some(), "{e}");
+        assert!(!e.message.is_empty());
+    }
+
+    #[test]
+    fn a_dated_endpoint_above_the_asset_expectation_is_allowed() {
+        let c = load(SKETCH).unwrap();
+        let e = &c.assets[0].endpoints[1];
+        assert_eq!(e.expect[&Dimension::KeyExchange], Posture::PqRequired);
+        assert_eq!(e.from.as_deref(), Some("2030-01-01"));
+        assert_eq!(
+            c.assets[0].expect[&Dimension::KeyExchange],
+            Posture::PqPreferred
+        );
+    }
+
+    #[test]
+    fn waivers_expire() {
+        let waivers = "waivers:\n  - path: \"legacy/**\"\n    algorithm: RSA\n    reason: old\n    owner: bob\n    expires: 2027-01-31\n";
+        let tree = MemTree::new(&[(".pqc-anything/waivers.yaml", waivers)]);
+        let c = load_control(&tree, None).unwrap();
+        assert!(c.waiver_for("legacy/a.go", "RSA", "2027-01-31").is_some());
+        assert!(c.waiver_for("legacy/a.go", "RSA", "2027-02-01").is_none());
+        assert!(c.waiver_for("legacy/a.go", "ECDSA", "2027-01-01").is_none());
+        assert!(c.waiver_for("src/a.go", "RSA", "2027-01-01").is_none());
+        for (bad, field) in [
+            (
+                waivers.replace("owner: bob", "owner: \"\""),
+                "waivers[0].owner",
+            ),
+            (
+                waivers.replace("2027-01-31", "2027-02-30"),
+                "waivers[0].expires",
+            ),
+            (
+                waivers.replace("    reason: old\n", ""),
+                "waivers[0].reason",
+            ),
+        ] {
+            let t = MemTree::new(&[(".pqc-anything/waivers.yaml", &bad)]);
+            let e = load_control(&t, None).err().unwrap();
+            assert_eq!(
+                (e.field.as_str(), e.file.as_str()),
+                (field, ".pqc-anything/waivers.yaml")
+            );
+        }
+    }
+
+    #[test]
+    fn config_override_replaces_the_tree_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("rules")).unwrap();
+        std::fs::write(dir.path().join("other.yaml"), "policy: cnsa-2.0\n").unwrap();
+        std::fs::write(
+            dir.path().join("waivers.yaml"),
+            "- {path: \"a/**\", algorithm: RSA, reason: r, owner: o, expires: 2030-01-01}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("rules/x.yaml"), "rules: []\n").unwrap();
+        let tree = MemTree::new(&[
+            (".pqc-anything/config.yaml", "policy: nist\n"),
+            (".pqc-anything/rules/in-tree.yaml", "rules: []\n"),
+        ]);
+        let c = load_control(&tree, Some(&dir.path().join("other.yaml"))).unwrap();
+        assert_eq!(c.policy.name, "cnsa-2.0");
+        assert_eq!(c.min_category, 5);
+        assert!(c.waiver_for("a/b.go", "RSA", "2026-12-03").is_some());
+        assert_eq!(c.user_rules_yaml.len(), 1);
+        assert!(c.user_rules_yaml[0].0.ends_with("x.yaml"));
+        assert_eq!(c.user_rules_yaml[0].1, "rules: []\n");
+        let missing = load_control(&tree, Some(&dir.path().join("nope.yaml")));
+        assert!(missing.is_err());
+        // Without an override the tree's rules are collected.
+        let c = load_control(&tree, None).unwrap();
+        assert_eq!(c.user_rules_yaml[0].0, ".pqc-anything/rules/in-tree.yaml");
+    }
+
+    #[test]
+    fn a_hand_built_control_works() {
+        let mut c = Control::defaults();
+        let mut a = Asset::new("x");
+        a.paths = vec!["src/**".to_string()];
+        c.assets.push(a.clone());
+        assert_eq!(c.asset_of("src/a.go"), Some(&a));
+        assert_eq!(c.path_class("vendor/x.go"), PathClass::Vendor);
+        assert!(!c.present && c.min_category == 1);
+    }
+
+    #[test]
+    fn an_unreadable_rules_directory_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("c.yaml"), "policy: nist\n").unwrap();
+        std::fs::write(dir.path().join("rules"), "not a directory").unwrap();
+        let tree = MemTree::new(&[]);
+        let e = load_control(&tree, Some(&dir.path().join("c.yaml")))
+            .err()
+            .unwrap();
+        assert!(e.file.ends_with("rules"), "{e}");
+    }
+
+    #[test]
+    fn witness_limits() {
+        use WitnessKind::*;
+        assert_eq!(witness_max(&Handshake), Posture::PqRequired);
+        assert_eq!(witness_max(&Client), Posture::PqRequired);
+        assert_eq!(witness_max(&File), Posture::PqPreferred);
+        assert_eq!(witness_max(&Command), Posture::PqPreferred);
+        for k in [Handshake, Client] {
+            assert!(witness_covers(&k, Dimension::KeyExchange));
+            assert!(witness_covers(&k, Dimension::Signature));
+            assert!(!witness_covers(&k, Dimension::StoredData));
+        }
+        for k in [File, Command] {
+            assert!(witness_covers(&k, Dimension::StoredData));
+            assert!(!witness_covers(&k, Dimension::KeyExchange));
+        }
+        assert!(is_date("2028-02-29") && !is_date("2027-02-29") && !is_date("2030-13-01"));
+        assert!(!is_date("2030-1-01") && !is_date("soon"));
+    }
+}
