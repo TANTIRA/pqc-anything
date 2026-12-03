@@ -730,6 +730,10 @@ pub fn load_control(
 
 impl Control {
     /// The state with no control files.
+    #[expect(
+        clippy::expect_used,
+        reason = "the embedded ontology always holds the default policy; a unit test builds it"
+    )]
     pub fn defaults() -> Control {
         let ontology = Ontology::embedded();
         let policy = ontology

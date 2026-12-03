@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use pqc_anything::config::is_date;
@@ -278,6 +283,37 @@ fn run(cli: Cli) -> Result<ExitCode> {
     })
 }
 
+/// The panic hook's body: one line, no backtrace, and where to report the bug.
+fn report_panic(w: &mut impl std::io::Write, info: &std::panic::PanicHookInfo) {
+    let payload = info.payload();
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unknown cause");
+    let at = info
+        .location()
+        .map_or_else(String::new, |l| format!(" at {}:{}", l.file(), l.line()));
+    // One line: a message that holds a line break would split it.
+    let message = message.replace(['\n', '\r'], " ");
+    let _ = writeln!(
+        w,
+        "error: internal error: {message}{at}; this is a bug, report it as SECURITY.md says"
+    );
+}
+
+/// Runs `f`; a panic that reaches here becomes exit code 3. The hook has printed the line.
+fn guarded(f: impl FnOnce() -> Result<ExitCode> + std::panic::UnwindSafe) -> ExitCode {
+    match std::panic::catch_unwind(f) {
+        Ok(Ok(code)) => code,
+        Ok(Err(e)) => {
+            eprintln!("error: {e:#}");
+            ExitCode::from(3)
+        }
+        Err(_) => ExitCode::from(3),
+    }
+}
+
 fn main() -> ExitCode {
     // The design's exit codes: 3 on any error, a usage error too; 2 is `gate`'s `ask`.
     let cli = match Cli::try_parse() {
@@ -287,19 +323,23 @@ fn main() -> ExitCode {
             return ExitCode::from(if e.use_stderr() { 3 } else { 0 });
         }
     };
-    match run(cli) {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            ExitCode::from(3)
+    std::panic::set_hook(Box::new(|info| {
+        use std::io::Write;
+        let mut err = std::io::stderr().lock();
+        report_panic(&mut err, info);
+        if std::env::var_os("RUST_BACKTRACE").is_some() {
+            let _ = writeln!(err, "{}", std::backtrace::Backtrace::force_capture());
         }
-    }
+    }));
+    guarded(|| run(cli))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::emit;
+    use super::{emit, guarded, report_panic};
     use std::io::{self, Write};
+    use std::process::ExitCode;
+    use std::sync::Mutex;
 
     struct Closed;
     impl Write for Closed {
@@ -327,5 +367,24 @@ mod tests {
         let mut out = Vec::new();
         emit(&mut out, "text\n").unwrap();
         assert_eq!(out, b"text\n");
+    }
+
+    static REPORTED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+    #[test]
+    fn a_panic_becomes_exit_3_with_a_report_line() {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|info| {
+            report_panic(&mut *REPORTED.lock().unwrap(), info);
+        }));
+        let code = guarded(|| panic!("boom\nsecond line"));
+        std::panic::set_hook(before);
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(3)));
+        let line = String::from_utf8(REPORTED.lock().unwrap().clone()).unwrap();
+        assert_eq!(line.matches('\n').count(), 1, "one line only: {line:?}");
+        assert!(line.starts_with("error: internal error: boom second line at "));
+        assert!(line.contains("src/main.rs:"), "names file and line: {line}");
+        assert!(line.trim_end().ends_with("report it as SECURITY.md says"));
+        assert!(!line.contains("stack backtrace"));
     }
 }

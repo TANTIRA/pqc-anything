@@ -85,7 +85,13 @@ pub fn run(endpoints: &[Endpoint], control: &Control, opts: &Options) -> Vec<Row
         .into_inner()
         .unwrap_or_else(|e| e.into_inner())
         .into_iter()
-        .map(|r| r.expect("every endpoint gets a row"))
+        .map(|r| {
+            #[expect(
+                clippy::expect_used,
+                reason = "the workers claim each index once and fill it; a worker panic ends the scope first"
+            )]
+            r.expect("every endpoint gets a row")
+        })
         .collect()
 }
 

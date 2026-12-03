@@ -47,6 +47,10 @@ pub struct Stacks {
 }
 
 impl Stacks {
+    #[expect(
+        clippy::expect_used,
+        reason = "data/stacks.yaml is compiled in and checked by the stack tests"
+    )]
     pub fn embedded() -> Stacks {
         serde_yaml_ng::from_str(include_str!("../../data/stacks.yaml"))
             .expect("embedded stacks parse")

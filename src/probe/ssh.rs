@@ -112,7 +112,11 @@ fn split<'a>(p: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
 }
 
 fn name_list(p: &mut &[u8]) -> Result<Vec<String>, String> {
-    let len = u32::from_be_bytes(split(p, 4)?.try_into().expect("four bytes"));
+    let len = u32::from_be_bytes(
+        split(p, 4)?
+            .try_into()
+            .map_err(|_| "a length field is not four bytes")?,
+    );
     let list = split(p, len as usize)?;
     if list.is_empty() {
         return Ok(Vec::new());

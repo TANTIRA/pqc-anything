@@ -5,11 +5,19 @@ use crate::targets::TargetResult;
 use serde::Serialize;
 
 /// `ScanResult` through serde; keys follow the order of the struct fields.
+#[expect(
+    clippy::expect_used,
+    reason = "a scan result holds strings, numbers and lists only; serializing it cannot fail"
+)]
 pub fn render(r: &ScanResult) -> String {
     serde_json::to_string_pretty(r).expect("a scan result serializes") + "\n"
 }
 
 /// The same, with the target check as a last key `targets`.
+#[expect(
+    clippy::expect_used,
+    reason = "a scan result holds strings, numbers and lists only; serializing it cannot fail"
+)]
 pub fn render_with_targets(r: &ScanResult, targets: &[TargetResult]) -> String {
     #[derive(Serialize)]
     struct Checked<'a> {
@@ -22,6 +30,10 @@ pub fn render_with_targets(r: &ScanResult, targets: &[TargetResult]) -> String {
 }
 
 /// The `probe` report: `{"as_of", "policy", "endpoints": [Row..]}`.
+#[expect(
+    clippy::expect_used,
+    reason = "probe rows hold strings, numbers and lists only; serializing them cannot fail"
+)]
 pub fn render_probe(rows: &[Row], as_of: &str, policy: &str) -> String {
     #[derive(Serialize)]
     struct Probe<'a> {
@@ -38,6 +50,10 @@ pub fn render_probe(rows: &[Row], as_of: &str, policy: &str) -> String {
 }
 
 /// The `pcap` report: `{"file", "sessions", "counts", "error"?}`.
+#[expect(
+    clippy::expect_used,
+    reason = "an analysis holds strings, numbers and lists only; serializing it cannot fail"
+)]
 pub fn render_pcap(file: &str, a: &Analysis) -> String {
     #[derive(Serialize)]
     struct Pcap<'a> {

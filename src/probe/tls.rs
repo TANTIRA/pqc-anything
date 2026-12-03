@@ -149,7 +149,7 @@ pub fn handshake(
     let scheme = verifier
         .seen
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .map(|s| scheme_of(s).map_or_else(|| format!("{s:?}"), |x| x.tls_name.to_string()));
     let version = match conn.protocol_version() {
         Some(ProtocolVersion::TLSv1_3) => "TLSv1.3".to_string(),
@@ -585,7 +585,7 @@ impl ServerCertVerifier for Narrowed {
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
         self.advertised(dss.scheme)?;
         let ok = self.inner.verify_tls12_signature(message, cert, dss)?;
-        *self.seen.lock().unwrap() = Some(dss.scheme);
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(dss.scheme);
         Ok(ok)
     }
 
@@ -597,7 +597,7 @@ impl ServerCertVerifier for Narrowed {
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
         self.advertised(dss.scheme)?;
         let ok = self.inner.verify_tls13_signature(message, cert, dss)?;
-        *self.seen.lock().unwrap() = Some(dss.scheme);
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(dss.scheme);
         Ok(ok)
     }
 
