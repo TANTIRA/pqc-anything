@@ -107,6 +107,13 @@ fn mixed_validates_and_matches_the_findings() {
         assert_eq!(loc["artifactLocation"]["uri"], f["path"]);
         assert_eq!(loc["region"]["startLine"], f["line"]);
         assert!(rules.contains(&r["ruleId"].as_str().unwrap()));
+        let text = r["message"]["text"].as_str().unwrap();
+        let (head, matched) = text
+            .split_once(": ")
+            .expect("<what> <kind words>: <matched>");
+        assert!(matched.contains(f["matched"].as_str().unwrap()), "{text}");
+        let algorithm = f["algorithm"].as_str().unwrap_or("unknown algorithm");
+        assert!(head.starts_with(algorithm), "{text}");
         let p = &r["properties"];
         assert_eq!(p["kind"], f["kind"]);
         assert_eq!(p["dimension"], f["dimension"]);

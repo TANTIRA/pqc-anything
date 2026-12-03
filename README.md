@@ -117,6 +117,43 @@ scan. It reads requests on stdin and writes replies on stdout.
 Both files must lie outside the scanned directory, because the tool never
 writes into the directory it reads. `--as-of YYYY-MM-DD` sets the date.
 
+## Use in CI
+
+This workflow scans the repository on every push to `main` and on every pull
+request, and uploads the result to GitHub code scanning. Save it as
+`.github/workflows/code-scanning.yml`. Replace the `uses:` pins with current
+full commit SHAs of the actions, and build or install `pqc-anything` as your
+project needs. The workflow in this repository builds it from source.
+
+```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo build --release --locked
+      - run: target/release/pqc-anything scan . --as-of "$(date -u +%F)" --sarif "$RUNNER_TEMP/pqc-anything.sarif"
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/pqc-anything.sarif
+          category: pqc-anything
+```
+
+To read the alerts, open the **Security** tab of the repository and choose
+**Code scanning**. Filter by the tool `pqc-anything`. An alert with severity
+**error** is an overdue finding in a product path. A **warning** is a legacy
+use in a product path. A **note** is a waived finding, a finding in a test,
+vendor or doc path, or another kind of finding. What the scan could not assess
+is not an alert. It is listed in the details of the workflow run. Code
+scanning on a private repository needs GitHub Code Security.
+
 ## Probe endpoints
 
 `probe` connects to TLS or SSH endpoints and reports what they really

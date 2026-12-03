@@ -20,8 +20,9 @@ pqc-anything --help
 
 | Command | Purpose | Status |
 |---|---|---|
-| `scan` | inventory the cryptography in a tree, ranked by urgency | available |
+| `scan` | inventory the cryptography in a tree, ranked by urgency; `--cbom` and `--sarif` also write a CycloneDX CBOM and a SARIF log | available |
 | `probe` | observe what a listed endpoint negotiates | available |
+| `pcap` | read the TLS and SSH sessions in a packet capture; `--cbom` also writes a CycloneDX CBOM | available |
 | `plan` | for one finding: can an agent do it, and with what | designed, not built |
 | `check` | fast, partial feedback while you work | designed, not built |
 | `gate` | compare a change with its base commit: allow, ask or deny | designed, not built |
