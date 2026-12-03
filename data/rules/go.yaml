@@ -90,6 +90,6 @@ rules:
   # (KeyExchangeMLKEM768X25519, from Go 1.24), and its default list was not confirmed.
   # A client is seen by no TLS probe and no SSH server probe; a server is seen by an SSH probe.
   # Confirmed at https://pkg.go.dev/golang.org/x/crypto/ssh (v0.59.0) on 2026-12-04.
-  - {id: go-x-ssh, kind: legacy-use, primitive: key-establishment, lang: go, symbols: ["golang.org/x/crypto/ssh.*"], imports: [golang.org/x/crypto/ssh], observers: [command]}
+  - {id: go-x-ssh, kind: legacy-use, primitive: key-establishment, lang: go, symbols: [golang.org/x/crypto/ssh.Dial, golang.org/x/crypto/ssh.NewClientConn], imports: [golang.org/x/crypto/ssh], observers: [command]}
   - {id: go-x-ssh-server, kind: legacy-use, primitive: key-establishment, lang: go, symbols: [golang.org/x/crypto/ssh.NewServerConn, golang.org/x/crypto/ssh.ServerConfig], observers: [command, ssh-probe]}
   - {id: go-x-ssh-keys, kind: legacy-use, primitive: signature, lang: go, symbols: [golang.org/x/crypto/ssh.ParsePrivateKey, golang.org/x/crypto/ssh.NewSignerFromKey, golang.org/x/crypto/ssh.PublicKeys, golang.org/x/crypto/ssh.ParsePublicKey, golang.org/x/crypto/ssh.ParseAuthorizedKey, golang.org/x/crypto/ssh.NewPublicKey, golang.org/x/crypto/ssh.FixedHostKey], observers: [command]}

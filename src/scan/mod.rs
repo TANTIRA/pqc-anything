@@ -418,6 +418,8 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
                     p,
                     &format!("syntax rules for {l}; until then, {BY_HAND}"),
                 ),
+                // The stack reader reads it: not a file type with no rules.
+                None if stack::is_stack_file(name) => {}
                 None => note(
                     &mut na,
                     "only screened: no syntax or configuration rules for this file type",
@@ -664,9 +666,22 @@ mod tests {
     }
 
     #[test]
+    fn a_file_a_reader_reads_gets_no_no_rules_note() {
+        let r = scan_files(&[("Dockerfile", "FROM golang:1.24\nRUN openssl genrsa 2048\n")]);
+        assert!(r.screened_only.iter().any(|p| p == "Dockerfile"));
+        assert!(
+            !r.not_assessed
+                .iter()
+                .any(|n| n.what.contains("no syntax or configuration rules")),
+            "{:#?}",
+            r.not_assessed
+        );
+    }
+
+    #[test]
     fn a_go_ssh_client_and_server_are_found() {
         use crate::model::Observer;
-        let client = "package main\n\nimport \"golang.org/x/crypto/ssh\"\n\nfunc main() {\n\tssh.Dial(\"tcp\", \"h:22\", &ssh.ClientConfig{})\n}\n";
+        let client = "package main\n\nimport \"golang.org/x/crypto/ssh\"\n\nfunc main() {\n\tc := &ssh.ClientConfig{Auth: []ssh.AuthMethod{ssh.Password(\"p\")}, HostKeyCallback: ssh.InsecureIgnoreHostKey()}\n\tssh.Dial(\"tcp\", \"h:22\", c)\n}\n";
         let server = "package main\n\nimport \"golang.org/x/crypto/ssh\"\n\nfunc s(c net.Conn) {\n\tssh.NewServerConn(c, &ssh.ServerConfig{})\n}\n";
         let r = scan_files(&[("cmd/c.go", client), ("cmd/s.go", server)]);
         let c = of(&r, "cmd/c.go");
@@ -677,6 +692,15 @@ mod tests {
             "{c:#?}"
         );
         assert!(c.iter().any(|f| f.matched == "ssh.Dial"), "{c:#?}");
+        // configuration and helper symbols are not cryptography
+        for s in [
+            "ClientConfig",
+            "AuthMethod",
+            "Password",
+            "InsecureIgnoreHostKey",
+        ] {
+            assert!(!c.iter().any(|f| f.matched == format!("ssh.{s}")), "{c:#?}");
+        }
         let s = of(&r, "cmd/s.go");
         assert!(
             s.iter()

@@ -177,6 +177,14 @@ fn read_text(tree: &dyn Tree, e: &Entry) -> Result<String, &'static str> {
 }
 
 /// Findings, and `unreadable`: "<path>: <reason>" for each file that was looked for and not read.
+/// A file the stack reader reads, by its name.
+pub(crate) fn is_stack_file(name: &str) -> bool {
+    matches!(
+        name,
+        "go.mod" | "go.work" | "Cargo.toml" | ".nvmrc" | "package.json"
+    ) || is_dockerfile(name)
+}
+
 pub fn stack_findings(
     tree: &dyn Tree,
     uses_go_tls: bool,
@@ -194,11 +202,7 @@ pub fn stack_findings(
     let (mut out, mut roots, mut docker_env, mut unreadable) = (vec![], vec![], vec![], vec![]);
     for e in tree.entries() {
         let name = file_name(&e.path);
-        let wanted = matches!(
-            name,
-            "go.mod" | "go.work" | "Cargo.toml" | ".nvmrc" | "package.json"
-        ) || is_dockerfile(name);
-        if !wanted || e.kind != EntryKind::File {
+        if !is_stack_file(name) || e.kind != EntryKind::File {
             continue;
         }
         let text = match read_text(tree, e) {

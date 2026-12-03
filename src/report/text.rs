@@ -14,13 +14,14 @@ pub(crate) fn word<T: Serialize>(x: &T) -> String {
         .unwrap_or_default()
 }
 
-/// Text read from the tree, safe for a terminal: control characters (C0, DEL, C1) and the
-/// bidirectional controls become `\u{..}`, so that one finding stays one line.
+/// Text read from the tree, safe for a terminal: control characters (C0, DEL, C1), the
+/// bidirectional controls, the line and paragraph separators and the backslash itself become
+/// `\u{..}`, so that one finding stays one line and no name can imitate an escape.
 pub(crate) fn escape(s: &str) -> String {
-    let bidi = |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let special = |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}' | '\\');
     s.chars()
         .map(|c| {
-            if c.is_control() || bidi(c) {
+            if c.is_control() || special(c) {
                 c.escape_unicode().to_string()
             } else {
                 c.to_string()
@@ -188,4 +189,21 @@ pub fn render_targets(control: &Control, checked: &[TargetResult]) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape;
+
+    #[test]
+    fn escape_leaves_ordinary_text_and_escapes_the_rest() {
+        assert_eq!(
+            escape("caf\u{e9} \u{65e5}\u{672c} a.go"),
+            "caf\u{e9} \u{65e5}\u{672c} a.go"
+        );
+        // a literal `\u{1b}` in a name must not read like an escaped ESC
+        assert_eq!(escape("a\\u{1b}b"), "a\\u{5c}u{1b}b");
+        assert_eq!(escape("\u{1b}"), "\\u{1b}");
+        assert_eq!(escape("a\u{2028}b\u{2029}"), "a\\u{2028}b\\u{2029}");
+    }
 }
