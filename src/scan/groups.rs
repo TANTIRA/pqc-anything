@@ -170,11 +170,24 @@ pub fn source_group_findings(
                     Arg::Obj(kv) => Some(kv),
                     _ => None,
                 });
-                for (_, v) in objects.flatten().filter(|(k, _)| k == "ecdhCurve") {
+                for (k, v) in objects.flatten() {
                     let s = match v {
                         Arg::Str(s) => s.as_str(),
                         _ => "",
                     };
+                    if k == "maxVersion" {
+                        let value = match s {
+                            "TLSv1.3" => continue,
+                            "TLSv1" | "TLSv1.1" | "TLSv1.2" => CapabilityValue::ClassicalOnly,
+                            _ => CapabilityValue::Unknown,
+                        };
+                        let at = at(u.line, &u.function);
+                        out.push(capability(&at, "tls-protocols", "maxVersion", value, s));
+                        continue;
+                    }
+                    if k != "ecdhCurve" || s == "auto" {
+                        continue; // `auto` is the library default, not a list
+                    }
                     let groups: Vec<&str> = s.split(':').collect();
                     out.extend(list_findings(
                         &at(u.line, &u.function),
@@ -318,6 +331,25 @@ mod tests {
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly));
         assert_eq!((f[0].matched.as_str(), f[0].line), ("ecdhCurve", 2));
+        let tls = "const tls = require('tls');\ntls.connect({ OPTS });";
+        assert!(run(Lang::JavaScript, &tls.replace("OPTS", "ecdhCurve: 'auto'")).is_empty());
+        let f = run(
+            Lang::JavaScript,
+            &tls.replace("OPTS", "maxVersion: 'TLSv1.2'"),
+        );
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly));
+        assert_eq!(
+            (f[0].rule.as_str(), f[0].matched.as_str()),
+            ("tls-protocols", "maxVersion")
+        );
+        assert!(
+            run(
+                Lang::JavaScript,
+                &tls.replace("OPTS", "maxVersion: 'TLSv1.3'")
+            )
+            .is_empty()
+        );
         let f = run(
             Lang::Python,
             "import ssl\nctx = ssl.create_default_context()\nctx.set_ecdh_curve(\"prime256v1\")\n",

@@ -30,6 +30,15 @@ pub fn is_sshd(path: &str) -> bool {
     name == "sshd_config" || (parent == Some("sshd_config.d") && name.ends_with(".conf"))
 }
 
+/// A word-matcher hit read from a configuration file.
+fn config_use(f: Finding, rule: &str) -> Finding {
+    Finding {
+        rule: rule.to_string(),
+        evidence: Evidence::Config,
+        ..f
+    }
+}
+
 /// One directive: its words, its line, and the index of the server block it sits in.
 struct Directive {
     words: Vec<String>,
@@ -108,6 +117,7 @@ fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>) {
 }
 
 /// `ssl_ecdh_curve` and `ssl_conf_command Groups` lists; `ssl_protocols` without TLS 1.3.
+/// Every other directive goes to the word matcher.
 pub fn nginx_findings(
     path: &str,
     text: &str,
@@ -116,6 +126,7 @@ pub fn nginx_findings(
     min_category: u8,
 ) -> Vec<Finding> {
     let (directives, names) = nginx_directives(text);
+    let words = Words::new(ont);
     let mut out = vec![];
     for d in directives {
         let at = At {
@@ -145,7 +156,13 @@ pub fn nginx_findings(
                 ));
                 continue;
             }
-            _ => continue,
+            // No pack rule reads this directive: the word matcher does, so nothing is skipped.
+            [_, args @ ..] => {
+                let hits = words.screen(path, &args.join(" "), d.line, at.function.as_deref());
+                out.extend(hits.into_iter().map(|f| config_use(f, "nginx-config")));
+                continue;
+            }
+            [] => continue,
         };
         let groups: Vec<&str> = list.split(':').collect();
         let o = (ont, policy, min_category);
@@ -161,8 +178,8 @@ pub fn nginx_findings(
     out
 }
 
-/// `KexAlgorithms` as one capability finding; the other `*Algorithms` lists name signature
-/// algorithms, and each legacy or PQC name in them is a use finding.
+/// `KexAlgorithms` as one capability finding. Every other keyword goes to the word matcher; the
+/// other `*Algorithms` lists name signature algorithms.
 pub fn sshd_findings(
     path: &str,
     text: &str,
@@ -201,13 +218,16 @@ pub fn sshd_findings(
                 f.truncate(1); // removed names are not uses
             }
             out.extend(f);
-        } else if key.to_ascii_lowercase().ends_with("algorithms") && !value.starts_with('-') {
+        } else if !value.starts_with('-') {
+            // Any other keyword goes to the word matcher, so nothing is skipped.
+            let signature = key.to_ascii_lowercase().ends_with("algorithms");
             let hits = words.screen(path, value, at.line, None);
-            out.extend(hits.into_iter().map(|f| Finding {
-                rule: "ssh-signature".to_string(),
-                primitive: Primitive::Signature,
-                evidence: Evidence::Config,
-                ..f
+            out.extend(hits.into_iter().map(|f| match signature {
+                true => Finding {
+                    primitive: Primitive::Signature,
+                    ..config_use(f, "ssh-signature")
+                },
+                false => config_use(f, "ssh-config"),
             }));
         }
     }
@@ -325,6 +345,40 @@ mod tests {
         let f = ssh("KexAlgorithms -mlkem768x25519-sha256");
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].capability, Some(CapabilityValue::Unknown));
+    }
+
+    #[test]
+    fn directives_no_pack_rule_reads_are_screened() {
+        for (t, name) in [
+            ("Ciphers aes128-ctr", "AES-128"),
+            ("MACs hmac-sha1", "SHA-1"),
+        ] {
+            let f = ssh(t);
+            assert_eq!(f.len(), 1, "{t}: {f:?}");
+            assert_eq!(
+                (&f[0].kind, f[0].matched.as_str()),
+                (&Kind::LegacyUse, name),
+                "{t}"
+            );
+            assert_eq!(
+                (f[0].evidence.clone(), f[0].rule.as_str()),
+                (Evidence::Config, "ssh-config")
+            );
+        }
+        assert!(ssh("Ciphers -aes128-ctr").is_empty()); // removed from the default set
+        let f = nginx("server {\n server_name a;\n ssl_ciphers ECDHE-RSA-AES128-GCM-SHA256;\n}");
+        let names: Vec<_> = f.iter().map(|f| f.matched.as_str()).collect();
+        assert_eq!(names, ["RSA", "AES-128"], "{f:?}");
+        assert!(
+            f.iter()
+                .all(|f| f.kind == Kind::LegacyUse && f.evidence == Evidence::Config)
+        );
+        assert_eq!(f[0].function.as_deref(), Some("server a"));
+        assert!(nginx("listen 443 ssl;\nroot /var/www;").is_empty());
+        assert!(ssh("PermitRootLogin no\nPort 22").is_empty());
+        // A directive a pack rule reads is not screened again.
+        assert_eq!(ssh("KexAlgorithms curve25519-sha256").len(), 1);
+        assert_eq!(nginx("ssl_ecdh_curve X25519;").len(), 1);
     }
 
     #[test]
