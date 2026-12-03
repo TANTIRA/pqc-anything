@@ -5,8 +5,8 @@ use crate::scan::Outcome;
 use crate::scan::groups::{At, SSH_SERVER, TLS_LISTENER, capability, list_findings};
 use crate::scan::screen::Words;
 
-/// shortcut: blocks nested deeper than this stop the nginx read (findings so far are kept);
-/// real configurations nest three or four levels, raise it if one needs more.
+/// shortcut: blocks nested deeper than this stop the nginx read (findings so far are kept, a note
+/// says so); real configurations nest three or four levels, raise it if one needs more.
 const MAX_DEPTH: usize = 32;
 
 fn name_and_parent(path: &str) -> (&str, Option<&str>, &str) {
@@ -47,8 +47,9 @@ struct Directive {
     server: Option<usize>,
 }
 
-/// Directives and the first `server_name` of each server block. One pass over the text.
-fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>) {
+/// Directives, the first `server_name` of each server block, and whether the read stopped at
+/// `MAX_DEPTH`. One pass over the text.
+fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>, bool) {
     let (mut out, mut names): (_, Vec<Option<String>>) = (vec![], vec![]);
     let mut stack: Vec<Option<usize>> = vec![];
     let (mut words, mut word, mut line, mut start) = (vec![], None::<String>, 1, 1);
@@ -99,7 +100,7 @@ fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>) {
             }
             '{' => {
                 if stack.len() >= MAX_DEPTH {
-                    break;
+                    return (out, names, true);
                 }
                 let server = if words == ["server"] {
                     names.push(None);
@@ -117,21 +118,25 @@ fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>) {
             _ => {}
         }
     }
-    (out, names)
+    (out, names, false)
 }
 
 /// `ssl_ecdh_curve` and `ssl_conf_command Groups` lists; `ssl_protocols` without TLS 1.3.
 /// Every other directive goes to the word matcher.
-pub fn nginx_outcome(
+pub fn nginx_findings(
     path: &str,
     text: &str,
     ont: &Ontology,
     policy: &Policy,
     min_category: u8,
 ) -> Outcome {
-    let (directives, names) = nginx_directives(text);
-    let words = Words::new(ont);
+    let (directives, names, stopped) = nginx_directives(text);
+    let words = Words::new(ont, false);
     let (mut out, mut unreadable) = (vec![], vec![]);
+    if stopped {
+        let why = format!("blocks nested deeper than {MAX_DEPTH}: the rest of the file not read");
+        unreadable.push(why);
+    }
     for d in directives {
         let at = At {
             path,
@@ -200,14 +205,14 @@ pub fn nginx_outcome(
 
 /// `KexAlgorithms` as one capability finding. Every other keyword goes to the word matcher; the
 /// other `*Algorithms` lists name signature algorithms.
-pub fn sshd_outcome(
+pub fn sshd_findings(
     path: &str,
     text: &str,
     ont: &Ontology,
     policy: &Policy,
     min_category: u8,
 ) -> Outcome {
-    let words = Words::new(ont);
+    let words = Words::new(ont, false);
     let (mut out, mut unreadable) = (vec![], vec![]);
     for (n, l) in text.lines().enumerate() {
         let l = l.trim();
@@ -262,18 +267,6 @@ pub fn sshd_outcome(
     }
 }
 
-/// The findings alone, for the tests of src/record.rs.
-#[cfg(test)]
-pub fn nginx_findings(p: &str, t: &str, o: &Ontology, pol: &Policy, min: u8) -> Vec<Finding> {
-    nginx_outcome(p, t, o, pol, min).findings
-}
-
-/// The findings alone, for the tests of src/record.rs.
-#[cfg(test)]
-pub fn sshd_findings(p: &str, t: &str, o: &Ontology, pol: &Policy, min: u8) -> Vec<Finding> {
-    sshd_outcome(p, t, o, pol, min).findings
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,11 +274,11 @@ mod tests {
 
     fn nginx(text: &str) -> Vec<Finding> {
         let o = Ontology::embedded();
-        nginx_findings("nginx.conf", text, &o, o.policy("nist").unwrap(), 1)
+        nginx_findings("nginx.conf", text, &o, o.policy("nist").unwrap(), 1).findings
     }
     fn ssh(text: &str) -> Vec<Finding> {
         let o = Ontology::embedded();
-        sshd_findings("sshd_config", text, &o, o.policy("nist").unwrap(), 1)
+        sshd_findings("sshd_config", text, &o, o.policy("nist").unwrap(), 1).findings
     }
     fn of(f: &[Finding], k: Kind) -> Vec<&Finding> {
         f.iter().filter(|f| f.kind == k).collect()
@@ -376,12 +369,35 @@ mod tests {
     }
 
     #[test]
+    fn nesting_past_the_limit_leaves_a_note() {
+        let o = Ontology::embedded();
+        let deep = format!("{}ssl_ecdh_curve X25519;", "a {".repeat(MAX_DEPTH + 1));
+        let n = nginx_findings("nginx.conf", &deep, &o, o.policy("nist").unwrap(), 1);
+        assert_eq!(
+            n.unreadable,
+            ["blocks nested deeper than 32: the rest of the file not read"]
+        );
+        let ok = format!("{}ssl_ecdh_curve X25519;", "a {".repeat(MAX_DEPTH));
+        let n = nginx_findings("nginx.conf", &ok, &o, o.policy("nist").unwrap(), 1);
+        assert!(n.unreadable.is_empty(), "{:?}", n.unreadable);
+    }
+
+    #[test]
+    fn lower_case_des_in_a_directive_is_des() {
+        let algs = |f: Vec<Finding>| -> Vec<String> {
+            f.into_iter().filter_map(|x| x.algorithm).collect()
+        };
+        assert_eq!(algs(ssh("Ciphers des-cbc\n")), ["DES"]);
+        assert_eq!(algs(nginx("ssl_ciphers des-cbc3-sha;")), ["DES"]);
+    }
+
+    #[test]
     fn include_leaves_a_note_and_is_not_followed() {
         let o = Ontology::embedded();
         let p = o.policy("nist").unwrap();
-        let n = nginx_outcome("nginx.conf", "include snippets/*.conf;\n", &o, p, 1);
+        let n = nginx_findings("nginx.conf", "include snippets/*.conf;\n", &o, p, 1);
         assert_eq!(n.unreadable, ["include snippets/*.conf: not followed"]);
-        let s = sshd_outcome(
+        let s = sshd_findings(
             "sshd_config",
             "Include /etc/ssh/sshd_config.d/*.conf\ninclude a.conf\n",
             &o,

@@ -406,8 +406,8 @@ mod tests {
         c.assets = vec![web.clone(), ssh.clone()];
         let conf = "server {\n  ssl_ecdh_curve X25519;\n}\n";
         let kex = "KexAlgorithms curve25519-sha256\n";
-        let mut all = nginx_findings("web/nginx.conf", conf, &o, nist, 1);
-        all.extend(sshd_findings("ssh/sshd_config", kex, &o, nist, 1));
+        let mut all = nginx_findings("web/nginx.conf", conf, &o, nist, 1).findings;
+        all.extend(sshd_findings("ssh/sshd_config", kex, &o, nist, 1).findings);
         all.iter_mut().for_each(|f| classify(f, &c, "2026-12-03"));
         let kx = Dimension::KeyExchange;
         assert!(in_scope(&web, kx.clone(), &all) && in_scope(&ssh, kx.clone(), &all));
@@ -425,7 +425,8 @@ mod tests {
         let mut c = Control::defaults();
         c.assets = vec![web.clone()];
         let conf = "server {\n  ssl_ciphers ECDHE-RSA-AES128-GCM-SHA256;\n}\n";
-        let mut all = nginx_findings("src/nginx.conf", conf, &o, o.policy("nist").unwrap(), 1);
+        let mut all =
+            nginx_findings("src/nginx.conf", conf, &o, o.policy("nist").unwrap(), 1).findings;
         all.iter_mut().for_each(|f| classify(f, &c, "2026-12-03"));
         let kx = Dimension::KeyExchange;
         assert!(in_scope(&web, kx.clone(), &all), "{all:?}");

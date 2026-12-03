@@ -85,7 +85,7 @@ pub fn chooses_in_findings(path: &str, text: &str, ont: &Ontology) -> Outcome {
             }
         }
     }
-    let words = Words::new(ont);
+    let words = Words::new(ont, false);
     let (mut findings, mut cursor, mut line, mut searching) = (vec![], 0, 1, true);
     for (key, value) in pairs {
         // shortcut: the line is that of the value's next occurrence in the file; after a value
@@ -161,6 +161,13 @@ mod tests {
             .map(|f| (f.function.as_deref().unwrap(), f.line))
             .collect();
         assert_eq!(keys, [("cipher", 3), ("alg", 5)]);
+    }
+
+    #[test]
+    fn lower_case_des_names_des() {
+        let f = run("c.yaml", "cipher: des-cbc\nlegacy: des-ede\n");
+        let got: Vec<_> = f.iter().map(|f| f.algorithm.as_deref().unwrap()).collect();
+        assert_eq!(got, ["DES", "DES"]);
     }
 
     #[test]

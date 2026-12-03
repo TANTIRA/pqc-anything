@@ -57,7 +57,7 @@ pub fn decode(bytes: &[u8]) -> Option<String> {
 }
 
 pub fn screen_text(path: &str, text: &str, ont: &Ontology) -> Vec<Finding> {
-    Words::new(ont).screen(path, text, 1, None)
+    Words::new(ont, true).screen(path, text, 1, None)
 }
 
 /// The literals that no matched call claimed. `claimed` holds indexes into `facts.strings`.
@@ -67,7 +67,7 @@ pub fn screen_strings(
     claimed: &[usize],
     ont: &Ontology,
 ) -> Vec<Finding> {
-    let words = Words::new(ont);
+    let words = Words::new(ont, true);
     let mut skip = vec![false; facts.strings.len()];
     for &i in claimed {
         if let Some(x) = skip.get_mut(i) {
@@ -100,7 +100,9 @@ fn is_sep(c: char) -> bool {
 }
 
 impl<'a> Words<'a> {
-    pub(super) fn new(ont: &'a Ontology) -> Self {
+    /// With `exact_case`, a `screen_exact_case` entry matches only as written: free text needs
+    /// that, a value a structured reader already took as a setting does not.
+    pub(super) fn new(ont: &'a Ontology, exact_case: bool) -> Self {
         let algorithms = ont.algorithms();
         let mut w = Words {
             algorithms,
@@ -109,7 +111,7 @@ impl<'a> Words<'a> {
         for (i, a) in algorithms.iter().enumerate() {
             for n in std::iter::once(&a.name).chain(&a.aliases) {
                 let end = w.insert(n, i);
-                if a.screen_exact_case {
+                if exact_case && a.screen_exact_case {
                     w.nodes[end].exact = Some(n.chars().filter(|&c| !is_sep(c)).collect());
                 }
             }
