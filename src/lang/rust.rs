@@ -129,6 +129,11 @@ impl<'a> Ex<'a> {
                         None => break,
                     }
                 }
+                // Generic arguments and brackets are dropped: `A::<T>::f` and `<A>::f` read as `A::f`.
+                "generic_type" | "generic_type_with_turbofish" | "qualified_type" => {
+                    n = n.child_by_field_name("type")?
+                }
+                "bracketed_type" => n = n.named_child(0)?,
                 "identifier" | "type_identifier" | "crate" | "self" | "super" => {
                     segs.push(self.text(n));
                     break;
@@ -565,6 +570,23 @@ fn t() { m::f(-1, 2048usize, 2048_u32, 1_000, 0x10, -x, "s", r#"raw"#, !1); prin
             f.strings[0].in_use,
             f.uses.iter().position(|u| u.symbol == "m::f")
         );
+    }
+
+    #[test]
+    fn turbofish_and_bracketed_paths() {
+        let f = extract(
+            Lang::Rust,
+            b"use rsa::pkcs1v15::SigningKey;\nfn g() { SigningKey::<Sha256>::new(k); rsa::pkcs1v15::SigningKey::<Sha256>::new(k); <rsa::RsaPrivateKey>::new(); <T as Tr>::f(); }",
+        );
+        let n = |s: &str| {
+            f.uses
+                .iter()
+                .filter(|u| u.kind == UseKind::Call && u.symbol == s)
+                .count()
+        };
+        assert_eq!(n("rsa::pkcs1v15::SigningKey::new"), 2);
+        assert_eq!(n("rsa::RsaPrivateKey::new"), 1);
+        assert_eq!(n("T::f"), 1);
     }
 
     #[test]
