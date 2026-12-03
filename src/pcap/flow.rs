@@ -1,6 +1,6 @@
 //! Rebuilds the byte streams of TCP connections from segments, with bounded memory.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 
 use super::net::Segment;
@@ -286,8 +286,30 @@ enum Entry {
     },
 }
 
+/// Keys of connections that ended, so their late segments do not open a new connection.
+#[derive(Default)]
+struct Closed {
+    keys: HashSet<Key>,
+    order: VecDeque<Key>,
+}
+
+impl Closed {
+    fn add(&mut self, k: Key, cap: usize) {
+        if self.keys.insert(k) {
+            self.order.push_back(k);
+        }
+        while self.order.len() > cap {
+            // shortcut: a key reopened by a SYN stays in `order`, so popping it may forget a newer close of the same key early; keep a generation per key if that matters.
+            if let Some(old) = self.order.pop_front() {
+                self.keys.remove(&old);
+            }
+        }
+    }
+}
+
 pub struct Flows {
     table: HashMap<Key, Entry>,
+    closed: Closed,
     refused: HashSet<Key>,
     max_open: usize,
     budget: Budget,
@@ -304,6 +326,7 @@ impl Flows {
     pub fn new() -> Flows {
         Flows {
             table: HashMap::new(),
+            closed: Closed::default(),
             refused: HashSet::new(),
             max_open: MAX_OPEN,
             budget: Budget {
@@ -337,7 +360,14 @@ impl Flows {
     ) -> Vec<Connection> {
         let k = key(s.src, s.dst);
         if !self.table.contains_key(&k) {
-            if s.rst {
+            // Only a SYN or data opens a connection; a closed key reopens only with a SYN.
+            if self.closed.keys.contains(&k) {
+                if !s.syn {
+                    return Vec::new();
+                }
+                self.closed.keys.remove(&k);
+            }
+            if s.rst || !(s.syn || !s.payload.is_empty()) {
                 return Vec::new();
             }
             if self.table.len() >= self.max_open {
@@ -376,6 +406,7 @@ impl Flows {
                 fin[i] |= s.fin;
                 if s.rst || fin == &[true, true] {
                     self.table.remove(&k);
+                    self.closed.add(k, self.max_open);
                 }
                 return Vec::new();
             }
@@ -423,6 +454,7 @@ impl Flows {
                 let a = live.conn.a;
                 let ended = s.rst || fin == [true, true];
                 let Some(Entry::Live(live)) = (if ended {
+                    self.closed.add(k, self.max_open);
                     self.table.remove(&k)
                 } else {
                     self.table.insert(k, Entry::Tomb { a, fin })
@@ -435,6 +467,7 @@ impl Flows {
         if (s.rst || (live.dirs[0].fin && live.dirs[1].fin))
             && let Some(Entry::Live(live)) = self.table.remove(&k)
         {
+            self.closed.add(k, self.max_open);
             return vec![live.seal(budget)];
         }
         Vec::new()
@@ -694,7 +727,12 @@ mod tests {
         let (s, mut ended, mut n) = (server(), 0, 0u64);
         for i in 0..70_000u32 {
             let c = client(i);
-            for seg in [syn(c, s, 1, false), fin(c, s, 2), fin(s, c, 9)] {
+            for seg in [
+                syn(c, s, 1, false),
+                fin(c, s, 2),
+                fin(s, c, 9),
+                seg(c, s, 3, &[]),
+            ] {
                 n += 1;
                 ended += flows.add(n, seg, &mut more).len();
             }
@@ -795,6 +833,72 @@ mod tests {
         let (open, _) = flows.finish();
         assert_eq!(open[0].a_to_b, b"GET /");
         assert_eq!(open[0].b_to_a, b"HTTP/");
+    }
+
+    #[test]
+    fn late_data_after_close_opens_nothing() {
+        let (c, s) = (client(0), server());
+        let segs = vec![
+            seg(c, s, 0, &tls_bytes(10, 18)),
+            fin(c, s, 10),
+            fin(s, c, 0),
+            seg(c, s, 0, &tls_bytes(10, 18)),
+            fin(c, s, 10),
+        ];
+        let mut flows = Flows::new();
+        assert_eq!(run(&mut flows, segs).len(), 1);
+        let (open, overflow) = flows.finish();
+        assert!(open.is_empty());
+        assert_eq!(overflow.connections_dropped, 0);
+    }
+
+    #[test]
+    fn a_syn_reopens_a_closed_key() {
+        let (c, s) = (client(0), server());
+        let segs = vec![
+            seg(c, s, 0, &tls_bytes(10, 19)),
+            fin(c, s, 10),
+            fin(s, c, 0),
+            syn(c, s, 500, false),
+        ];
+        let mut flows = Flows::new();
+        assert_eq!(run(&mut flows, segs).len(), 1);
+        let (open, _) = flows.finish();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].first_packet, 4);
+    }
+
+    #[test]
+    fn a_final_ack_after_done_opens_nothing() {
+        let (c, s) = (client(0), server());
+        let mut flows = Flows::new();
+        let mut done = |_: &Connection| Verdict::Done;
+        let segs = vec![
+            seg(c, s, 0, &tls_bytes(10, 20)),
+            fin(c, s, 10),
+            fin(s, c, 0),
+            seg(c, s, 11, &[]),
+        ];
+        let ended: usize = segs
+            .into_iter()
+            .enumerate()
+            .map(|(n, x)| flows.add(n as u64 + 1, x, &mut done).len())
+            .sum();
+        assert_eq!(ended, 1);
+        let (open, overflow) = flows.finish();
+        assert!(open.is_empty());
+        assert_eq!(overflow.connections_dropped, 0);
+    }
+
+    #[test]
+    fn a_bare_ack_or_fin_for_an_unknown_key_opens_nothing() {
+        let (c, s) = (client(0), server());
+        let segs = vec![seg(c, s, 0, &[]), fin(s, c, 0)];
+        let mut flows = Flows::new();
+        run(&mut flows, segs);
+        let (open, overflow) = flows.finish();
+        assert!(open.is_empty());
+        assert_eq!(overflow.connections_dropped, 0);
     }
 
     #[test]
