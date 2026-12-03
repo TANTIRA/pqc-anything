@@ -2,10 +2,13 @@
 //! result and the policy's minimum category. Each gives one insertion and removes nothing, so the
 //! classical entry stays beside the new one.
 
+use crate::lang::{Arg, extract, lang_of};
 use crate::model::{CapabilityValue, Finding, Kind};
 use crate::ontology::Ontology;
+use crate::rules::Lang;
 use crate::scan::ScanResult;
 use crate::scan::config_packs::{Directive, is_nginx, is_sshd, nginx_directives, sshd_entries};
+use crate::scan::groups::NODE_TLS_CALLS;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -14,6 +17,8 @@ pub enum Codemod {
     NginxGroups,
     NginxProtocols,
     SshdKex,
+    GoCurvePreferences,
+    NodeEcdhCurve,
 }
 
 /// One insertion; `adds` is the ontology name of the group added (None for nginx-protocols).
@@ -42,6 +47,14 @@ pub fn codemod_for(f: &Finding) -> Option<Codemod> {
         ) if is_nginx(&f.path) => Some(Codemod::NginxGroups),
         ("tls-protocols", "ssl_protocols") if is_nginx(&f.path) => Some(Codemod::NginxProtocols),
         ("ssh-kex", _) if is_sshd(&f.path) => Some(Codemod::SshdKex),
+        ("tls-groups", "CurvePreferences") if lang_of(&f.path) == Some(Lang::Go) => {
+            Some(Codemod::GoCurvePreferences)
+        }
+        ("tls-groups", "ecdhCurve")
+            if matches!(lang_of(&f.path), Some(Lang::JavaScript | Lang::TypeScript)) =>
+        {
+            Some(Codemod::NodeEcdhCurve)
+        }
         _ => None,
     }
 }
@@ -51,6 +64,8 @@ pub fn name(c: Codemod) -> &'static str {
         Codemod::NginxGroups => "nginx-groups",
         Codemod::NginxProtocols => "nginx-protocols",
         Codemod::SshdKex => "sshd-kex",
+        Codemod::GoCurvePreferences => "go-curve-preferences",
+        Codemod::NodeEcdhCurve => "node-ecdh-curve",
     }
 }
 
@@ -62,11 +77,12 @@ pub fn group_for(
     min_category: u8,
 ) -> Option<(&'static str, &'static str)> {
     let candidates: &[(&str, &str)] = match c {
-        Codemod::NginxGroups => &[
+        Codemod::NginxGroups | Codemod::NodeEcdhCurve => &[
             ("X25519MLKEM768", "X25519MLKEM768"),
             ("MLKEM1024", "ML-KEM-1024"),
         ],
         Codemod::SshdKex => &[("mlkem768x25519-sha256", "mlkem768x25519-sha256")],
+        Codemod::GoCurvePreferences => &[("X25519MLKEM768", "X25519MLKEM768")],
         Codemod::NginxProtocols => &[],
     };
     candidates.iter().copied().find(|(_, o)| {
@@ -85,6 +101,7 @@ pub fn warning(c: Codemod) -> Option<&'static str> {
         Codemod::SshdKex => {
             Some("run `sshd -t` before a reload: an older OpenSSH refuses a name it does not know")
         }
+        Codemod::GoCurvePreferences | Codemod::NodeEcdhCurve => None,
     }
 }
 
@@ -103,6 +120,8 @@ pub fn edit(c: Codemod, f: &Finding, text: &str, cx: &Context) -> Result<Option<
         Codemod::SshdKex => sshd_kex(f, text, source, cx),
         Codemod::NginxGroups => nginx_groups(f, text, source, cx),
         Codemod::NginxProtocols => nginx_protocols(f, text, source),
+        Codemod::GoCurvePreferences => go_curves(f, text, source, cx),
+        Codemod::NodeEcdhCurve => node_ecdh_curve(f, text, source, cx),
     }
 }
 
@@ -120,7 +139,7 @@ fn already_offers_pqc(f: &Finding) -> Result<bool, String> {
 fn pick(
     c: Codemod,
     list: &str,
-    sep: char,
+    sep: &str,
     cx: &Context,
 ) -> Result<Option<(&'static str, &'static str)>, String> {
     let Some((written, ont_name)) = group_for(c, cx.ont, cx.min_category) else {
@@ -182,7 +201,7 @@ fn nginx_groups(
     if list.contains('/') || list.split(':').any(|g| g.starts_with(['*', '?', '-'])) {
         return Err("the list uses the OpenSSL 3.5 tuple syntax: edit it by hand".to_string());
     }
-    let Some((written, ont_name)) = pick(Codemod::NginxGroups, list, ':', cx)? else {
+    let Some((written, ont_name)) = pick(Codemod::NginxGroups, list, ":", cx)? else {
         return Ok(None);
     };
     let span = &spans[k];
@@ -237,12 +256,194 @@ fn sshd_kex(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Optio
             f.line
         ));
     };
-    let Some((written, ont_name)) = pick(Codemod::SshdKex, &e.value, ',', cx)? else {
+    let Some((written, ont_name)) = pick(Codemod::SshdKex, &e.value, ",", cx)? else {
         return Ok(None);
     };
     Ok(Some(Edit {
         at: e.span.start,
         insert: format!("{written},"),
+        adds: Some(ont_name.to_string()),
+    }))
+}
+
+fn dir_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(d, _)| d)
+}
+
+/// Whether the nearest directory at or above `file` that holds a `rule` finding (`stack-go` or
+/// `stack-node`) has one that says the toolchain offers PQC groups.
+fn toolchain_knows(cx: &Context, rule: &str, file: &str) -> bool {
+    let dir = dir_of(file);
+    let above = |d: &str| d.is_empty() || dir == d || dir.starts_with(&format!("{d}/"));
+    let found: Vec<_> = cx
+        .scan
+        .findings
+        .iter()
+        .filter(|s| s.rule == rule && above(dir_of(&s.path)))
+        .collect();
+    let Some(nearest) = found.iter().map(|s| dir_of(&s.path).len()).max() else {
+        return false;
+    };
+    found.iter().any(|s| {
+        dir_of(&s.path).len() == nearest
+            && matches!(
+                s.capability,
+                Some(CapabilityValue::PqOn | CapabilityValue::PqAvailable)
+            )
+    })
+}
+
+/// The Go names of a `CurvePreferences` list as the scan joins them, e.g. "X25519, CurveP256".
+fn go_list(v: &Arg) -> Option<String> {
+    let Arg::List(items) = v else { return None };
+    let names: Vec<&str> = items
+        .iter()
+        .map(|a| match a {
+            Arg::Name(n) => n.strip_prefix("crypto/tls.").unwrap_or(""),
+            _ => "",
+        })
+        .collect();
+    Some(names.join(", "))
+}
+
+fn go_curves(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Option<Edit>, String> {
+    if already_offers_pqc(f)? {
+        return Ok(None);
+    }
+    let facts = extract(Lang::Go, text.as_bytes());
+    let hits: Vec<_> = facts
+        .fields
+        .iter()
+        .filter(|x| {
+            x.name == "crypto/tls.Config.CurvePreferences"
+                && x.line == f.line
+                && go_list(&x.value).as_deref() == Some(source)
+        })
+        .collect();
+    let field = match hits.as_slice() {
+        [one] => one,
+        [] => {
+            return Err(format!(
+                "no CurvePreferences with this list on line {}: the file changed since the scan",
+                f.line
+            ));
+        }
+        many => {
+            return Err(format!(
+                "ambiguous: {} places on line {} match CurvePreferences: edit by hand",
+                many.len(),
+                f.line
+            ));
+        }
+    };
+    let Some((written, ont_name)) = pick(Codemod::GoCurvePreferences, source, ", ", cx)? else {
+        return Ok(None);
+    };
+    if !toolchain_knows(cx, "stack-go", &f.path) {
+        return Err(format!(
+            "the Go toolchain may not know tls.{written}: raise the `go` directive in go.mod to 1.24 first"
+        ));
+    }
+    let open = field.span.start
+        + text[field.span.clone()]
+            .find('{')
+            .ok_or("the list has no braces the codemod can read")?
+        + 1;
+    let first = open + (text.len() - open - text[open..].trim_start().len());
+    if text[first..].starts_with('/') {
+        return Err("comment before the first element: edit the list by hand".to_string());
+    }
+    let elem = &text[first..];
+    let elem = &elem[..elem
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .unwrap_or(elem.len())];
+    let pkg = match elem.rsplit_once('.') {
+        Some((p, _)) if !p.is_empty() && !p.contains('.') => p,
+        _ => return Err("the first element is not written as `package.Name`".to_string()),
+    };
+    let gap = &text[open..first];
+    let insert = if gap.contains('\n') {
+        let eol = if gap.contains("\r\n") { "\r\n" } else { "\n" };
+        let indent = &gap[gap.rfind('\n').expect("a newline") + 1..];
+        format!("{pkg}.{written},{eol}{indent}")
+    } else {
+        format!("{pkg}.{written}, ")
+    };
+    Ok(Some(Edit {
+        at: first,
+        insert,
+        adds: Some(ont_name.to_string()),
+    }))
+}
+
+/// True when the literal at `start` is the value of an `ecdhCurve` key.
+fn is_ecdh_value(text: &str, start: usize) -> bool {
+    let before = text[..start].trim_end();
+    let Some(before) = before.strip_suffix(':') else {
+        return false;
+    };
+    let before = before.trim_end().trim_end_matches(['\'', '"', '`']);
+    before
+        .strip_suffix("ecdhCurve")
+        .is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$'))
+}
+
+fn node_ecdh_curve(
+    f: &Finding,
+    text: &str,
+    source: &str,
+    cx: &Context,
+) -> Result<Option<Edit>, String> {
+    if already_offers_pqc(f)? {
+        return Ok(None);
+    }
+    let lang = lang_of(&f.path).ok_or("not a JavaScript or TypeScript file")?;
+    let facts = extract(lang, text.as_bytes());
+    let mut lits = vec![];
+    for u in facts
+        .uses
+        .iter()
+        .filter(|u| u.line == f.line && NODE_TLS_CALLS.contains(&u.symbol.as_str()))
+    {
+        for s in &facts.strings {
+            let inside = u.span.start <= s.span.start && s.span.end <= u.span.end;
+            if inside
+                && s.value == source
+                && is_ecdh_value(text, s.span.start)
+                && !lits.contains(&s.span)
+            {
+                lits.push(s.span.clone());
+            }
+        }
+    }
+    let [span] = lits.as_slice() else {
+        return Err(match lits.len() {
+            0 => format!(
+                "no ecdhCurve literal with this value in the call on line {}: the file changed since the scan",
+                f.line
+            ),
+            n => format!(
+                "ambiguous: {n} ecdhCurve literals with this value in the call on line {}: edit by hand",
+                f.line
+            ),
+        });
+    };
+    let Some((written, ont_name)) = pick(Codemod::NodeEcdhCurve, source, ":", cx)? else {
+        return Ok(None);
+    };
+    if !toolchain_knows(cx, "stack-node", &f.path) {
+        return Err(format!(
+            "Node may not know {written}: raise Node to 22.20 or 24.5 (or newer) first, and say so in .nvmrc, engines.node or the Dockerfile"
+        ));
+    }
+    let raw = &text[span.clone()];
+    let q = raw.chars().next().filter(|c| matches!(c, '\'' | '"' | '`'));
+    if q.is_none_or(|q| raw.len() < 2 || !raw.ends_with(q)) {
+        return Err("the value is not a plain string literal".to_string());
+    }
+    Ok(Some(Edit {
+        at: span.start + 1,
+        insert: format!("{written}:"),
         adds: Some(ont_name.to_string()),
     }))
 }

@@ -253,3 +253,249 @@ fn nginx_and_sshd_warn_about_the_syntax_check() {
     );
     assert!(warning(Codemod::SshdKex).unwrap().contains("sshd -t"));
 }
+
+// ---- Go and Node ----
+
+/// A tree of several files under an asset `web` that covers everything.
+fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let td = one_file(files[0].0, files[0].1);
+    for (p, t) in &files[1..] {
+        let f = td.path().join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, t).unwrap();
+    }
+    td
+}
+
+/// Scans the files, takes the first `tls-groups` capability finding whose `matched` is given and
+/// runs its codemod on the file the finding is in.
+fn edit_files(files: &[(&str, &str)], matched: &str, min: u8) -> Result<Option<String>, String> {
+    let td = tree_of(files);
+    let (r, control) = scan_dir(td.path());
+    let f = r
+        .findings
+        .iter()
+        .find(|f| f.kind == Kind::Capability && f.rule == "tls-groups" && f.matched == matched)
+        .expect("a finding");
+    let c = codemod_for(f).expect("a codemod for this finding");
+    let text = std::fs::read_to_string(td.path().join(&f.path)).unwrap();
+    let cx = Context {
+        scan: &r,
+        ont: &control.ontology,
+        min_category: min,
+    };
+    edit(c, f, &text, &cx).map(|e| e.map(|e| apply(&text, &e)))
+}
+
+fn go(src: &str) -> Result<Option<String>, String> {
+    edit_files(
+        &[("go.mod", "module m\n\ngo 1.24\n"), ("a/tls.go", src)],
+        "CurvePreferences",
+        3,
+    )
+}
+
+const GO_HEAD: &str =
+    "package a\nimport \"crypto/tls\"\nfunc f() *tls.Config {\n\treturn &tls.Config{\n";
+
+#[test]
+fn the_go_and_node_fixtures_become_their_expected_files() {
+    // Node: one finding.
+    let before = fixture("node-ecdh-curve", "before");
+    let (r, control) = scan_dir(&before);
+    let f = capability(&r, "tls-groups");
+    assert_eq!(name(codemod_for(f).unwrap()), "node-ecdh-curve");
+    let text = std::fs::read_to_string(before.join("src/server.ts")).unwrap();
+    let cx = Context {
+        scan: &r,
+        ont: &control.ontology,
+        min_category: 3,
+    };
+    let e = edit(codemod_for(f).unwrap(), f, &text, &cx)
+        .unwrap()
+        .unwrap();
+    let expected =
+        std::fs::read(fixture("node-ecdh-curve", "after").join("src/server.ts")).unwrap();
+    assert_eq!(apply(&text, &e).into_bytes(), expected);
+
+    // Go: one list at a time; the second finding is read from the scan after the first fix.
+    let work = tempfile::tempdir().unwrap();
+    for rel in ["go.mod", ".pqc-anything/config.yaml", "server/tls.go"] {
+        let to = work.path().join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(fixture("go-curve-preferences", "before").join(rel), to).unwrap();
+    }
+    for round in 0..2 {
+        let (r, control) = scan_dir(work.path());
+        let open: Vec<_> = r
+            .findings
+            .iter()
+            .filter(|f| {
+                f.kind == Kind::Capability
+                    && f.rule == "tls-groups"
+                    && f.capability == Some(pqc_anything::model::CapabilityValue::ClassicalOnly)
+            })
+            .collect();
+        assert_eq!(open.len(), 2 - round, "round {round}");
+        let f = open[0];
+        let path = work.path().join(&f.path);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let cx = Context {
+            scan: &r,
+            ont: &control.ontology,
+            min_category: 3,
+        };
+        let c = codemod_for(f).unwrap();
+        assert_eq!(name(c), "go-curve-preferences");
+        let e = edit(c, f, &text, &cx).unwrap().unwrap();
+        assert_eq!(e.adds.as_deref(), Some("X25519MLKEM768"));
+        std::fs::write(&path, apply(&text, &e)).unwrap();
+    }
+    let got = std::fs::read(work.path().join("server/tls.go")).unwrap();
+    let expected =
+        std::fs::read(fixture("go-curve-preferences", "after").join("server/tls.go")).unwrap();
+    assert_eq!(got, expected);
+    match std::process::Command::new("gofmt")
+        .arg("-l")
+        .arg(work.path().join("server"))
+        .output()
+    {
+        Ok(o) => assert!(
+            o.stdout.is_empty(),
+            "gofmt -l: {:?}",
+            String::from_utf8_lossy(&o.stdout)
+        ),
+        Err(_) => eprintln!("gofmt is not on PATH: the gofmt check was skipped"),
+    }
+}
+
+#[test]
+fn a_multi_line_go_list_gets_its_own_line_with_the_copied_indentation_and_line_end() {
+    let src = format!(
+        "{GO_HEAD}\t\tCurvePreferences: []tls.CurveID{{\n\t\t\ttls.X25519,\n\t\t}},\n\t}}\n}}\n"
+    );
+    let want = src.replace(
+        "\t\t\ttls.X25519,",
+        "\t\t\ttls.X25519MLKEM768,\n\t\t\ttls.X25519,",
+    );
+    assert_eq!(go(&src).unwrap().unwrap(), want);
+    let crlf = src.replace('\n', "\r\n");
+    let want = want.replace('\n', "\r\n");
+    assert_eq!(go(&crlf).unwrap().unwrap(), want);
+    let one = format!("{GO_HEAD}\t\tCurvePreferences: []tls.CurveID{{ tls.X25519 }},\n\t}}\n}}\n");
+    assert_eq!(
+        go(&one).unwrap().unwrap(),
+        one.replace("{ tls.X25519 }", "{ tls.X25519MLKEM768, tls.X25519 }")
+    );
+}
+
+#[test]
+fn an_import_alias_gives_the_alias() {
+    let src = "package a\nimport t \"crypto/tls\"\nfunc f() *t.Config {\n\treturn &t.Config{CurvePreferences: []t.CurveID{t.X25519}}\n}\n";
+    assert_eq!(
+        go(src).unwrap().unwrap(),
+        src.replace("{t.X25519}", "{t.X25519MLKEM768, t.X25519}")
+    );
+}
+
+#[test]
+fn go_refuses_when_the_toolchain_may_not_know_the_group() {
+    let src = format!("{GO_HEAD}\t\tCurvePreferences: []tls.CurveID{{tls.X25519}},\n\t}}\n}}\n");
+    let old = edit_files(
+        &[("go.mod", "module m\n\ngo 1.23\n"), ("a/tls.go", &src)],
+        "CurvePreferences",
+        3,
+    )
+    .unwrap_err();
+    assert!(old.contains("1.24"), "{old}");
+    let none = edit_files(&[("a/tls.go", &src)], "CurvePreferences", 3).unwrap_err();
+    assert!(none.contains("1.24"), "{none}");
+    // The nearest go.mod decides, not one further up.
+    let nearer = edit_files(
+        &[
+            ("go.mod", "module m\n\ngo 1.24\n"),
+            ("b/go.mod", "go 1.23\n"),
+            ("b/tls.go", &src),
+        ],
+        "CurvePreferences",
+        3,
+    )
+    .unwrap_err();
+    assert!(nearer.contains("1.24"), "{nearer}");
+    // A cnsa-2.0 minimum no Go group reaches.
+    let e = edit_files(
+        &[("go.mod", "module m\n\ngo 1.24\n"), ("a/tls.go", &src)],
+        "CurvePreferences",
+        5,
+    )
+    .unwrap_err();
+    assert!(e.contains("minimum category 5"), "{e}");
+}
+
+#[test]
+fn go_refuses_a_comment_before_the_first_element_and_two_equal_lists() {
+    let c = format!(
+        "{GO_HEAD}\t\tCurvePreferences: []tls.CurveID{{\n\t\t\t// the default\n\t\t\ttls.X25519,\n\t\t}},\n\t}}\n}}\n"
+    );
+    assert!(
+        go(&c)
+            .unwrap_err()
+            .contains("comment before the first element")
+    );
+    let two = format!(
+        "{GO_HEAD}\t\tCurvePreferences: []tls.CurveID{{tls.X25519}}, CurvePreferences: []tls.CurveID{{tls.X25519}},\n\t}}\n}}\n"
+    );
+    assert!(go(&two).unwrap_err().contains("ambiguous"));
+}
+
+const NODE: &str = "import https from 'https';\nconst s = https.createServer({\n  ecdhCurve: 'X25519:P-256',\n  key,\n});\n";
+
+fn node(src: &str, nvmrc: Option<&str>) -> Result<Option<String>, String> {
+    let mut files = vec![("src/server.ts", src)];
+    if let Some(v) = nvmrc {
+        files.push((".nvmrc", v));
+    }
+    edit_files(&files, "ecdhCurve", 3)
+}
+
+#[test]
+fn node_adds_the_group_after_the_opening_quote() {
+    assert_eq!(
+        node(NODE, Some("22.20.0\n")).unwrap().unwrap(),
+        NODE.replace("'X25519:P-256'", "'X25519MLKEM768:X25519:P-256'")
+    );
+    let dq = NODE.replace("'X25519:P-256'", "\"X25519:P-256\"");
+    assert!(
+        node(&dq, Some("24.5.0"))
+            .unwrap()
+            .unwrap()
+            .contains("\"X25519MLKEM768:X25519:P-256\"")
+    );
+    // The `ciphers` literal with the same value is not the option.
+    let other = "import https from 'https';\nconst s = https.createServer({\n  ciphers: 'X25519:P-256',\n  ecdhCurve: 'X25519:P-256',\n});\n";
+    let got = node(other, Some("22.20.0")).unwrap().unwrap();
+    assert!(
+        got.contains("ciphers: 'X25519:P-256'") && got.contains("ecdhCurve: 'X25519MLKEM768:"),
+        "{got}"
+    );
+}
+
+#[test]
+fn node_refuses_what_it_cannot_judge_or_read() {
+    let old = node(NODE, Some("22.19.0")).unwrap_err();
+    assert!(old.contains("22.20") && old.contains("24.5"), "{old}");
+    let none = node(NODE, None).unwrap_err();
+    assert!(none.contains("22.20"), "{none}");
+    let tpl = NODE.replace("'X25519:P-256'", "`X25519:${x}`");
+    let e = node(&tpl, Some("22.20.0")).unwrap_err();
+    assert!(e.contains("cannot read"), "{e}");
+    let dup = "import https from 'https';\nconst s = https.createServer({ ecdhCurve: 'X25519', ecdhCurve: 'X25519', key });\n";
+    let e = node(dup, Some("22.20.0")).unwrap_err();
+    assert!(e.contains("ambiguous"), "{e}");
+}
+
+#[test]
+fn a_node_list_that_already_offers_a_pqc_group_is_left_alone() {
+    let src = NODE.replace("X25519:P-256", "X25519MLKEM768:X25519");
+    assert_eq!(node(&src, Some("22.20.0")), Ok(None));
+}
