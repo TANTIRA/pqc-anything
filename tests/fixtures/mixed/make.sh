@@ -7,7 +7,7 @@
 #   src/server/main.go          rsa.GenerateKey(rand.Reader, 2048); CurvePreferences {X25519}
 #   src/server/sign.js          crypto.createSign(alg)
 #   src/storage/store.py        algorithms.AES(key), key size unknown
-#   src/storage/Legacy.java     a line naming AES and, in a comment, RSA
+#   src/storage/Legacy.kt       a line naming AES and, in a comment, RSA (Kotlin: screened only)
 #   config/crypto.yaml          cipher: aes-128-gcm
 #   deploy/nginx/nginx.conf     ssl_ecdh_curve X25519
 #   tests/fixtures/key_test.go  ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

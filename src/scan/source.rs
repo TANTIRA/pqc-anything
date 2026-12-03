@@ -1,6 +1,6 @@
 //! Source rules to findings: one pass over the facts of one parsed file.
 use crate::lang::{Arg, SourceFacts, Use, UseKind};
-use crate::model::{Evidence, Finding, KeySize, PathClass};
+use crate::model::{Evidence, Finding, KeySize, Kind, PathClass};
 use crate::ontology::Ontology;
 use crate::rules::{KeySizeFrom, Lang, Rule, RuleSet, symbol_matches};
 use std::collections::{HashMap, HashSet};
@@ -17,30 +17,43 @@ pub struct SourceResult {
 /// Each use takes the embedded rule with the longest matching pattern, plus every matching user
 /// rule. An import is a finding only when no other finding in the file came from it: from a use
 /// under the imported path, or from a use the import's rule also matches.
-pub fn source_findings(
+pub fn source_findings<'a>(
     path: &str,
     lang: Lang,
-    facts: &SourceFacts,
-    rules: &RuleSet,
+    facts: &'a SourceFacts,
+    rules: &'a RuleSet,
     ont: &Ontology,
     group_fields: &[&str],
 ) -> SourceResult {
     let mut findings = vec![];
     let mut imports = vec![];
     let mut matched = vec![false; facts.uses.len()];
+    let mut names: Vec<&str> = vec![];
     let groups = GroupNames::new(facts, group_fields);
+    let c_like = matches!(lang, Lang::C | Lang::Cpp);
     for (i, u) in facts.uses.iter().enumerate() {
+        let import = u.kind == UseKind::Import;
+        let patterns = |r: &'a Rule| if import { &r.imports } else { &r.symbols };
+        // The use's name: the first of symbol and `also` that some rule pattern matches.
+        let name = std::iter::once(&u.symbol)
+            .chain(&u.also)
+            .find(|s| {
+                rules
+                    .for_lang(lang)
+                    .any(|r| patterns(r).iter().any(|p| symbol_matches(p, s)))
+            })
+            .unwrap_or(&u.symbol)
+            .as_str();
+        names.push(name);
         if u.kind == UseKind::Ref && groups.holds(u) {
             continue; // A name in a group-list field is not a finding on its own.
         }
-        let import = u.kind == UseKind::Import;
         let hits: Vec<(&Rule, usize)> = rules
             .for_lang(lang)
             .filter_map(|r| {
-                let patterns = if import { &r.imports } else { &r.symbols };
-                let len = patterns
+                let len = patterns(r)
                     .iter()
-                    .filter(|p| symbol_matches(p, &u.symbol))
+                    .filter(|p| symbol_matches(p, name))
                     .map(|p| p.len())
                     .max()?;
                 (import || fires(r, u)).then_some((r, len))
@@ -49,7 +62,10 @@ pub fn source_findings(
         let best = hits
             .iter()
             .filter(|(r, _)| r.embedded)
-            .max_by_key(|(_, len)| *len)
+            // In C and C++ an identifier argument is a macro constant, so a rule that recognized it
+            // beats a selection of the same pattern length. Elsewhere the last rule of that length
+            // wins, as before: a variable named like an algorithm is a choice made elsewhere.
+            .max_by_key(|(r, len)| (*len, c_like && r.kind != Kind::Selection))
             .map(|(r, _)| r.id.as_str());
         for (r, _) in hits {
             if r.embedded && Some(r.id.as_str()) != best {
@@ -57,14 +73,14 @@ pub fn source_findings(
             }
             let f = finding(path, r, u, ont);
             if import {
-                imports.push((f, r, &u.symbol));
+                imports.push((f, r, name));
             } else {
                 matched[i] = true;
                 findings.push(f);
             }
         }
     }
-    let used = MatchedSymbols::new(facts, &matched);
+    let used = MatchedSymbols::new(&names, &matched);
     for (f, r, imported) in imports {
         if !(used.any_matches(&r.symbols) || used.under(imported)) {
             findings.push(f);
@@ -120,20 +136,19 @@ impl<'a> GroupNames<'a> {
     }
 }
 
-/// The symbols of the matched uses, sorted, and every prefix of one that ends at a word edge.
+/// The names of the matched uses, sorted, and every prefix of one that ends at a word edge.
 struct MatchedSymbols<'a> {
     sorted: Vec<&'a str>,
     edges: HashSet<&'a str>,
 }
 
 impl<'a> MatchedSymbols<'a> {
-    fn new(facts: &'a SourceFacts, matched: &[bool]) -> Self {
-        let mut sorted: Vec<&str> = facts
-            .uses
+    fn new(names: &[&'a str], matched: &[bool]) -> Self {
+        let mut sorted: Vec<&str> = names
             .iter()
             .zip(matched)
             .filter(|(_, m)| **m)
-            .map(|(u, _)| u.symbol.as_str())
+            .map(|(n, _)| *n)
             .collect();
         sorted.sort_unstable();
         sorted.dedup();
@@ -185,7 +200,7 @@ fn fires(r: &Rule, u: &Use) -> bool {
         if !m
             .equals_any
             .iter()
-            .any(|v| symbol_matches(&v.to_lowercase(), &s))
+            .any(|v| value_matches(&v.to_lowercase(), &s))
         {
             return false;
         }
@@ -198,6 +213,18 @@ fn fires(r: &Rule, u: &Use) -> bool {
     // A missing argument is not a literal either: the choice is made elsewhere.
     r.selector_arg
         .is_none_or(|i| !matches!(u.args.get(i), Some(Arg::Str(_))))
+}
+
+/// As `symbol_matches`; a leading `*` also matches any start, so `*withrsa*` holds `sha256withrsa`.
+fn value_matches(pattern: &str, value: &str) -> bool {
+    match pattern.strip_prefix('*') {
+        Some(rest) => value
+            .char_indices()
+            .map(|(k, _)| k)
+            .chain([value.len()])
+            .any(|k| symbol_matches(rest, &value[k..])),
+        None => symbol_matches(pattern, value),
+    }
 }
 
 fn key_size(from: &KeySizeFrom, u: &Use) -> KeySize {
@@ -491,11 +518,116 @@ mod tests {
     }
 
     #[test]
+    fn java_provider_aliases() {
+        for (call, alg) in [
+            ("MessageDigest.getInstance(\"SHA1\")", "SHA-1"),
+            ("MessageDigest.getInstance(\"SHA\")", "SHA-1"),
+            ("KeyAgreement.getInstance(\"DH\")", "DH"),
+            ("KeyPairGenerator.getInstance(\"dh\")", "DH"),
+            ("Cipher.getInstance(\"TripleDES/CBC/PKCS5Padding\")", "3DES"),
+        ] {
+            let src = format!(
+                "import java.security.*;\nimport javax.crypto.*;\nclass A {{ void f() {{ {call}; }} }}\n"
+            );
+            let f = run(Lang::Java, &src, "", &[]).1.findings;
+            assert_eq!(algorithms(&f), [Some(alg)], "{call}");
+        }
+    }
+
+    #[test]
+    fn csharp_triple_des_provider() {
+        let src = "using System.Security.Cryptography;\nclass A { void f() { using var t = new TripleDESCryptoServiceProvider(); } }\n";
+        let f = run(Lang::CSharp, src, "", &[]).1.findings;
+        let rules: Vec<&str> = f.iter().map(|f| f.rule.as_str()).collect();
+        assert_eq!(rules, ["csharp-3des"]);
+    }
+
+    #[test]
+    fn a_use_matches_through_also() {
+        let src = "import javax.crypto.*;\nclass A { void f() { Cipher.getInstance(\"DES\"); } }\n";
+        // A user rule on the import shows that the call, matched through `also`, is under it.
+        let user = "rules:\n  - {id: mine-jce, kind: legacy-use, primitive: symmetric-cipher, lang: java, imports: [javax.crypto]}\n";
+        let (facts, r) = run(Lang::Java, src, user, &[]);
+        let u = facts.uses.iter().find(|u| u.kind == UseKind::Call).unwrap();
+        assert_eq!(u.symbol, "Cipher.getInstance");
+        assert_eq!(u.also, ["javax.crypto.Cipher.getInstance"]);
+        // The wildcard import javax.crypto is not a second finding.
+        assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+        let alone = run(Lang::Java, "import javax.crypto.*;\n", user, &[]).1;
+        assert_eq!(alone.findings.len(), 1, "{:?}", alone.findings);
+        assert_eq!(r.findings[0].algorithm.as_deref(), Some("DES"));
+        assert_eq!(r.findings[0].matched, "Cipher.getInstance");
+        assert_eq!(r.claimed_strings, [0]);
+        // With no wildcard import the written name alone matches nothing.
+        let f = run(
+            Lang::Java,
+            &src.replace("import javax.crypto.*;", ""),
+            "",
+            &[],
+        )
+        .1;
+        assert!(f.findings.is_empty(), "{:?}", f.findings);
+    }
+
+    #[test]
     fn the_longer_embedded_pattern_wins() {
         // ec.ECDH matches both the ec package rule and the ECDH rule.
         let f = py("from cryptography.hazmat.primitives.asymmetric import ec\nx = ec.ECDH()\n");
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].algorithm.as_deref(), Some("ECDH"));
+    }
+
+    #[test]
+    fn a_named_argument_beats_a_selection_only_in_c() {
+        let rules_of = |lang, src: &str| -> Vec<String> {
+            let (_, r) = run(lang, src, "", &[]);
+            r.findings.into_iter().map(|f| f.rule).collect()
+        };
+        // JavaScript and Java: a variable that happens to be named like an algorithm is a choice
+        // made elsewhere, so the selection stands.
+        for (name, src) in [
+            (
+                "md5",
+                "import md5 from 'md5';\nimport crypto from 'crypto';\ncrypto.createHash(md5);\n",
+            ),
+            (
+                "sha1",
+                "import sha1 from 'sha1';\nimport crypto from 'crypto';\ncrypto.createHash(sha1);\n",
+            ),
+        ] {
+            let r = rules_of(Lang::JavaScript, src);
+            assert!(
+                r.contains(&"js-node-create-hash-selection".to_string()),
+                "{name}: {r:?}"
+            );
+            assert!(
+                !r.iter().any(|x| x.starts_with("js-node-create-hash-")
+                    && x != "js-node-create-hash-selection"),
+                "{name}: {r:?}"
+            );
+        }
+        let java = "import java.security.Signature;\nimport static com.acme.Algs.SHA256withRSA;\nclass A { void f() throws Exception { Signature.getInstance(SHA256withRSA); } }\n";
+        assert_eq!(rules_of(Lang::Java, java), ["java-signature-selection"]);
+        // C: an identifier argument is a macro constant, so naming it is reading the choice.
+        for lang in [Lang::C, Lang::Cpp] {
+            let c = "void f() { OQS_KEM_new(OQS_KEM_alg_ml_kem_768); OQS_KEM_new(alg); }\n";
+            assert_eq!(
+                rules_of(lang, c),
+                ["c-oqs-ml-kem-768", "c-oqs-kem-selection"]
+            );
+        }
+        // C#: a parameter-set constant written at the call (as written, in full or through an
+        // alias) beats the selection by file order; a variable is a selection.
+        let cs = "using System.Security.Cryptography;\nusing A = System.Security.Cryptography.MLDsaAlgorithm;\nclass K { void f(MLKemAlgorithm v) { MLKem.GenerateKey(MLKemAlgorithm.MLKem768); System.Security.Cryptography.MLKem.GenerateKey(System.Security.Cryptography.MLKemAlgorithm.MLKem1024); MLDsa.GenerateKey(A.MLDsa65); MLKem.GenerateKey(v); } }\n";
+        assert_eq!(
+            rules_of(Lang::CSharp, cs),
+            [
+                "csharp-ml-kem-768",
+                "csharp-ml-kem-1024",
+                "csharp-ml-dsa-65",
+                "csharp-ml-kem-selection"
+            ]
+        );
     }
 }
 

@@ -3,7 +3,10 @@
 use crate::rules::Lang;
 use tree_sitter::{Language, Node, Parser, Tree};
 
+pub mod c;
+pub mod csharp;
 pub mod go;
+pub mod java;
 pub mod javascript;
 pub mod python;
 pub mod rust;
@@ -40,6 +43,7 @@ fn push_use(
         kind,
         symbol,
         canonical,
+        also: vec![],
         args: vec![],
         kwargs: vec![],
         function: func.clone(),
@@ -73,6 +77,9 @@ pub struct Use {
     pub symbol: String,
     /// What a reader would write with no alias: "rsa.GenerateKey".
     pub canonical: String,
+    /// Other names the use may stand for, tried in order after `symbol`: one per wildcard import
+    /// that could have brought the written name ("javax.crypto.Cipher.getInstance").
+    pub also: Vec<String>,
     pub args: Vec<Arg>,
     pub kwargs: Vec<(String, Arg)>,
     pub function: Option<String>,
@@ -107,7 +114,11 @@ pub struct SourceFacts {
     pub directives: Vec<(String, u32)>,
     /// Every function name an extractor could put in `Use::function`, spelled the same way.
     pub functions: std::collections::BTreeSet<String>,
+    /// Some of the file is not read: syntax the parser does not read, or nesting past `MAX_DEPTH`.
     pub partial: bool,
+    /// The walk stopped at `MAX_DEPTH` somewhere; `partial` without it means a syntax the parser
+    /// does not read (a macro, a syntax error).
+    pub too_deep: bool,
 }
 
 pub fn lang_of(path: &str) -> Option<Lang> {
@@ -117,13 +128,23 @@ pub fn lang_of(path: &str) -> Option<Lang> {
         "js" | "mjs" | "cjs" | "jsx" => Lang::JavaScript,
         "ts" | "tsx" => Lang::TypeScript,
         "rs" => Lang::Rust,
+        "java" => Lang::Java,
+        "c" | "h" => Lang::C,
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Lang::Cpp,
+        "cs" => Lang::CSharp,
         _ => return None,
     })
 }
 
 /// The function names of a source file, or `None` when the file is not a language we read.
 pub fn functions(path: &str, source: &[u8]) -> Option<std::collections::BTreeSet<String>> {
-    Some(extract(lang_of(path)?, source).functions)
+    let lang = lang_of(path)?;
+    // shortcut: the Java, C, C++ and C# extractors do not list functions, so nothing in them is
+    // read as moved; fill `functions` in those extractors to upgrade.
+    if matches!(lang, Lang::Java | Lang::C | Lang::Cpp | Lang::CSharp) {
+        return None;
+    }
+    Some(extract(lang, source).functions)
 }
 
 pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
@@ -132,5 +153,18 @@ pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
         Lang::Python => python::extract(source),
         Lang::JavaScript | Lang::TypeScript => javascript::extract(lang, source),
         Lang::Rust => rust::extract(source),
+        Lang::Java => java::extract(source),
+        Lang::C | Lang::Cpp => c::extract(lang, source),
+        Lang::CSharp => csharp::extract(source),
+    }
+}
+
+#[cfg(test)]
+mod functions_tests {
+    #[test]
+    fn a_language_that_lists_no_functions_gives_none() {
+        for path in ["A.java", "a.c", "a.cpp", "A.cs"] {
+            assert_eq!(super::functions(path, b"void f() {}"), None, "{path}");
+        }
     }
 }

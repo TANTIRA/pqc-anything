@@ -1,0 +1,33 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: api
+spec:
+  secretName: api-tls
+  issuerRef:
+    name: ca-issuer
+    kind: Issuer
+  privateKey:
+    algorithm: RSA
+    size: 4096
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: default-key
+spec:
+  secretName: default-tls
+  issuerRef:
+    name: ca-issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: edge
+spec:
+  secretName: edge-tls
+  issuerRef:
+    name: ca-issuer
+  privateKey:
+    algorithm: ECDSA
+    size: 384

@@ -79,6 +79,7 @@ algorithms:
   - {name: 'DES', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true, screen_exact_case: true}  # FIPS 46-3; https://pkg.go.dev/crypto/des
   - {name: '3DES', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}
   - {name: 'RC4', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}
+  - {name: 'RC2', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true, screen_exact_case: true}  # RFC 2268; exact case, so a release tag like -rc2 is not read
 
 policies:
   - name: nist
