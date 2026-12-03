@@ -39,6 +39,8 @@ algorithms:
   - {name: 'X25519MLKEM768', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 3, hybrid: true}
   - {name: 'SecP256r1MLKEM768', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 3, hybrid: true}
   - {name: 'SecP384r1MLKEM1024', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 5, hybrid: true}
+  # TLS group 0x6399 (25497), the pre-standard Kyber hybrid: https://datatracker.ietf.org/doc/draft-tls-westerbaan-xyber768d00/
+  - {name: 'X25519Kyber768Draft00', primitive: key-establishment, quantum_vulnerable: false, hybrid: true, pre_standard: true}
   - {name: 'mlkem768x25519-sha256', primitive: key-establishment, standard: 'SSH hybrid key exchange', quantum_vulnerable: false, category: 3, hybrid: true}
   - {name: 'mlkem768nistp256-sha256', primitive: key-establishment, standard: 'SSH hybrid key exchange', quantum_vulnerable: false, category: 3, hybrid: true}
   - {name: 'sntrup761x25519-sha512', aliases: ['sntrup761x25519-sha512@openssh.com'], primitive: key-establishment, quantum_vulnerable: false, hybrid: true, pre_standard: true}
