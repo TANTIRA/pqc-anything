@@ -106,6 +106,15 @@ impl Ontology {
                 bail!("library {}:{} already exists", l.ecosystem, l.package);
             }
         }
+        for l in &add.legacy_bearing {
+            if self.legacy_bearing(&l.ecosystem, &l.package) {
+                bail!(
+                    "legacy-bearing library {}:{} already exists",
+                    l.ecosystem,
+                    l.package
+                );
+            }
+        }
         self.data.algorithms.extend(add.algorithms);
         self.data.policies.extend(add.policies);
         self.data.libraries.extend(add.libraries);
@@ -141,7 +150,13 @@ impl Ontology {
         let Some(a) = self.algorithm(algorithm) else {
             return false;
         };
-        if a.quantum_vulnerable || a.pre_standard || !self.allows(policy, algorithm) {
+        if !matches!(
+            a.primitive,
+            Primitive::KeyEstablishment | Primitive::Signature | Primitive::PublicKeyEncryption
+        ) || a.quantum_vulnerable
+            || a.pre_standard
+            || !self.allows(policy, algorithm)
+        {
             return false;
         }
         if a.hybrid && policy.hybrid != HybridSetting::Allow {
@@ -224,6 +239,8 @@ mod tests {
         assert!(!n.counts_as_pqc("X25519MLKEM768", cnsa, 5));
         assert!(n.counts_as_pqc("ML-KEM-1024", cnsa, 5));
         assert!(!n.counts_as_pqc("X25519", nist, 1));
+        assert!(!n.counts_as_pqc("AES-256", cnsa, 5)); // not a key-establishment or signature
+        assert!(!n.counts_as_pqc("SHA-384", nist, 1));
         assert!(!n.counts_as_pqc("Kyber768", nist, 1)); // pre-standard: no policy allows it
         let deny = Policy {
             hybrid: HybridSetting::Deny,
@@ -263,16 +280,24 @@ mod tests {
     }
     #[test]
     fn additions_cannot_weaken_embedded_data() {
-        assert!(
-            o().with_additions(
-                "algorithms: [{name: RSA, primitive: signature, quantum_vulnerable: false}]"
-            )
-            .is_err()
-        );
+        let algo = "algorithms: [{name: RSA, primitive: signature, quantum_vulnerable: false}]";
+        assert!(o().with_additions(algo).is_err());
         assert!(
             o().with_additions("policies: [{name: nist, min_category: 1, allowed: [RSA]}]")
                 .is_err()
         );
+        let dup = "policies: [{name: nist, min_category: 1, hybrid: allow, deadline: '2035-12-31', allowed: [RSA]}]";
+        let e = o().with_additions(dup).unwrap_err().to_string();
+        assert!(e.contains("policy nist already exists"), "{e}");
+        let lib = "libraries: [{ecosystem: pypi, package: cryptography, source: 'x'}]";
+        assert!(
+            o().with_additions(lib)
+                .unwrap_err()
+                .to_string()
+                .contains("already exists")
+        );
+        let legacy = "legacy_bearing: [{ecosystem: npm, package: jsonwebtoken, source: 'x'}]";
+        assert!(o().with_additions(legacy).is_err());
         assert!(o()
             .with_additions("algorithms: [{name: FrodoKEM-976, primitive: key-establishment, quantum_vulnerable: false}]")
             .is_ok());
