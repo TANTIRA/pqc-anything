@@ -13,3 +13,4 @@ pub mod rules;
 pub mod scan;
 pub mod targets;
 pub mod tree;
+pub mod witness;
