@@ -44,6 +44,10 @@ enum How {
 /// Pass 1: equal id. Pass 2: renamed path, same rule, function and text. Pass 3, legacy uses
 /// only: `changed` for every base finding first, then `moved` among what is left. The rest is
 /// `new` or `gone`. See decision 2 of the Plan 5 design.
+///
+/// `functions(side, path)` must give `Some(set)` for every source-language file that the pair
+/// touches, `Some(empty)` when the file is absent on that side, and `None` for a non-source or
+/// partly parsed file. A pair is `moved` only when all four lists it needs are `Some`.
 pub fn match_findings(
     base: &[Finding],
     head: &[Finding],
@@ -89,16 +93,21 @@ pub fn match_findings(
             .or_insert_with(|| functions(side, path))
             .clone()
     };
-    // A missing list for the other version of a file means that version has no such function
-    // (a deleted or a new file), as long as both findings sit in source files with function lists.
     let moved_ok = |b: &Finding, h: &Finding| {
         let (Some(bf), Some(hf)) = (&b.function, &h.function) else {
             return false;
         };
-        fns(Side::Base, &b.path).is_some()
-            && fns(Side::Head, &h.path).is_some()
-            && fns(Side::Head, &new_path(&b.path)).is_none_or(|s| !s.contains(bf))
-            && fns(Side::Base, &old_path(&h.path)).is_none_or(|s| !s.contains(hf))
+        match (
+            fns(Side::Base, &b.path),
+            fns(Side::Head, &new_path(&b.path)),
+            fns(Side::Head, &h.path),
+            fns(Side::Base, &old_path(&h.path)),
+        ) {
+            (Some(_), Some(in_head), Some(_), Some(in_base)) => {
+                !in_head.contains(bf) && !in_base.contains(hf)
+            }
+            _ => false,
+        }
     };
 
     sweep(How::Plain, &|_| true, &|b, h| {
@@ -335,12 +344,39 @@ mod tests {
         let fns = |s: Side, p: &str| match (s, p) {
             (Side::Base, "x.go") => set(&["old"]),
             (Side::Head, "y.go") => set(&["new"]),
-            (Side::Head, "x.go") => set(&[]),
+            (Side::Head, "x.go") | (Side::Base, "y.go") => set(&[]),
             _ => None,
         };
         let p = match_findings(&[b], &[h], &BTreeMap::new(), &fns);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].state, State::Moved);
+    }
+
+    #[test]
+    fn any_missing_function_list_means_nothing_moves() {
+        let lists = [
+            (Side::Base, "x.go"),
+            (Side::Head, "x.go"),
+            (Side::Head, "y.go"),
+            (Side::Base, "y.go"),
+        ];
+        for missing in lists {
+            let (b, mut h) = moved_pair();
+            h.path = "y.go".into();
+            let fns = |s: Side, p: &str| {
+                if (s, p) == missing {
+                    return None;
+                }
+                match (s, p) {
+                    (Side::Base, "x.go") => set(&["old"]),
+                    (Side::Head, "y.go") => set(&["new"]),
+                    _ => set(&[]),
+                }
+            };
+            let p = match_findings(&[b], &[h], &BTreeMap::new(), &fns);
+            let st: Vec<_> = p.iter().map(|p| p.state).collect();
+            assert_eq!(st, vec![State::Gone, State::New], "missing {missing:?}");
+        }
     }
 
     #[test]
