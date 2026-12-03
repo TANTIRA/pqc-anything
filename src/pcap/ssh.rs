@@ -23,6 +23,8 @@ pub struct SshHandshake {
     pub notes: Vec<String>,
     /// Both KEXINIT messages were read.
     pub complete: bool,
+    /// `read_ssh` took its first stream, `a`, as the client's.
+    pub a_is_client: bool,
 }
 
 /// What a KEXINIT says about the side that sent it.
@@ -110,6 +112,7 @@ pub fn read_ssh(a: &[u8], b: &[u8], a_is_client: Option<bool>) -> Option<SshHand
     } else {
         ((b_id, b_kex), (a_id, a_kex))
     };
+    h.a_is_client = a_client;
     h.client_identification = c_id;
     h.server_identification = s_id;
     match (c_kex, s_kex) {
@@ -192,9 +195,17 @@ mod tests {
     #[test]
     fn markers_decide_the_client_in_either_order() {
         let want = read_ssh(&client(), &server(), Some(true)).unwrap();
+        assert!(want.a_is_client);
         assert_eq!(read_ssh(&client(), &server(), None).unwrap(), want);
-        assert_eq!(read_ssh(&server(), &client(), None).unwrap(), want);
-        assert_eq!(read_ssh(&server(), &client(), Some(false)).unwrap(), want);
+        let swapped = SshHandshake {
+            a_is_client: false,
+            ..want.clone()
+        };
+        assert_eq!(read_ssh(&server(), &client(), None).unwrap(), swapped);
+        assert_eq!(
+            read_ssh(&server(), &client(), Some(false)).unwrap(),
+            swapped
+        );
         // One marker on one side is enough.
         let mute = stream("SSH-2.0-x", &["curve25519-sha256"], &["ssh-ed25519"]);
         let h = read_ssh(&mute, &server(), None).unwrap();
@@ -222,6 +233,18 @@ mod tests {
         assert_eq!(h.notes, ["client side guessed"]);
         // The SYN decides without a note.
         assert!(read_ssh(&c, &s, Some(false)).unwrap().notes.is_empty());
+    }
+
+    #[test]
+    fn identical_lines_follow_the_markers() {
+        // Both sides send the same line and no SYN was seen: only the markers can tell.
+        let a = stream("SSH-2.0-same", &S_KEX, &["ssh-ed25519"]);
+        let b = stream("SSH-2.0-same", &C_KEX, &["ssh-ed25519"]);
+        let h = read_ssh(&a, &b, None).unwrap();
+        assert!(!h.a_is_client && h.notes.is_empty());
+        assert_eq!(h.client_kex, ["mlkem768x25519-sha256", "curve25519-sha256"]);
+        assert!(read_ssh(&b, &a, None).unwrap().a_is_client);
+        assert!(!read_ssh(&b, &a, Some(false)).unwrap().a_is_client);
     }
 
     #[test]

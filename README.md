@@ -15,7 +15,7 @@ human, or **deny**. When it cannot judge at all, it returns an **error**,
 never a silent pass.
 
 > **Status: early development.** `scan` and `probe` are built, as CLI
-> commands and as MCP tools. `plan`, `check` and `gate` are designed and not
+> commands and as MCP tools. `pcap` is built as a CLI command. `plan`, `check` and `gate` are designed and not
 > built.
 > Read the design in
 > [docs/superpowers/specs](docs/superpowers/specs/2026-12-03-pqc-anything-mvp-design.md).
@@ -55,6 +55,7 @@ repository.
 ```
 scan    inventory the cryptography in a repository or any directory, ranked by urgency
 probe   observe what listed endpoints really negotiate, and check it against what you expect
+pcap    read what the TLS and SSH handshakes in a packet capture negotiated
 plan    for one finding: can an agent do this, with what, and what must a human decide?
 check   fast, partial feedback while the agent works
 gate    compare a change with its base commit: allow / ask / deny
@@ -214,6 +215,72 @@ itself. So a change on a work branch cannot add endpoints to the list. The
 result is marked `untrusted`, because the names and texts in it come from
 the network.
 
+## Read a packet capture
+
+`pcap <FILE>` reads the TLS and SSH handshakes in a capture file and
+reports what each connection negotiated. It reads classic pcap and pcapng
+files, for example from `tcpdump -w` or Wireshark. It finds TLS and SSH on
+any port, by their first bytes. It never connects to anything and never
+writes a file. It uses the built-in algorithm list, so `--config` does not
+apply.
+
+```bash
+pqc-anything pcap capture.pcapng
+```
+
+Each session gets a block. The first line is the number of its first
+packet, the client and the server, the protocol and, for TLS, the version
+and the server name. Then come two lines, `key_exchange` and `signature`,
+each with the negotiated name and its kind: `classical`, `hybrid`, `pqc`,
+`pre-standard` or `unknown`. When a value cannot be read, the line says
+`not-assessed` and why. `offered` lists what the client offered. At the end,
+one line for each count that is not zero says what the tool did not read,
+for example connections that were not handshakes.
+
+An example with the capture in this repository:
+
+```
+$ pqc-anything pcap tests/fixtures/pcap/three-sessions.pcap
+pcap tests/fixtures/pcap/three-sessions.pcap: 3 sessions
+
+#1 10.0.0.1:40001 -> 10.0.0.2:443  tls 1.3  server_name example.test
+  key_exchange X25519MLKEM768 (hybrid)
+  signature not-assessed: TLS 1.3 encrypts the certificate
+  offered X25519MLKEM768, X25519
+
+#2 10.0.0.3:40002 -> 10.0.0.4:8443  tls 1.2  server_name example.test
+  key_exchange P-256 (classical)
+  signature ECDSA (classical)
+  offered P-256
+
+#3 10.0.0.5:40003 -> 10.0.0.6:22  ssh
+  key_exchange mlkem768x25519-sha256 (hybrid)
+  signature ssh-ed25519 (classical)
+  offered mlkem768x25519-sha256, curve25519-sha256
+
+23 packets were read
+```
+
+`--json` prints the same as JSON: `file`, `sessions`, `counts` and, when the
+file could not be read to its end, `error`.
+
+What it cannot read:
+
+- The signature of a TLS 1.3 session. TLS 1.3 encrypts the certificate.
+- A resumed TLS 1.2 session. It has no key exchange of its own.
+- QUIC and HTTP/3. Their handshake is encrypted.
+- STARTTLS, where TLS starts inside another protocol. Such a connection is
+  counted as not a handshake.
+- A connection whose start is not in the capture.
+
+The exit codes are:
+
+- **0**: the file was read to its end. Sessions that could not be assessed
+  are listed and do not change the exit code.
+- **3**: the file cannot be opened, is not pcap or pcapng, is damaged, or
+  ends inside a packet. The sessions read before the problem are still
+  printed, followed by the error.
+
 ## Principles
 
 - **A ratchet, not a wall.** New legacy cryptography and regressions are
@@ -252,6 +319,8 @@ the network.
   Anywhere else its verdict is advice.
 - The tool sees only the files, endpoints and exports it is given.
 - A posture is protected from the moment it is recorded, not before.
+- `pcap` reads only what is in the capture. It cannot read encrypted
+  handshakes, such as TLS 1.3 certificates and QUIC.
 
 ## Not affiliated
 

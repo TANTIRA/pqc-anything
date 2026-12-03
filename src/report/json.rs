@@ -1,3 +1,4 @@
+use crate::pcap::Analysis;
 use crate::probe::Row;
 use crate::scan::ScanResult;
 use crate::targets::TargetResult;
@@ -34,4 +35,16 @@ pub fn render_probe(rows: &[Row], as_of: &str, policy: &str) -> String {
         endpoints: rows,
     };
     serde_json::to_string_pretty(&p).expect("probe rows serialize") + "\n"
+}
+
+/// The `pcap` report: `{"file", "sessions", "counts", "error"?}`.
+pub fn render_pcap(file: &str, a: &Analysis) -> String {
+    #[derive(Serialize)]
+    struct Pcap<'a> {
+        file: &'a str,
+        #[serde(flatten)]
+        analysis: &'a Analysis,
+    }
+    serde_json::to_string_pretty(&Pcap { file, analysis: a }).expect("an analysis serializes")
+        + "\n"
 }

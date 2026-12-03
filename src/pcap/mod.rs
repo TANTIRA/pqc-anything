@@ -34,7 +34,7 @@ pub struct Session {
     pub key_exchange: Option<Negotiated>,
     /// TLS 1.2 ServerKeyExchange scheme, or SSH host key algorithm.
     pub signature: Option<Negotiated>,
-    /// TLS client groups. Empty for SSH: the SSH reader does not keep the client's list.
+    /// TLS client groups, or the SSH client's key-exchange methods, in the client's order.
     pub offered: Vec<String>,
     pub not_assessed: Vec<String>,
     pub notes: Vec<String>,
@@ -100,14 +100,7 @@ fn read(c: &Connection) -> Option<(bool, Handshake)> {
         return Some((a_is_client, Handshake::Tls(h)));
     }
     let h = read_ssh(a, b, c.syn_from_a)?;
-    // read_ssh chose the client by the markers; the stream that carries its line is the client's.
-    // shortcut: two identical identification lines leave the client as `a`; compare the KEXINITs if that matters.
-    let a_is_client = c.syn_from_a.unwrap_or_else(|| {
-        h.client_identification
-            .as_ref()
-            .is_none_or(|id| a.starts_with(id.as_bytes()) || !b.starts_with(id.as_bytes()))
-    });
-    Some((a_is_client, Handshake::Ssh(h)))
+    Some((h.a_is_client, Handshake::Ssh(h)))
 }
 
 /// Parses again only when the connection's bytes have at least doubled, so the cost stays
@@ -197,7 +190,9 @@ fn message(e: FileError) -> String {
         FileError::CutOff { at } => format!(
             "capture cut off at byte {at}: the file is incomplete; take the capture again or use the part read"
         ),
-        FileError::Malformed { at, what } => format!("malformed capture at byte {at}: {what}"),
+        FileError::Malformed { at, what } => format!(
+            "malformed capture at byte {at}: {what}; the file is damaged, take the capture again"
+        ),
         FileError::Io(e) => format!("cannot read the capture: {e}"),
     }
 }
