@@ -6,7 +6,9 @@
 # Left out: SLH-DSA (not confirmed here).
 # TLS group names MLKEM512, MLKEM768, MLKEM1024 (values 512-514): IANA TLS Supported Groups,
 # https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8.
-# sntrup761x25519-sha512 (OpenSSH, https://man.openbsd.org/sshd_config) is left out: no policy allows it.
+# SSH key-exchange names mlkem768x25519-sha256, mlkem768nistp256-sha256, sntrup761x25519-sha512 and
+# sntrup761x25519-sha512@openssh.com: the KexAlgorithms list of https://man.openbsd.org/sshd_config.
+# Streamlined NTRU Prime is not a NIST standard, so it is marked pre_standard and no policy counts it.
 # screen_exact_case: the text screen matches the name only as written, because in lower case it is
 # also an ordinary word or abbreviation: DES (French and Spanish "des"), LMS (learning management
 # system), HSS. Source rules are not affected.
@@ -38,6 +40,8 @@ algorithms:
   - {name: 'SecP256r1MLKEM768', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 3, hybrid: true}
   - {name: 'SecP384r1MLKEM1024', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 5, hybrid: true}
   - {name: 'mlkem768x25519-sha256', primitive: key-establishment, standard: 'SSH hybrid key exchange', quantum_vulnerable: false, category: 3, hybrid: true}
+  - {name: 'mlkem768nistp256-sha256', primitive: key-establishment, standard: 'SSH hybrid key exchange', quantum_vulnerable: false, category: 3, hybrid: true}
+  - {name: 'sntrup761x25519-sha512', aliases: ['sntrup761x25519-sha512@openssh.com'], primitive: key-establishment, quantum_vulnerable: false, hybrid: true, pre_standard: true}
   - {name: 'Kyber512', primitive: key-establishment, quantum_vulnerable: false, pre_standard: true}
   - {name: 'Kyber768', primitive: key-establishment, quantum_vulnerable: false, pre_standard: true}
   - {name: 'Kyber1024', primitive: key-establishment, quantum_vulnerable: false, pre_standard: true}

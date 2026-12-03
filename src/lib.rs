@@ -4,6 +4,7 @@ pub mod lang;
 pub mod mcp;
 pub mod model;
 pub mod ontology;
+pub mod probe;
 pub mod record;
 pub mod report;
 pub mod rules;

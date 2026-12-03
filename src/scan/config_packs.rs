@@ -442,8 +442,13 @@ mod tests {
         assert_eq!(f[1].kind, Kind::PqcUse);
         assert!(f.iter().all(|x| x.observers == [Observer::SshProbe]));
         let f = ssh("KexAlgorithms sntrup761x25519-sha512,curve25519-sha256");
-        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f.len(), 2, "{f:?}");
         assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly)); // not in either policy
+        // A pre-standard name is a PQC use that no policy allows (spec, "Rules").
+        assert_eq!(
+            (f[1].kind.clone(), f[1].algorithm.as_deref()),
+            (Kind::PqcUse, Some("sntrup761x25519-sha512"))
+        );
         let f = ssh("HostKeyAlgorithms ssh-rsa");
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].kind, Kind::LegacyUse);
