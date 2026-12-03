@@ -680,3 +680,76 @@ fn check_targets_exit_codes() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(v.get("targets").is_none());
 }
+
+#[test]
+fn the_text_report_escapes_text_from_the_tree() {
+    let t = tempfile::tempdir().unwrap();
+    let forged =
+        "evil\n  tier 1  stage 2  legacy-use  FAKE  x:1  a  product  m  000000000000\u{1b}[2J.txt";
+    write(t.path(), forged, "ecdsa\n");
+    write(t.path(), "esc\u{1b}[2J.txt", "ecdsa\n");
+    write(t.path(), "bidi\u{202e}txt.yaml", "ecdsa\n");
+    write(
+        t.path(),
+        "nginx.conf",
+        "include /etc/\u{1b}[2Jnginx/x.conf;\n",
+    );
+    let out = run(t.path(), &["--as-of", "2026-12-03"]);
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8(out.stdout).unwrap();
+    let bad = |c: char| (c.is_control() && c != '\n') || ('\u{202a}'..='\u{202e}').contains(&c);
+    assert!(!text.chars().any(bad), "{text:?}");
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.starts_with("  tier 1  stage 2  legacy-use  FAKE"))
+    );
+    let v = scan_json(t.path(), &[]);
+    let tiers = text.lines().filter(|l| l.starts_with("  tier ")).count();
+    assert_eq!(tiers, findings(&v).len(), "{text}");
+    assert!(text.contains("\\u{1b}[2J"), "{text}");
+    // JSON is escaped by serde_json once, not twice
+    let json = String::from_utf8(run(t.path(), &["--json"]).stdout).unwrap();
+    assert!(
+        json.contains("\\u001b[2J") && !json.contains("\\\\u"),
+        "{json}"
+    );
+}
+
+#[test]
+fn a_bad_revision_prints_the_reason_git_gives() {
+    let t = tempfile::tempdir().unwrap();
+    git(t.path(), &["init", "-q"]);
+    git(t.path(), &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let out = run(t.path(), &["--commit", "nosuchrev"]);
+    assert_eq!(out.status.code(), Some(3));
+    let err = String::from_utf8(out.stderr).unwrap();
+    let cause = err.trim().rsplit_once("failed: ").map_or("", |(_, c)| c);
+    assert!(!cause.is_empty(), "{err}");
+    assert!(
+        cause.chars().count() <= 200 && !cause.contains('\n'),
+        "{err}"
+    );
+}
+
+#[test]
+fn usage_errors_exit_3_and_help_exits_0() {
+    let out = bin().args(["scan", "--bogus"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--bogus"));
+    assert_eq!(bin().arg("--help").output().unwrap().status.code(), Some(0));
+    assert_eq!(
+        bin()
+            .args(["scan", "--help"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        bin().arg("--version").output().unwrap().status.code(),
+        Some(0)
+    );
+    assert_eq!(bin().output().unwrap().status.code(), Some(3)); // no command
+}

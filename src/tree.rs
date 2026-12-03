@@ -184,11 +184,13 @@ fn git_run(dir: &Path, args: &[&str], input: &[u8]) -> Result<std::process::Outp
         out
     };
     if !out.status.success() {
-        bail!(
-            "git {} failed: {}",
-            args.first().copied().unwrap_or(""),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        // git's message can quote text from the repository: one line, bounded, escaped.
+        let why = String::from_utf8_lossy(&out.stderr);
+        let why: String = crate::report::text::escape(why.trim())
+            .chars()
+            .take(200)
+            .collect();
+        bail!("git {} failed: {why}", args.first().copied().unwrap_or(""));
     }
     Ok(out)
 }
@@ -386,7 +388,7 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
     }
     let spec = format!("{rev}^{{commit}}");
     let no_commit = || format!("no commit {rev} in {}", repo.display());
-    let out = git(repo, &["rev-parse", "--verify", "--quiet", &spec]).with_context(no_commit)?;
+    let out = git(repo, &["rev-parse", "--verify", &spec]).with_context(no_commit)?;
     let sha = String::from_utf8_lossy(&out).trim().to_string();
     if sha.is_empty() {
         bail!(no_commit());

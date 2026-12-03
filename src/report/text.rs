@@ -14,6 +14,21 @@ pub(crate) fn word<T: Serialize>(x: &T) -> String {
         .unwrap_or_default()
 }
 
+/// Text read from the tree, safe for a terminal: control characters (C0, DEL, C1) and the
+/// bidirectional controls become `\u{..}`, so that one finding stays one line.
+pub(crate) fn escape(s: &str) -> String {
+    let bidi = |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    s.chars()
+        .map(|c| {
+            if c.is_control() || bidi(c) {
+                c.escape_unicode().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 fn or_dash(n: Option<u8>) -> String {
     n.map_or("-".to_string(), |n| n.to_string())
 }
@@ -68,9 +83,10 @@ fn asset_state(a: &AssetState) -> String {
 
 pub fn render(r: &ScanResult) -> String {
     let mut s = String::new();
-    // `writeln!` into a String cannot fail.
+    // `writeln!` into a String cannot fail. Every line is escaped: the tool's own words hold no
+    // control character, so only text from the tree changes.
     let mut put = |line: String| {
-        let _ = writeln!(s, "{line}");
+        let _ = writeln!(s, "{}", escape(&line));
     };
     put(format!("as of {}", r.as_of));
     put(String::new());
@@ -147,7 +163,7 @@ pub fn render_targets(control: &Control, checked: &[TargetResult]) -> String {
         let of = t
             .asset
             .as_ref()
-            .map_or(String::new(), |a| format!(" of {a}"));
+            .map_or(String::new(), |a| format!(" of {}", escape(a)));
         let status = match (c.due, c.missed.is_empty()) {
             (false, _) => "not due",
             (true, true) => "met",
@@ -159,13 +175,16 @@ pub fn render_targets(control: &Control, checked: &[TargetResult]) -> String {
             t.date
         );
         for m in &c.missed {
-            s += &format!("    {m}\n");
+            s += &format!("    {}\n", escape(m));
         }
         for a in &c.capable_only {
-            s += &format!("    {a}: capable, not observed live\n");
+            s += &format!("    {}: capable, not observed live\n", escape(a));
         }
         for a in &c.left_out {
-            s += &format!("    {a}: left out, not observable in this release\n");
+            s += &format!(
+                "    {}: left out, not observable in this release\n",
+                escape(a)
+            );
         }
     }
     s
