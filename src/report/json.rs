@@ -1,3 +1,4 @@
+use crate::probe::Row;
 use crate::scan::ScanResult;
 use crate::targets::TargetResult;
 use serde::Serialize;
@@ -17,4 +18,20 @@ pub fn render_with_targets(r: &ScanResult, targets: &[TargetResult]) -> String {
     }
     serde_json::to_string_pretty(&Checked { result: r, targets }).expect("a scan result serializes")
         + "\n"
+}
+
+/// The `probe` report: `{"as_of", "policy", "endpoints": [Row..]}`.
+pub fn render_probe(rows: &[Row], as_of: &str, policy: &str) -> String {
+    #[derive(Serialize)]
+    struct Probe<'a> {
+        as_of: &'a str,
+        policy: &'a str,
+        endpoints: &'a [Row],
+    }
+    let p = Probe {
+        as_of,
+        policy,
+        endpoints: rows,
+    };
+    serde_json::to_string_pretty(&p).expect("probe rows serialize") + "\n"
 }

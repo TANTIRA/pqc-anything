@@ -753,3 +753,35 @@ fn usage_errors_exit_3_and_help_exits_0() {
     );
     assert_eq!(bin().output().unwrap().status.code(), Some(3)); // no command
 }
+
+/// Pins the exact CBOM bytes of a tiny tree, made by the code before the probe refactor.
+#[test]
+fn cbom_bytes_are_pinned() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "pq/kem.go",
+        "package k\nimport \"crypto/mlkem\"\nfunc f() { mlkem.GenerateKey768() }\n",
+    );
+    write(t.path(), "a.txt", "x = \"RSA-2048\"\n");
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("b.json");
+    let o = run(
+        t.path(),
+        &["--as-of", "2026-12-03", "--cbom", file.to_str().unwrap()],
+    );
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let golden = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/golden/tiny-cbom.json"
+    );
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        std::fs::read(golden).unwrap()
+    );
+}

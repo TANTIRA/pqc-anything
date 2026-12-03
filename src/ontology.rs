@@ -347,4 +347,21 @@ mod tests {
             .with_additions("algorithms: [{name: FrodoKEM-976, primitive: key-establishment, quantum_vulnerable: false}]")
             .is_ok());
     }
+    #[test]
+    fn ssh_key_exchange_names() {
+        let n = o();
+        for name in ["mlkem768x25519-sha256", "mlkem768nistp256-sha256"] {
+            let a = n.algorithm(name).unwrap();
+            assert!(a.hybrid, "{name}");
+            assert_eq!(a.category, Some(3), "{name}");
+        }
+        let short = n.algorithm("sntrup761x25519-sha512").unwrap();
+        let long = n.algorithm("sntrup761x25519-sha512@openssh.com").unwrap();
+        assert!(std::ptr::eq(short, long));
+        let nist = n.policy("nist").unwrap();
+        assert!(n.counts_as_pqc("mlkem768x25519-sha256", nist, 1));
+        assert!(!n.counts_as_pqc("sntrup761x25519-sha512", nist, 1));
+        let cnsa = n.policy("cnsa-2.0").unwrap();
+        assert!(!n.counts_as_pqc("mlkem768x25519-sha256", cnsa, 5));
+    }
 }

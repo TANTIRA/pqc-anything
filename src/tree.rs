@@ -128,6 +128,100 @@ impl Tree for Snapshot {
     }
 }
 
+/// Files under a directory, read from disk only when asked. It lists only the control files (the
+/// direct children of `.pqc-anything/` and `.pqc-anything/rules/` that are not directories) and
+/// never runs git, so it sees git-ignored files and costs nothing in a large directory. `probe`
+/// uses it.
+pub struct OnDemand {
+    /// Canonical.
+    root: PathBuf,
+    entries: Vec<Entry>,
+}
+
+/// The non-directory children of `root/dir`, as entries. A missing directory lists nothing.
+/// Links are listed too, so that `read` refuses one that leaves the root instead of skipping it.
+fn control_children(root: &Path, dir: &str) -> Result<Vec<Entry>> {
+    let rd = match std::fs::read_dir(root.join(dir)) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("cannot list {dir}")),
+    };
+    let mut out = Vec::new();
+    for e in rd {
+        let e = e.with_context(|| format!("cannot list {dir}"))?;
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        out.push(Entry {
+            path: format!("{dir}/{}", e.file_name().to_string_lossy()),
+            kind: EntryKind::File,
+            // Not followed: a link's target is checked by `read`, which also caps the size.
+            size: e.metadata().map_or(0, |m| m.len()),
+        });
+    }
+    Ok(out)
+}
+
+/// An `OnDemand` tree rooted at `root`.
+pub fn open_on_demand(root: &Path) -> Result<Box<dyn Tree>> {
+    let root =
+        std::fs::canonicalize(root).with_context(|| format!("cannot open {}", root.display()))?;
+    if !root.is_dir() {
+        bail!("{} is not a directory", root.display());
+    }
+    let mut entries = control_children(&root, ".pqc-anything")?;
+    entries.extend(control_children(&root, ".pqc-anything/rules")?);
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(Box::new(OnDemand { root, entries }))
+}
+
+impl Tree for OnDemand {
+    /// The control files only.
+    fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    fn is_git(&self) -> bool {
+        false
+    }
+
+    /// `path` is relative, with plain names only: no `/` at the start, no `.` or `..`.
+    /// The file, links resolved, must lie inside the root and be at most `SIZE_CAP` bytes.
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        use std::path::Component;
+        let plain = Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        if path.is_empty() || !plain {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "must be a relative path inside the directory, without . or ..",
+            ));
+        }
+        let real = std::fs::canonicalize(self.root.join(path))?;
+        if !real.starts_with(&self.root) {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "link leaves the root",
+            ));
+        }
+        let file = std::fs::File::open(&real)?;
+        if !file.metadata()?.is_file() {
+            return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
+        }
+        let mut bytes = Vec::new();
+        file.take(SIZE_CAP + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > SIZE_CAP {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "larger than the 1 MiB size cap: not read",
+            ));
+        }
+        Ok(bytes)
+    }
+}
+
 /// The context of the error when git cannot be started; `open_dir` matches it.
 const NO_GIT: &str = "cannot run git";
 
@@ -380,6 +474,42 @@ fn resolve_lexical(link_path: &str, target: &str) -> Option<String> {
     } else {
         Some(parts.join("/"))
     }
+}
+
+/// The target of refs/remotes/origin/HEAD; else "main"; else "master", if that ref exists.
+pub fn default_branch(repo: &Path) -> Result<String> {
+    if let Ok(out) = git(
+        repo,
+        &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
+    ) {
+        let name = String::from_utf8_lossy(&out).trim().to_string();
+        if !name.is_empty() {
+            return Ok(name);
+        }
+    }
+    for name in ["main", "master"] {
+        let r = format!("refs/heads/{name}");
+        if git(repo, &["rev-parse", "-q", "--verify", &r]).is_ok() {
+            return Ok(name.to_string());
+        }
+    }
+    bail!(
+        "no default branch in {}: no origin/HEAD, main or master",
+        repo.display()
+    )
+}
+
+/// The commit id of the best common ancestor of `a` and `b`.
+pub fn merge_base(repo: &Path, a: &str, b: &str) -> Result<String> {
+    if a.starts_with('-') || b.starts_with('-') {
+        bail!("invalid revision");
+    }
+    let out = git(repo, &["merge-base", a, b])?;
+    let sha = String::from_utf8_lossy(&out).trim().to_string();
+    if sha.is_empty() {
+        bail!("no merge base of {a} and {b}");
+    }
+    Ok(sha)
 }
 
 pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
@@ -1011,5 +1141,108 @@ mod tests {
         assert_eq!(t.entries()[0].kind, EntryKind::Unreadable);
         assert!(t.entries()[0].path.contains('\u{FFFD}'));
         assert!(t.read(&t.entries()[0].path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn on_demand_reads_inside_and_lists_nothing() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let outer = tempfile::tempdir().unwrap();
+        fs::write(outer.path().join("secret.pem"), "OUT").unwrap();
+        let root = outer.path().join("root");
+        fs::create_dir_all(root.join("certs")).unwrap();
+        fs::write(root.join("certs/ca.pem"), "CA").unwrap();
+        symlink("../secret.pem", root.join("out.pem")).unwrap();
+        symlink("certs/ca.pem", root.join("in.pem")).unwrap();
+        // A directory that cannot be listed: a walk would meet it, this tree never does.
+        let locked = root.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::write(root.join("big.pem"), vec![b'a'; SIZE_CAP as usize + 1]).unwrap();
+
+        let t = open_on_demand(&root).unwrap();
+        assert!(t.entries().is_empty() && !t.is_git());
+        assert_eq!(t.read("certs/ca.pem").unwrap(), b"CA");
+        assert_eq!(t.read("in.pem").unwrap(), b"CA");
+        for bad in [
+            "out.pem",
+            "../secret.pem",
+            "certs/../../secret.pem",
+            "./certs/ca.pem",
+            "",
+            "big.pem",
+            "certs",
+            "missing.pem",
+        ] {
+            assert!(t.read(bad).is_err(), "{bad:?} was read");
+        }
+        let abs = outer.path().join("secret.pem");
+        assert!(t.read(abs.to_str().unwrap()).is_err());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn on_demand_lists_only_the_control_files() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        fs::create_dir_all(root.join(".pqc-anything/rules/deeper")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join(".pqc-anything/config.yaml"), "policy: nist\n").unwrap();
+        fs::write(root.join(".pqc-anything/waivers.yaml"), "").unwrap();
+        fs::write(root.join(".pqc-anything/rules/x.yaml"), "rules: []\n").unwrap();
+        fs::write(root.join(".pqc-anything/rules/deeper/y.yaml"), "").unwrap();
+        fs::write(root.join("src/a.rs"), "").unwrap();
+        fs::write(root.join("top.yaml"), "").unwrap();
+        // A link is listed, so that reading it is tried and refused, not skipped.
+        symlink("../../top.yaml", root.join(".pqc-anything/ontology.yaml")).unwrap();
+        let t = open_on_demand(root).unwrap();
+        assert_eq!(
+            paths(t.as_ref()),
+            [
+                ".pqc-anything/config.yaml",
+                ".pqc-anything/ontology.yaml",
+                ".pqc-anything/rules/x.yaml",
+                ".pqc-anything/waivers.yaml",
+            ]
+        );
+        assert_eq!(
+            t.read(".pqc-anything/rules/x.yaml").unwrap(),
+            b"rules: []\n"
+        );
+        // No control directory: nothing is listed.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(open_on_demand(empty.path()).unwrap().entries().is_empty());
+    }
+
+    #[test]
+    fn default_branch_order() {
+        let td = tempfile::tempdir().unwrap();
+        let d = td.path();
+        git_in(d, &["init", "-q", "-b", "trunk"]);
+        fs::write(d.join("a"), "a").unwrap();
+        commit_all(d, "one");
+        assert!(default_branch(d).is_err(), "neither main nor master");
+        git_in(d, &["branch", "master"]);
+        assert_eq!(default_branch(d).unwrap(), "master");
+        git_in(d, &["branch", "main"]);
+        assert_eq!(default_branch(d).unwrap(), "main");
+        git_in(d, &["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+        git_in(
+            d,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/dev",
+            ],
+        );
+        assert_eq!(default_branch(d).unwrap(), "origin/dev");
+
+        let head = String::from_utf8(git(d, &["rev-parse", "HEAD"]).unwrap());
+        fs::write(d.join("b"), "b").unwrap();
+        commit_all(d, "two");
+        assert_eq!(merge_base(d, "HEAD", "main").unwrap(), head.unwrap().trim());
+        assert!(merge_base(d, "-x", "main").is_err());
     }
 }

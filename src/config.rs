@@ -499,6 +499,17 @@ fn parse_waivers(file: &str, text: &str) -> Result<Vec<Waiver>, ConfigError> {
     Ok(waivers)
 }
 
+/// Host (ASCII case-insensitive) and port (as a number): two spellings of one endpoint match.
+pub fn address_key(address: &str) -> String {
+    match address.rsplit_once(':') {
+        Some((h, p)) => match p.parse::<u16>() {
+            Ok(p) => format!("{}:{p}", h.to_ascii_lowercase()),
+            Err(_) => address.to_ascii_lowercase(),
+        },
+        None => address.to_ascii_lowercase(),
+    }
+}
+
 pub fn load_control(
     tree: &dyn Tree,
     config_override: Option<&Path>,
@@ -582,6 +593,7 @@ pub fn load_control(
     let protected_set = glob_set(&file, "protected", &raw.protected)?;
 
     let mut names = HashSet::new();
+    let mut address_owner: std::collections::HashMap<String, &str> = Default::default();
     for (i, a) in raw.assets.iter().enumerate() {
         let f = |s: &str| format!("assets[{i}].{s}");
         if a.name.trim().is_empty() {
@@ -645,6 +657,19 @@ pub fn load_control(
             let ef = |s: &str| f(&format!("endpoints[{j}].{s}"));
             if e.address.trim().is_empty() {
                 return Err(err(&file, ef("address"), "must not be empty"));
+            }
+            // Two assets may not claim one endpoint: the stricter one could be dropped unseen.
+            if let Some(other) = address_owner.insert(address_key(&e.address), a.name.as_str())
+                && other != a.name
+            {
+                return Err(err(
+                    &file,
+                    ef("address"),
+                    format!(
+                        "endpoint {} is listed under assets {other} and {}",
+                        e.address, a.name
+                    ),
+                ));
             }
             if e.from.as_deref().is_some_and(|d| !is_date(d)) {
                 return Err(err(&file, ef("from"), DATE_MSG));
@@ -891,6 +916,23 @@ mod tests {
                 assert_eq!(e.file, path);
             }
         }
+    }
+
+    #[test]
+    fn one_endpoint_under_two_assets_is_refused() {
+        let yaml = SKETCH.replace(
+            "    min_category: 5          # may raise",
+            "    endpoints:\n      - address: \"API.example.com:0443\"\n    min_category: 5          # may raise",
+        );
+        let e = load(&yaml).err().unwrap();
+        assert_eq!(e.field, "assets[1].endpoints[0].address");
+        assert!(
+            e.message
+                .contains("is listed under assets api-tls and customer-records"),
+            "{e}"
+        );
+        // the same address twice under one asset (dated entries) still loads
+        assert!(load(SKETCH).is_ok());
     }
 
     #[test]

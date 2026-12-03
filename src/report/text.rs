@@ -1,5 +1,7 @@
 use crate::config::Control;
 use crate::model::{Finding, KeySize, Kind};
+use crate::probe::Row;
+use crate::probe::tls::DimReading;
 use crate::record::RecordState;
 use crate::scan::{AssetState, ScanResult};
 use crate::targets::{TargetResult, wanted};
@@ -189,6 +191,87 @@ pub fn render_targets(control: &Control, checked: &[TargetResult]) -> String {
         }
     }
     s
+}
+
+fn posture_or_not(p: &Option<crate::model::Posture>) -> String {
+    p.as_ref().map_or("not-assessed".to_string(), word)
+}
+
+/// One dimension of a TLS reading as indented lines.
+fn dim_lines(name: &str, d: &DimReading, out: &mut Vec<String>) {
+    if let Some(n) = &d.negotiated {
+        let alg = d.algorithm.as_deref().unwrap_or("unknown algorithm");
+        out.push(format!(
+            "  {name} negotiated {n} ({alg})  category {}",
+            or_dash(d.category)
+        ));
+    }
+    if !d.offered.is_empty() {
+        out.push(format!("  {name} offered {}", d.offered.join(", ")));
+    }
+    if !d.handshakes.is_empty() {
+        out.push(format!("  {name} handshakes {}", d.handshakes.join(", ")));
+    }
+    for n in &d.notes {
+        out.push(format!("  {name} note: {n}"));
+    }
+}
+
+/// The `probe` report. Every line goes through `escape`: servers supply much of this text.
+pub fn render_probe(rows: &[Row], as_of: &str, policy: &str) -> String {
+    let mut lines = vec![format!("probe as of {as_of}, policy {policy}")];
+    for r in rows {
+        lines.push(String::new());
+        let head = match (&r.error, &r.tls, &r.ssh) {
+            (Some(e), _, _) => format!("{}  error: {e}", r.endpoint),
+            (None, Some(t), _) => format!(
+                "{}  tls  key_exchange {}  signature {}  lowest {}",
+                r.endpoint,
+                posture_or_not(&t.key_exchange.posture),
+                posture_or_not(&t.signature.posture),
+                t.lowest_version.as_deref().unwrap_or("-")
+            ),
+            (None, None, Some(s)) => {
+                format!("{}  ssh  key_exchange {}", r.endpoint, word(&s.posture))
+            }
+            (None, None, None) => format!("{}  error: nothing was read", r.endpoint),
+        };
+        lines.push(head);
+        if let Some(a) = &r.asset {
+            lines.push(format!("  asset {a}"));
+        }
+        if let Some(t) = &r.tls {
+            dim_lines("key_exchange", &t.key_exchange, &mut lines);
+            dim_lines("signature", &t.signature, &mut lines);
+            if !t.chain.is_empty() {
+                lines.push(format!("  chain {}", t.chain.join(", ")));
+            }
+            lines.extend(t.notes.iter().map(|n| format!("  note: {n}")));
+        }
+        if let Some(s) = &r.ssh {
+            lines.push(format!("  identification {}", s.identification));
+            lines.push(format!("  kex {}", s.kex.join(", ")));
+            lines.push(format!("  host_key {}", s.host_key.join(", ")));
+            if !s.pq_kex.is_empty() {
+                lines.push(format!("  pq_kex {}", s.pq_kex.join(", ")));
+            }
+            lines.extend(s.notes.iter().map(|n| format!("  note: {n}")));
+        }
+        for c in &r.checks {
+            let verdict = match (c.met, c.above) {
+                (false, _) => "not met",
+                (true, true) => "above, record it",
+                (true, false) => "met",
+            };
+            lines.push(format!(
+                "  expectation {} {}: {verdict}",
+                word(&c.dimension),
+                word(&c.expected)
+            ));
+        }
+        lines.push(format!("  time {}", r.time));
+    }
+    lines.iter().map(|l| escape(l) + "\n").collect()
 }
 
 #[cfg(test)]
