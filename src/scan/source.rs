@@ -514,14 +514,35 @@ mod tests {
     }
 
     #[test]
+    fn java_provider_aliases() {
+        for (call, alg) in [
+            ("MessageDigest.getInstance(\"SHA1\")", "SHA-1"),
+            ("MessageDigest.getInstance(\"SHA\")", "SHA-1"),
+            ("KeyAgreement.getInstance(\"DH\")", "DH"),
+            ("KeyPairGenerator.getInstance(\"dh\")", "DH"),
+            ("Cipher.getInstance(\"TripleDES/CBC/PKCS5Padding\")", "3DES"),
+        ] {
+            let src = format!(
+                "import java.security.*;\nimport javax.crypto.*;\nclass A {{ void f() {{ {call}; }} }}\n"
+            );
+            let f = run(Lang::Java, &src, "", &[]).1.findings;
+            assert_eq!(algorithms(&f), [Some(alg)], "{call}");
+        }
+    }
+
+    #[test]
     fn a_use_matches_through_also() {
         let src = "import javax.crypto.*;\nclass A { void f() { Cipher.getInstance(\"DES\"); } }\n";
-        let (facts, r) = run(Lang::Java, src, "", &[]);
+        // A user rule on the import shows that the call, matched through `also`, is under it.
+        let user = "rules:\n  - {id: mine-jce, kind: legacy-use, primitive: symmetric-cipher, lang: java, imports: [javax.crypto]}\n";
+        let (facts, r) = run(Lang::Java, src, user, &[]);
         let u = facts.uses.iter().find(|u| u.kind == UseKind::Call).unwrap();
         assert_eq!(u.symbol, "Cipher.getInstance");
         assert_eq!(u.also, ["javax.crypto.Cipher.getInstance"]);
         // The wildcard import javax.crypto is not a second finding.
         assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+        let alone = run(Lang::Java, "import javax.crypto.*;\n", user, &[]).1;
+        assert_eq!(alone.findings.len(), 1, "{:?}", alone.findings);
         assert_eq!(r.findings[0].algorithm.as_deref(), Some("DES"));
         assert_eq!(r.findings[0].matched, "Cipher.getInstance");
         assert_eq!(r.claimed_strings, [0]);

@@ -1,8 +1,14 @@
 # Syntax rules for Java. See go.yaml for the spelling of symbols, imports, key_size, arg and
 # selections. In `arg`, a value may also start with `*`: `*withRSA*` matches SHA256withRSA.
 # A type brought by `import javax.crypto.*;` is matched through its full name (Use::also).
-# Algorithm names are the JDK standard names, which ignore case. Provider aliases the page does not
-# list (SHA, SHA1, DH, TripleDES) are left out; the text screen still reads such a literal.
+# Algorithm names are the JDK standard names, which ignore case, plus the aliases the JDK providers
+# register: SHA and SHA1 for SHA-1, DH for DiffieHellman, TripleDES for DESede. Aliases confirmed
+# in github.com/openjdk/jdk at tag jdk-24+36 on 2026-12-04: sun/security/util/KnownOIDs.java
+# (SHA_1 "SHA-1", "SHA", "SHA1"; DiffieHellman "DiffieHellman", "DH") and
+# SecurityProviderConstants.java (store("DESede", null, "TripleDES")), applied through getAliases
+# by sun/security/provider/SunEntries.java (MessageDigest SHA-1) and
+# com/sun/crypto/provider/SunJCE.java (KeyPairGenerator, KeyAgreement, KeyFactory DiffieHellman;
+# Cipher DESede).
 # Confirmed at docs.oracle.com/en/java/javase/24/docs/specs/security/standard-names.html (Cipher,
 # KEM, KeyAgreement, KeyFactory, KeyPairGenerator, MessageDigest, Signature) and
 # docs.oracle.com/en/java/javase/24/docs/api/java.base/java/security/spec/NamedParameterSpec.html
@@ -25,7 +31,7 @@ rules:
   - {id: java-ec-key-pair, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance], arg: {index: 0, equals_any: [EC]}, long_lived: true, observers: [command]}
   - {id: java-ecdsa-signature, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: java, symbols: [java.security.Signature.getInstance], arg: {index: 0, equals_any: ["*withECDSA*"]}, observers: [command]}
   - {id: java-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: java, symbols: [javax.crypto.KeyAgreement.getInstance], arg: {index: 0, equals_any: [ECDH]}, observers: [command]}
-  - {id: java-dh, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, javax.crypto.KeyAgreement.getInstance], arg: {index: 0, equals_any: [DiffieHellman]}, observers: [command]}
+  - {id: java-dh, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, javax.crypto.KeyAgreement.getInstance], arg: {index: 0, equals_any: [DiffieHellman, DH]}, observers: [command]}
   - {id: java-x25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, javax.crypto.KeyAgreement.getInstance], arg: {index: 0, equals_any: [X25519]}, observers: [command]}
   - {id: java-ed25519, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, java.security.Signature.getInstance], arg: {index: 0, equals_any: [Ed25519]}, observers: [command]}
   - id: java-md5
@@ -35,9 +41,9 @@ rules:
     lang: java
     symbols: [java.security.MessageDigest.getInstance]
     arg: {index: 0, equals_any: [MD5]}
-  - {id: java-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: java, symbols: [java.security.MessageDigest.getInstance], arg: {index: 0, equals_any: [SHA-1]}}
+  - {id: java-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: java, symbols: [java.security.MessageDigest.getInstance], arg: {index: 0, equals_any: [SHA-1, SHA, SHA1]}}
   - {id: java-des, kind: legacy-use, algorithm: DES, primitive: symmetric-cipher, lang: java, symbols: [javax.crypto.Cipher.getInstance], arg: {index: 0, equals_any: [DES, "DES/*"]}, observers: [command]}
-  - {id: java-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: java, symbols: [javax.crypto.Cipher.getInstance], arg: {index: 0, equals_any: [DESede, "DESede/*"]}, observers: [command]}
+  - {id: java-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: java, symbols: [javax.crypto.Cipher.getInstance], arg: {index: 0, equals_any: [DESede, "DESede/*", TripleDES, "TripleDES/*"]}, observers: [command]}
   - {id: java-rc4, kind: legacy-use, algorithm: RC4, primitive: symmetric-cipher, lang: java, symbols: [javax.crypto.Cipher.getInstance], arg: {index: 0, equals_any: [RC4, "RC4/*", ARCFOUR, "ARCFOUR/*"]}, observers: [command]}
   # AES_<n> names one key size; plain AES takes the key it is given.
   - {id: java-aes-128, kind: legacy-use, algorithm: AES-128, primitive: symmetric-cipher, lang: java, symbols: [javax.crypto.Cipher.getInstance], arg: {index: 0, equals_any: [AES_128, "AES_128/*"]}, key_size: {fixed: 128}, observers: [command]}

@@ -123,7 +123,11 @@ impl<'a> Ex<'a> {
     }
 
     /// A name written as `a.b.C` (identifiers and field accesses only), as written.
-    fn dotted(&self, n: Node) -> Option<String> {
+    fn dotted(&self, n: Node, d: u32) -> Option<String> {
+        if d > MAX_DEPTH {
+            self.too_deep.set(true);
+            return None;
+        }
         match n.kind() {
             "identifier" | "type_identifier" => Some(self.text(n)),
             "field_access" | "scoped_identifier" | "scoped_type_identifier" => {
@@ -140,7 +144,7 @@ impl<'a> Ex<'a> {
                 }) {
                     let mut out = vec![];
                     for p in parts {
-                        out.push(self.dotted(p)?);
+                        out.push(self.dotted(p, d + 1)?);
                     }
                     Some(out.join("."))
                 } else {
@@ -206,7 +210,7 @@ impl<'a> Ex<'a> {
                 .get(&self.text(n))
                 .map_or(Arg::Other, |s| Arg::Name(s.clone())),
             "field_access" => self
-                .dotted(n)
+                .dotted(n, d)
                 .and_then(|w| self.resolve(&w))
                 .map_or(Arg::Other, |(s, _)| Arg::Name(s)),
             _ => Arg::Other,
@@ -261,7 +265,7 @@ impl<'a> Ex<'a> {
                 return;
             }
             "field_access" => {
-                if let Some((sym, also)) = self.dotted(n).and_then(|w| self.resolve(&w)) {
+                if let Some((sym, also)) = self.dotted(n, d).and_then(|w| self.resolve(&w)) {
                     let i = push_use(
                         &mut self.facts,
                         UseKind::Ref,
@@ -294,7 +298,7 @@ impl<'a> Ex<'a> {
                 walk_first.push(o);
             }
             match t
-                .and_then(|t| self.dotted(t))
+                .and_then(|t| self.dotted(t, d))
                 .and_then(|w| self.resolve(&w))
             {
                 Some((s, a)) => {
@@ -316,7 +320,7 @@ impl<'a> Ex<'a> {
                     Some(s) => (s.clone(), vec![], tail(s, 2)),
                     None => (m.clone(), vec![], m),
                 },
-                Some(o) => match self.dotted(o).and_then(|w| self.resolve(&w)) {
+                Some(o) => match self.dotted(o, d).and_then(|w| self.resolve(&w)) {
                     Some((s, a)) => {
                         let s = format!("{s}.{m}");
                         let a = a.into_iter().map(|x| format!("{x}.{m}")).collect();
@@ -467,6 +471,16 @@ class Keys {
                 .any(|u| u.symbol == "java.security.KeyPairGenerator.getInstance")
         );
         assert!(!facts().partial);
+    }
+
+    #[test]
+    fn long_dotted_and_call_chains_stop_and_are_partial() {
+        let dotted = format!("class A {{ Object x = A{}; }}", ".b".repeat(20_000));
+        assert!(extract(Lang::Java, dotted.as_bytes()).partial);
+        let arg = format!("class A {{ void f() {{ g(A{}); }} }}", ".b".repeat(20_000));
+        assert!(extract(Lang::Java, arg.as_bytes()).partial);
+        let calls = format!("class A {{ void f() {{ a{}; }} }}", ".b()".repeat(20_000));
+        assert!(extract(Lang::Java, calls.as_bytes()).partial);
     }
 
     #[test]
