@@ -5,20 +5,29 @@ use super::{Arg, SourceFacts, StrLit, Use, UseKind};
 use crate::rules::Lang;
 use std::cell::Cell;
 use std::collections::HashMap;
-use tree_sitter::{Node, Parser};
+use tree_sitter::{Language, Node, Parser};
 
-// shortcut: Lang::TypeScript always uses the TypeScript grammar, so a .tsx file with JSX parses
-// partially; upgrade when `extract` receives the file extension.
 pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
-    let language = match lang {
+    let parse = |l: Language| {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&l)
+            .expect("the grammar matches the tree-sitter version");
+        parser.parse(source, None)
+    };
+    let mut tree = parse(match lang {
         Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         _ => tree_sitter_javascript::LANGUAGE.into(),
-    };
-    let mut parser = Parser::new();
-    parser
-        .set_language(&language)
-        .expect("the grammar matches the tree-sitter version");
-    let Some(tree) = parser.parse(source, None) else {
+    });
+    // `extract` gets no file name: a TypeScript file with errors is tried again as TSX.
+    if lang == Lang::TypeScript && tree.as_ref().is_none_or(|t| t.root_node().has_error()) {
+        if let Some(t) = parse(tree_sitter_typescript::LANGUAGE_TSX.into())
+            .filter(|t| !t.root_node().has_error())
+        {
+            tree = Some(t);
+        }
+    }
+    let Some(tree) = tree else {
         return SourceFacts {
             partial: true,
             ..Default::default()
@@ -101,28 +110,71 @@ impl<'a> Ex<'a> {
         m.strip_prefix("node:").map_or(m.clone(), str::to_string)
     }
 
-    /// `x = require('m')`: the local name and the module.
-    fn require(&self, n: Node) -> Option<(String, String)> {
-        let v = n.child_by_field_name("value")?;
-        let name = n
-            .child_by_field_name("name")
-            .filter(|x| x.kind() == "identifier")?;
-        let f = v
-            .child_by_field_name("function")
-            .filter(|f| self.text(*f) == "require")?;
-        let arg = v.child_by_field_name("arguments")?.named_child(0)?;
-        (v.kind() == "call_expression" && f.kind() == "identifier" && arg.kind() == "string")
-            .then(|| (self.text(name), self.module(arg)))
+    /// `require('m')` or `import('m')`, with an `await` in front: the module.
+    fn require_module(&self, n: Node) -> Option<String> {
+        let n = if n.kind() == "await_expression" {
+            n.named_child(0)?
+        } else {
+            n
+        };
+        let f = n.child_by_field_name("function")?;
+        let arg = n.child_by_field_name("arguments")?.named_child(0)?;
+        (n.kind() == "call_expression"
+            && (f.kind() == "import" || (f.kind() == "identifier" && self.text(f) == "require"))
+            && arg.kind() == "string")
+            .then(|| self.module(arg))
+    }
+
+    /// For each name a declarator binds from a module: (local name, path it stands for).
+    fn bindings(&self, n: Node) -> Vec<(String, String)> {
+        let (Some(name), Some(v)) = (
+            n.child_by_field_name("name"),
+            n.child_by_field_name("value"),
+        ) else {
+            return vec![];
+        };
+        if name.kind() == "identifier" {
+            let path = self.require_module(v).or_else(|| self.resolve(v));
+            return path.map(|p| (self.text(name), p)).into_iter().collect();
+        }
+        let Some(m) = self
+            .require_module(v)
+            .filter(|_| name.kind() == "object_pattern")
+        else {
+            return vec![];
+        };
+        named(name)
+            .into_iter()
+            .filter_map(|p| match p.kind() {
+                "shorthand_property_identifier_pattern" => {
+                    Some((self.text(p), format!("{m}.{}", self.text(p))))
+                }
+                "pair_pattern" => {
+                    let key = self.text(p.child_by_field_name("key")?);
+                    let local = p
+                        .child_by_field_name("value")
+                        .filter(|v| v.kind() == "identifier")?;
+                    Some((self.text(local), format!("{m}.{key}")))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// For each name an import statement brings: (local name, path it stands for).
     /// `import 'm'` brings no name: its local name is empty.
     fn import_entries(&self, n: Node) -> Vec<(String, String)> {
-        let Some(src) = n.child_by_field_name("source") else {
+        let clause = named(n)
+            .into_iter()
+            .find(|c| matches!(c.kind(), "import_clause" | "import_require_clause"));
+        let Some(src) = n
+            .child_by_field_name("source")
+            .or_else(|| clause?.child_by_field_name("source"))
+        else {
             return vec![];
         };
         let m = self.module(src);
-        let Some(clause) = named(n).into_iter().find(|c| c.kind() == "import_clause") else {
+        let Some(clause) = clause else {
             return vec![(String::new(), m)];
         };
         let mut out = vec![];
@@ -163,8 +215,8 @@ impl<'a> Ex<'a> {
             }
             return;
         }
-        if let Some((local, module)) = self.require(n) {
-            self.imports.insert(local, module);
+        if n.kind() == "variable_declarator" {
+            self.imports.extend(self.bindings(n));
         }
         for c in named(n) {
             self.collect_imports(c, d + 1);
@@ -178,10 +230,11 @@ impl<'a> Ex<'a> {
             tail.push(self.text(n.child_by_field_name("property")?));
             n = n.child_by_field_name("object")?;
         }
-        if n.kind() != "identifier" {
-            return None;
-        }
-        let mut s = self.imports.get(&self.text(n))?.clone();
+        let mut s = match n.kind() {
+            "identifier" => self.imports.get(&self.text(n))?.clone(),
+            "call_expression" => self.require_module(n)?,
+            _ => return None,
+        };
         for t in tail.iter().rev() {
             s.push('.');
             s.push_str(t);
@@ -261,7 +314,10 @@ impl<'a> Ex<'a> {
                 return;
             }
             "variable_declarator" => {
-                if let Some((_, module)) = self.require(n) {
+                if let Some(module) = n
+                    .child_by_field_name("value")
+                    .and_then(|v| self.require_module(v))
+                {
                     self.push_use(UseKind::Import, module, n, func);
                     return;
                 }
@@ -342,7 +398,7 @@ impl<'a> Ex<'a> {
                     return;
                 }
             }
-            "call_expression" => return self.call(n, func, d),
+            "call_expression" | "new_expression" => return self.call(n, func, d),
             _ => {}
         }
         for c in named(n) {
@@ -351,7 +407,9 @@ impl<'a> Ex<'a> {
     }
 
     fn call(&mut self, n: Node, func: &Option<String>, d: u32) {
-        let f = n.child_by_field_name("function");
+        let f = n
+            .child_by_field_name("function")
+            .or_else(|| n.child_by_field_name("constructor"));
         let target = f.and_then(|f| match f.kind() {
             "identifier" | "member_expression" => Some(match self.resolve(f) {
                 Some(s) => s,
@@ -547,6 +605,58 @@ const e = crypto.createSign(process.env.ALG);
     fn function_expression_takes_the_variable_name() {
         let f = extract(Lang::JavaScript, b"const g = function () { h.k(1); };\n");
         assert_eq!(call(&f, "?.k").function.as_deref(), Some("g"));
+    }
+
+    fn one(src: &str, lang: Lang, sym: &str) -> Use {
+        let f = extract(lang, src.as_bytes());
+        assert!(!f.partial, "{src}");
+        call(&f, sym)
+    }
+
+    #[test]
+    fn require_and_import_forms() {
+        let js = Lang::JavaScript;
+        for src in [
+            "const { createHash } = require('crypto'); createHash('md5');",
+            "const { createHash: ch } = require('crypto'); ch('md5');",
+            "require('crypto').createHash('md5');",
+            "const ch = require('crypto').createHash; ch('md5');",
+            "async function f() { const { createHash } = await import('crypto'); createHash('md5'); }",
+        ] {
+            assert_eq!(
+                one(src, js, "crypto.createHash").args[0],
+                Arg::Str("md5".into())
+            );
+        }
+        let u = one(
+            "const { generateKeyPairSync: gk } = require('node:crypto'); gk('rsa');",
+            js,
+            "crypto.generateKeyPairSync",
+        );
+        assert_eq!(u.args[0], Arg::Str("rsa".into()));
+        let ts = "import crypto = require('crypto');\ncrypto.createHash('md5');";
+        assert_eq!(
+            one(ts, Lang::TypeScript, "crypto.createHash").args[0],
+            Arg::Str("md5".into())
+        );
+    }
+
+    #[test]
+    fn tsx_parses() {
+        let src = "import { createHash } from 'crypto';\nexport function C() { const h = createHash('md5'); return <div>{h}</div>; }";
+        let u = one(src, Lang::TypeScript, "crypto.createHash");
+        assert_eq!(u.function.as_deref(), Some("C"));
+    }
+
+    #[test]
+    fn new_expression_is_a_call() {
+        let src = "import https from 'https';\nimport { SignJWT } from 'jose';\nconst a = new https.Agent({ minVersion: 'TLSv1' });\nconst j = new SignJWT({});";
+        let f = extract(Lang::JavaScript, src.as_bytes());
+        assert_eq!(
+            call(&f, "https.Agent").args[0],
+            Arg::Obj(vec![("minVersion".into(), Arg::Str("TLSv1".into()))])
+        );
+        call(&f, "jose.SignJWT");
     }
 
     #[test]
