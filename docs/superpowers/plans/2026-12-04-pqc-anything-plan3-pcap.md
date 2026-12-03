@@ -20,7 +20,7 @@
 - Text from the capture (file path, server name, SSH identification, algorithm names) is untrusted. Text output passes every line through `report::text::escape()`. JSON keeps it as a JSON string.
 - Output is the same bytes on every run of the same file. Sessions are ordered by the number of their first packet; packets are numbered from 1, as Wireshark and tcpdump number them.
 - No panic on any input. Every length read from the file is checked before use.
-- Memory is bounded whatever the input: each direction of a connection has one fixed 64 KiB buffer and a bitmap of received bytes; at most 65 536 connections are open at once; at most 256 MiB is buffered in total. A connection is freed when it ends (FIN or RST), when its first bytes show it is not a handshake, or when its parser has what it needs. What goes over a limit is counted and reported.
+- Memory is bounded whatever the input: each direction of a connection has one fixed 64 KiB buffer and a bitmap of received bytes, plus at most one more 64 KiB store for bytes that arrive before the start of the buffer (out of order); with no SYN, the start of a direction may move down, by at most 64 KiB each time; at most 65 536 connections are open at once; at most 256 MiB is buffered in total. A connection is freed when it ends (FIN or RST), when its first bytes show it is not a handshake, or when its parser has what it needs. What goes over a limit is counted and reported.
 - Names follow the ontology. A code point or name the ontology does not know is reported with its number or text and kind `unknown`, never dropped.
 - Commit trailer: `Co-Authored-By: Claude <model> <noreply@anthropic.com>` with the model that did the work. `git add` names files; never add `.claude/` or `site/`.
 
@@ -40,17 +40,18 @@
 2. **Who is the client.** The side that sent the SYN without ACK. With no SYN: for TLS, the side whose stream holds the ClientHello (try both directions); for SSH, the side whose KEXINIT lists `ext-info-c` or `kex-strict-c-v00@openssh.com` (the server lists the `-s` names); if neither list has a marker, the first sender, with the note "client side guessed". The negotiated SSH method is the first client name that the server also lists (RFC 4253 section 7.1).
 3. **TLS version** comes from the `supported_versions` extension (0x002b) of the ServerHello when present ("1.3"), else from the ServerHello's legacy version: 0x0303 "1.2", 0x0302 "1.1", 0x0301 "1.0".
 4. **TLS 1.3:** the group is the ServerHello `key_share` (0x0033) group. A HelloRetryRequest is a ServerHello whose random is SHA-256 of "HelloRetryRequest" (`CF21AD74 E59A6111 BE1D8C02 1E65B891 C2A211 167ABB8C 5E079E09 E2C8A833 9C`); its `key_share` holds only the 2-byte selected group, and the group that counts is in the next ServerHello. The signature is not assessed: "TLS 1.3 encrypts the certificate".
-5. **TLS 1.2 and lower:** the cipher suite in the ServerHello gives the key-exchange class through a small table: `TLS_ECDHE_*` → read the ServerKeyExchange (curve type 3, named curve, point, then for 1.2 the 2-byte signature scheme and the signature); `TLS_DHE_*` → `DH` (p, g, Ys, then the signature scheme for 1.2); `TLS_RSA_*` → `RSA`, only when a Certificate message was seen; any other suite → its number as `0x<hex>`, kind `unknown`. A ServerHello followed by ChangeCipherSpec with no Certificate is a resumed session: key exchange and signature not assessed, note "resumed session". TLS 1.0 and 1.1 have no signature-scheme field; their signature is not assessed.
-6. **Reading stops** at the first application-data record (type 0x17) in either direction, or when the parser has what it needs (the ServerHello after any HelloRetryRequest for TLS 1.3; ServerHelloDone for 1.2). ChangeCipherSpec records are skipped, never a stop, in both directions.
+5. **TLS 1.2 and lower:** the cipher suite in the ServerHello gives the key-exchange class through a small table: `TLS_ECDHE_*` → read the ServerKeyExchange (curve type 3, named curve, point, then for 1.2 the 2-byte signature scheme and the signature); `TLS_DHE_*` → `DH` (p, g, Ys, then the signature scheme for 1.2); `TLS_RSA_*` → `RSA`, only when a Certificate message was seen; any other suite → its number as `0x<hex>`, kind `unknown`. A ServerHello followed by ChangeCipherSpec with no Certificate is a resumed session: `complete` is true, key exchange and signature are None, and `not_assessed` holds "resumed session". TLS 1.0 and 1.1 have no signature-scheme field; their signature is not assessed.
+6. **Reading stops** at the first application-data record (type 0x17) from the server; the client stream is read only for its ClientHello, or when the parser has what it needs (the ServerHello after any HelloRetryRequest for TLS 1.3; ServerHelloDone for 1.2). ChangeCipherSpec records are skipped, never a stop, in both directions.
 7. **Kind** of a negotiated algorithm, from the ontology: `pre-standard` (`pre_standard: true`, wins over hybrid), `hybrid` (`hybrid: true`), `pqc` (not quantum-vulnerable), `classical` (quantum-vulnerable), `unknown` (not in the ontology). SSH names are matched exactly, as `probe::ssh::ssh_posture` does; TLS names come from the table and match exactly too. A session is not a posture: `pcap` reports what one handshake did.
 8. **TLS group code points** (IANA TLS Supported Groups) map to ontology names in one table in `src/pcap/tls.rs`: 23 P-256, 24 P-384, 25 P-521, 29 X25519, 30 X448, 256-260 DH, 512 ML-KEM-512, 513 ML-KEM-768, 514 ML-KEM-1024, 4587 SecP256r1MLKEM768, 4588 X25519MLKEM768, 4589 SecP384r1MLKEM1024, 25497 X25519Kyber768Draft00. All but 4589 and 25497 are in `rustls` 0.23.48 `src/msgs/enums.rs:242-258`. `X25519Kyber768Draft00` is added to `data/ontology.yaml` as `hybrid: true, pre_standard: true` with a source comment; the others already exist.
-9. **TLS signature schemes** map with `probe::offer::scheme_of(SignatureScheme::from(u16))` where it knows the scheme. Otherwise the low byte of the TLS 1.2 field gives the algorithm (1 RSA, 2 DSA, 3 ECDSA); `0x0807` is Ed25519, `0x0808` Ed448, `0x0809`-`0x080b` RSA; anything else is `0x<hex>`, kind `unknown`.
-10. **SSH names** the ontology lacks are added as aliases in Task 6, with a source comment pointing at the `sshd_config` manual: `ecdh-sha2-nistp256/384/521` (ECDH), `diffie-hellman-group14-sha256`, `diffie-hellman-group16-sha512`, `diffie-hellman-group18-sha512`, `diffie-hellman-group-exchange-sha256` (DH), `curve25519-sha256@libssh.org` (X25519), `ecdsa-sha2-nistp256/384/521` (ECDSA), `ssh-ed25519` and `rsa-sha2-512` are checked and added only if missing.
+9. **TLS signature schemes** map with `probe::offer::scheme_of(SignatureScheme::from(u16))` where it knows the scheme. Otherwise, when the high byte (the hash) is 0 to 6, the low byte gives the algorithm (1 RSA, 2 DSA, 3 ECDSA); `0x0807` is Ed25519, `0x0808` Ed448, `0x0809`-`0x080b` RSA; anything else is `0x<hex>`, kind `unknown`.
+10. **SSH names** the ontology lacks are added as aliases in Task 6, with a source comment pointing at the `sshd_config` manual: `ecdh-sha2-nistp256/384/521` (aliases of the generic `ECDH` entry, so `scan` keeps reporting ECDH), `diffie-hellman-group14-sha256`, `diffie-hellman-group16-sha512`, `diffie-hellman-group18-sha512`, `diffie-hellman-group-exchange-sha256` (DH), `curve25519-sha256@libssh.org` (X25519), `ecdsa-sha2-nistp256/384/521` (ECDSA), `ssh-ed25519` and `rsa-sha2-512` are checked and added only if missing.
 11. **pcap:** both byte orders, microsecond and nanosecond magic; the 32-bit link-type field is masked to 16 bits. **pcapng:** Section Header, Interface Description, Enhanced Packet and Simple Packet blocks are read; other blocks (including the obsolete Packet block) are skipped by their length. Both byte orders. The interface list starts again at each Section Header. A Simple Packet block's captured length is the block length minus 16, and at most its original length.
 12. **Link types:** 0 NULL (IPv4 or IPv6 decided by the IP version nibble, not the family value), 1 Ethernet (with 802.1Q and 802.1ad tags), 101 raw IP, 113 Linux SLL, 276 Linux SLL2. Packets of any other link type are counted as "link type N not read".
-13. **A packet whose captured length is below its original length** (cut by the capture's snapshot length) leaves a hole in its stream; the session note says "packet cut by the capture's snapshot length".
+13. **A packet whose captured length is below its original length** (cut by the capture's snapshot length) leaves a hole in its stream. When the handshake was not read whole because of it, `not_assessed` holds "packet cut by the capture's snapshot length"; a cut after the handshake adds nothing.
 14. **IP fragments and non-TCP packets** are counted, not read. QUIC is out of scope.
 15. **No MCP tool and no CBOM in this plan.** The roadmap puts `pcap --cbom` in Plan 4.
+17. **Not assessed and counts.** A session is shown as not assessed only when its `key_exchange` is None; the other `not_assessed` reasons are shown with it, and on an assessed session they are notes. A finished connection that gives no session is counted as `unreadable` when it has a gap, a cut or a capped stream, or when its bytes start like TLS or SSH (its first bytes are missing or over the buffer limit); otherwise it is `not_a_handshake`. Each count line says what it means, and the header says "1 session" in the singular.
 16. **Fixtures:** the two committed capture files are made once by the ignored test `regenerate_pcap_fixtures` and checked with `tcpdump -r` (libpcap 1.10). Their bytes cannot be made again (fresh keys, randoms and ECDSA nonces each run), so no test compares bytes with them. A normal test builds a fresh capture in memory and checks that it gives the expected sessions; the exit test reads the committed files.
 
 ---
@@ -216,7 +217,7 @@ pub fn read_tls(client: &[u8], server: &[u8]) -> Option<TlsHandshake>;
 
 **Files:**
 - Create: `src/pcap/ssh.rs`
-- Modify: `src/probe/ssh.rs` (make the test helpers `payload` and `packet` `pub(crate)` under `#[cfg(test)]`), `data/ontology.yaml` (decision 10)
+- Modify: `src/probe/ssh.rs` (make its `tests` module and the helpers `payload` and `packet` `pub(crate)`, still under `#[cfg(test)]`), `data/ontology.yaml` (decision 10)
 
 **Interfaces:**
 - Consumes: `probe::ssh::{read_identification, read_kexinit, MARKERS}`.
@@ -224,8 +225,11 @@ pub fn read_tls(client: &[u8], server: &[u8]) -> Option<TlsHandshake>;
 
 ```rust
 pub struct SshHandshake { pub client_identification: Option<String>, pub server_identification: Option<String>,
+                          pub client_kex: Vec<String>,                              // the client's kex list, markers removed
                           pub kex: Option<String>, pub host_key: Option<String>,   // negotiated
-                          pub not_assessed: Vec<String>, pub notes: Vec<String> }
+                          pub not_assessed: Vec<String>, pub notes: Vec<String>,
+                          pub complete: bool,                                       // both KEXINITs read
+                          pub a_is_client: bool }                                   // read_ssh took `a` as the client
 /// `None` when neither stream starts with "SSH-". `a_is_client`: Some from the SYN, None to decide by markers (decision 2).
 pub fn read_ssh(a: &[u8], b: &[u8], a_is_client: Option<bool>) -> Option<SshHandshake>;
 ```
@@ -255,7 +259,7 @@ pub fn read_ssh(a: &[u8], b: &[u8], a_is_client: Option<bool>) -> Option<SshHand
     pub offered: Vec<String>,                    // TLS client groups; SSH client kex list
     pub not_assessed: Vec<String>, pub notes: Vec<String> }
 #[derive(Serialize)] pub struct Counts { pub packets: u64, pub not_tcp: u64, pub fragments: u64,
-    pub malformed: u64, pub link_not_read: u64, pub not_a_handshake: u64,
+    pub malformed: u64, pub link_not_read: u64, pub not_a_handshake: u64, pub unreadable: u64,   // decision 17
     pub connections_dropped: u64, pub bytes_dropped: u64, pub streams_capped: u64 }
 #[derive(Serialize)] pub struct Analysis { pub sessions: Vec<Session>, pub counts: Counts,
     #[serde(skip_serializing_if = "Option::is_none")] pub error: Option<String> }
@@ -263,11 +267,11 @@ pub fn analyze(r: impl std::io::Read, ont: &Ontology) -> Analysis;
 pub fn kind(ont: &Ontology, name: &str) -> &'static str;
 ```
 
-`error` text for each `FileError`: "not a pcap or pcapng file: save the capture as .pcap or .pcapng", "capture cut off at byte N: the file is incomplete; take the capture again or use the part read", "malformed capture at byte N: <what>", "cannot read <file>: <io error>".
+`error` text for each `FileError`: "not a pcap or pcapng file: save the capture as .pcap or .pcapng", "capture cut off at byte N: the file is incomplete; take the capture again or use the part read", "malformed capture at byte N: <what>; the file is damaged, take the capture again", "cannot read the capture: <io error>". The CLI names the file itself when it cannot open it: "cannot read <file>: <io error>; check the path and that you can read the file".
 
 - [ ] **Step 1: Write the failing tests** in `tests/pcap_analyze.rs` with `support::pcap`: `kind` for one name of each kind in decision 7 (`X25519MLKEM768` hybrid, `ML-KEM-768` pqc, `X25519` classical, `sntrup761x25519-sha512` pre-standard, `0x1234` unknown); a capture holding a hybrid TLS session, an HTTP connection and a connection captured mid-stream gives one session and `not_a_handshake` 2; a TLS connection with no SYN whose first sender is the server is read with the right client; a connection with a hole before the ServerHello gives `key_exchange` None and "gap in the capture" in `not_assessed`; a file cut off gives the sessions before the cut and the cut-off `error`; the same capture as pcap and pcapng gives the same `Analysis`.
 - [ ] **Step 2: Run** `cargo test --test pcap_analyze` — Expected: FAIL.
-- [ ] **Step 3: Implement** `analyze`: packets → decode → flows, with a `judge` that runs `read_tls` or `read_ssh` and says `Done` when `complete`; each finished connection becomes a session or a `not_a_handshake` count; sessions sorted by `first_packet`.
+- [ ] **Step 3: Implement** `analyze`: packets → decode → flows, with a `judge` that runs `read_tls` or `read_ssh` and says `Done` when `complete` (it parses a connection again only when its bytes have at least doubled since the last parse, so the cost stays linear); `Session.offered` is the TLS client groups or `SshHandshake.client_kex`; each finished connection becomes a session or a `not_a_handshake` count; sessions sorted by `first_packet`.
 - [ ] **Step 4: Run** `cargo test` — Expected: PASS; clippy and fmt clean.
 - [ ] **Step 5: Commit** — `feat: sessions from a packet capture`
 

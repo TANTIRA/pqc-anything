@@ -1,6 +1,6 @@
 // Architecture map of PQC Anything, in the LikeC4 language (https://likec4.dev).
 // Preview: npx likec4 start docs/architecture
-// The module edges follow the `crate::` imports in src/ as of Plan 2.
+// The module edges follow the `crate::` imports in src/ as of Plan 3.
 // Elements tagged #planned are designed in the roadmap and not built yet.
 
 specification {
@@ -55,7 +55,7 @@ model {
       technology 'Rust 2024'
 
       main = component 'CLI' {
-        description 'src/main.rs: scan, probe, mcp; exit codes 0, 1, 3'
+        description 'src/main.rs: scan, probe, pcap, mcp; exit codes 0, 1, 3'
         technology 'clap'
       }
       mcp = component 'MCP server' {
@@ -101,8 +101,7 @@ model {
       }
 
       pcap = component 'pcap' {
-        #planned
-        description 'Plan 3: read groups from a packet capture'
+        description 'src/pcap: reads pcap and pcapng files, rebuilds TCP streams, reads TLS and SSH handshakes'
       }
       gate = component 'gate, check, plan' {
         #planned
@@ -159,6 +158,12 @@ model {
   probe -> tree
   probe -> endpoints 'TLS handshakes, SSH identification and KEXINIT'
 
+  // pcap
+  main -> pcap 'pcap'
+  pcap -> ontology 'kinds of negotiated names'
+  pcap -> probe 'SSH readers and signature schemes'
+  report -> pcap 'pcap sessions'
+
   // Shared core
   record -> classify
   record -> config
@@ -178,7 +183,6 @@ model {
   config -> repo 'reads config.yaml'
 
   // Planned
-  main -> pcap 'pcap'
   main -> gate 'gate, check, plan'
   main -> fix 'fix'
   gate -> scan
