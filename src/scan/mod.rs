@@ -457,10 +457,8 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
         f.id = finding_id(&f.rule, &f.path, f.function.as_deref(), &f.matched, *n);
         *n += 1;
     }
-    for f in &mut findings {
-        classify(f, control, as_of);
-    }
     // A selection takes the algorithm its asset's chooses_in files name, when they name one.
+    // Before `classify`: the asset comes from the path.
     let chosen: Vec<(String, Primitive, String)> = findings
         .iter()
         .filter(|f| f.rule == "chooses-in")
@@ -475,7 +473,9 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
     for f in findings.iter_mut().filter(|f| f.kind == Kind::Selection) {
         let mut names: Vec<&str> = chosen
             .iter()
-            .filter(|(a, p, _)| f.asset.as_deref() == Some(a) && *p == f.primitive)
+            .filter(|(a, p, _)| {
+                control.asset_of(&f.path).is_some_and(|x| x.name == *a) && *p == f.primitive
+            })
             .map(|(_, _, n)| n.as_str())
             .collect();
         names.sort_unstable();
@@ -486,6 +486,10 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
                 f.key_size = Some(k);
             }
         }
+    }
+    // After the fill, so a waiver of the chosen algorithm applies.
+    for f in &mut findings {
+        classify(f, control, as_of);
     }
     add_transitional_labels(&mut findings, control, as_of);
     let behind = |f: &Finding| {
@@ -604,6 +608,40 @@ mod tests {
 
     fn of<'a>(r: &'a ScanResult, path: &str) -> Vec<&'a Finding> {
         r.findings.iter().filter(|f| f.path == path).collect()
+    }
+
+    #[test]
+    fn a_waiver_applies_to_the_algorithm_a_chooses_in_file_names() {
+        use crate::config::{Asset, Waiver};
+        let t = tempfile::tempdir().unwrap();
+        let py = "from cryptography.hazmat.primitives.ciphers import algorithms\n\n\ndef c(key):\n    return algorithms.AES(key)\n";
+        for (p, text) in [
+            ("src/store.py", py),
+            ("crypto.yaml", "cipher: aes-128-gcm\n"),
+        ] {
+            let p = t.path().join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let mut c = Control::defaults();
+        let mut a = Asset::new("records");
+        a.paths = vec!["src/**".into(), "crypto.yaml".into()];
+        a.persisted = true;
+        a.chooses_in = vec!["crypto.yaml".into()];
+        c.assets = vec![a];
+        c.waivers = vec![Waiver {
+            path: "src/store.py".into(),
+            algorithm: "AES-128".into(),
+            reason: "r".into(),
+            owner: "o".into(),
+            expires: "2027-01-01".into(),
+        }];
+        let tree = open_dir(t.path()).unwrap();
+        let r = scan(tree.as_ref(), &c, "2026-12-03");
+        let f = of(&r, "src/store.py");
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].algorithm.as_deref(), Some("AES-128"));
+        assert!(f[0].labels.contains(&crate::model::Label::Waived), "{f:#?}");
     }
 
     #[test]

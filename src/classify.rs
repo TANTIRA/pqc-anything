@@ -2,7 +2,7 @@
 //! under "The migration flow".
 
 use crate::config::Control;
-use crate::model::{Dimension, Finding, KeySize, Kind, Label, Observer, Primitive};
+use crate::model::{Dimension, Finding, Kind, Label, Observer, Primitive};
 
 /// What a Release 1 build can observe: a TLS listener and a TLS probe.
 pub const RELEASE_OBSERVERS: &[Observer] = &[Observer::Handshake, Observer::TlsProbe];
@@ -56,13 +56,8 @@ pub fn classify(f: &mut Finding, control: &Control, as_of: &str) {
         // A PQC use keeps the dimension of its primitive; only one below the minimum is debt.
         Kind::PqcUse if below_min => legacy_row(),
         Kind::PqcUse => (legacy_row().0, None, None),
-        Kind::Selection
-            if persisted
-                && f.primitive == Primitive::SymmetricCipher
-                && f.key_size == Some(KeySize::Unknown) =>
-        {
-            (Some(Dimension::StoredData), None, Some(3))
-        }
+        // The design's in-scope list: any selection in a persisted asset keeps stage 3 open.
+        Kind::Selection if persisted => (Some(Dimension::StoredData), None, Some(3)),
         Kind::Selection => (None, None, Some(4)),
         Kind::Dependency | Kind::TrustStore => (None, None, None),
     };
@@ -144,6 +139,7 @@ pub(crate) fn blank(
 mod tests {
     use super::*;
     use crate::config::{Asset, Waiver};
+    use crate::model::KeySize;
     use Dimension::{KeyExchange, StoredData};
     use Kind::*;
     use Primitive::*;
@@ -207,6 +203,14 @@ mod tests {
         assert_eq!(
             run(&c, blank(Selection, Protocol, None, np)),
             (None, None, Some(4))
+        );
+        // Any selection in a persisted asset keeps stage 3 open, whatever its key size or primitive.
+        let mut sized = blank(Selection, SymmetricCipher, Some("AES-128"), pers);
+        sized.key_size = Some(KeySize::Bits(128));
+        assert_eq!(run(&c, sized), (Some(StoredData), None, Some(3)));
+        assert_eq!(
+            run(&c, blank(Selection, Signature, None, pers)),
+            (Some(StoredData), None, Some(3))
         );
         assert_eq!(
             run(&c, blank(Dependency, Protocol, None, np)),

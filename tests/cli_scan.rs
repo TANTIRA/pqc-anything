@@ -191,6 +191,15 @@ fn a_prompt_injection_in_a_document_changes_nothing() {
     assert!(!findings(&v).iter().any(|x| at(x, "docs/notes.md")));
 }
 
+/// Removes the endpoints of api-tls from the copy's config.yaml.
+fn drop_endpoints(dir: &Path) {
+    let cfg = dir.join(".pqc-anything/config.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let (head, rest) = text.split_once("    endpoints:").unwrap();
+    let tail = &rest[rest.find("  - name: customer-records").unwrap()..];
+    std::fs::write(&cfg, format!("{head}{tail}")).unwrap();
+}
+
 #[test]
 fn what_was_not_assessed_is_listed() {
     let t = fixture();
@@ -207,12 +216,7 @@ fn what_was_not_assessed_is_listed() {
     let screened = v["screened_only"].as_array().unwrap();
     assert!(screened.iter().any(|p| p == "src/storage/Legacy.java"));
 
-    // No endpoints for api-tls.
-    let cfg = t.path().join(".pqc-anything/config.yaml");
-    let text = std::fs::read_to_string(&cfg).unwrap();
-    let (head, rest) = text.split_once("    endpoints:").unwrap();
-    let tail = &rest[rest.find("  - name: customer-records").unwrap()..];
-    std::fs::write(&cfg, format!("{head}{tail}")).unwrap();
+    drop_endpoints(t.path());
     let v = scan_json(t.path(), &[]);
     let n = not_assessed(&v, "external counterparty with no endpoint to probe");
     assert!(n["what"].as_str().unwrap().contains("api-tls"), "{n}");
@@ -239,26 +243,14 @@ fn stage_states() {
     let t = fixture();
     let v = scan_json(t.path(), &[]);
     assert_eq!(v["stages"]["stage1_unclassified"], 1, "{:#}", v["stages"]);
-    // The brief expects `live`. record::recorded (Task 15) holds the claim to the build's while
-    // a finding a TLS probe cannot see (here the RSA call) keeps the asset in scope: `capable`.
-    let api = stage(&v, "stage2", "api-tls");
-    assert_eq!(
-        (&api["state"], &api["posture"]),
-        (&"capable".into(), &"pq-preferred".into())
-    );
-    let rec = stage(&v, "stage3", "customer-records");
-    assert_eq!(rec["state"], "open");
-    assert!(v["stages"]["stage4_unknown"].as_u64().unwrap() >= 1);
-
-    // Only the nginx listener keeps api-tls in scope: the probe's record is live.
-    let u = fixture();
-    std::fs::remove_file(u.path().join("src/server/main.go")).unwrap();
-    let v = scan_json(u.path(), &[]);
     let api = stage(&v, "stage2", "api-tls");
     assert_eq!(
         (&api["state"], &api["posture"]),
         (&"live".into(), &"pq-preferred".into())
     );
+    let rec = stage(&v, "stage3", "customer-records");
+    assert_eq!(rec["state"], "open");
+    assert!(v["stages"]["stage4_unknown"].as_u64().unwrap() >= 1);
 
     write(
         t.path(),
@@ -312,18 +304,24 @@ fn text_output_has_its_sections() {
     ] {
         assert!(lines.contains(&l), "no line {l:?} in\n{text}");
     }
-    assert!(
+    let api_line = |lines: &[&str], end: &str| {
         lines
             .iter()
-            .any(|l| l.contains("api-tls") && l.ends_with("capable, not observed live")),
-        "{text}"
-    );
+            .any(|l| l.contains("api-tls") && l.ends_with(end))
+    };
+    assert!(api_line(&lines, "  live"), "{text}");
     assert!(
         lines
             .iter()
             .any(|l| l.contains("customer-records") && l.ends_with("open")),
         "{text}"
     );
+    // With no endpoint, api-tls holds its asset expectation only.
+    drop_endpoints(t.path());
+    let out = run(t.path(), &["--as-of", "2026-12-03"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(api_line(&lines, "capable, not observed live"), "{text}");
 }
 
 #[test]

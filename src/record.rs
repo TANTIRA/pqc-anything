@@ -2,7 +2,7 @@
 //! "Expectations and the recorded posture".
 
 pub use crate::config::is_date;
-use crate::config::{Asset, Control};
+use crate::config::{Asset, Control, WitnessKind};
 use crate::model::{Dimension, Finding, Kind, Label, Observer, PathClass, Posture};
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -62,7 +62,12 @@ pub fn recorded(asset: &Asset, dim: Dimension, findings: &[Finding], as_of: &str
         .get(&dim)
         .cloned()
         .unwrap_or(Posture::Classical);
-    let probed = dim != Dimension::StoredData && !asset.endpoints.is_empty();
+    // A client's endpoints are its peers: a probe of them says nothing about the client.
+    let client = asset
+        .witness
+        .as_ref()
+        .is_some_and(|w| w.kind == WitnessKind::Client);
+    let probed = dim != Dimension::StoredData && !asset.endpoints.is_empty() && !client;
     if !probed {
         return Recorded {
             posture: expected,
@@ -75,11 +80,12 @@ pub fn recorded(asset: &Asset, dim: Dimension, findings: &[Finding], as_of: &str
         .map(|e| asset.endpoint_expectation(&e.address, dim.clone(), as_of))
         .min()
         .unwrap_or(Posture::Classical);
-    // A finding a TLS probe cannot see (a client, code signing) holds the claim to the build's.
+    // A finding a TLS probe cannot see (a client, code signing) makes the posture the lower of
+    // the endpoints' and the asset expectation; at a tie the endpoints still show it live.
     let unseen = findings
         .iter()
         .any(|f| holds(asset, &dim, f) && !f.observers.contains(&Observer::TlsProbe));
-    if unseen && expected <= lowest {
+    if unseen && expected < lowest {
         Recorded {
             posture: expected,
             live: false,
@@ -319,6 +325,47 @@ mod tests {
             sd,
             &[found(&a, Kind::Selection, Primitive::Protocol, &[])]
         ));
+    }
+
+    #[test]
+    fn an_unseen_finding_lowers_only_to_the_asset_expectation() {
+        use Posture::*;
+        let kx = Dimension::KeyExchange;
+        let mut a = asset("a");
+        a.endpoints = vec![ep("a:443", Some(PqPreferred))];
+        let unseen = [found(
+            &a,
+            Kind::LegacyUse,
+            Primitive::KeyEstablishment,
+            &[Observer::Command],
+        )];
+        // the asset expects what the endpoints do: live at that posture
+        a.expect.insert(kx.clone(), PqPreferred);
+        let r = recorded(&a, kx.clone(), &unseen, "2026-12-03");
+        assert_eq!((r.posture.clone(), r.live), (PqPreferred, true));
+        assert!(matches!(state(&r), RecordState::Live));
+        // the asset expects less: capable at the asset expectation
+        a.expect.insert(kx.clone(), PqOffered);
+        let r = recorded(&a, kx, &unseen, "2026-12-03");
+        assert_eq!((r.posture, r.live), (PqOffered, false));
+    }
+
+    #[test]
+    fn a_client_asset_is_never_live() {
+        use Posture::*;
+        let kx = Dimension::KeyExchange;
+        let mut a = asset("client");
+        a.witness = Some(Witness {
+            kind: WitnessKind::Client,
+            start: "s".into(),
+            address: None,
+            ca: None,
+        });
+        a.endpoints = vec![ep("a:443", Some(PqRequired))];
+        a.expect.insert(kx.clone(), PqPreferred);
+        let r = recorded(&a, kx, &[], "2026-12-03");
+        assert_eq!((r.posture.clone(), r.live), (PqPreferred, false));
+        assert!(matches!(state(&r), RecordState::Capable));
     }
 
     #[test]

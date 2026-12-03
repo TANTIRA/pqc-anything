@@ -11,8 +11,9 @@ pub const GO_GROUP_FIELDS: &[&str] = &["crypto/tls.Config.CurvePreferences"];
 pub(super) const TLS_LISTENER: &[Observer] = &[Observer::Handshake, Observer::TlsProbe];
 /// An sshd's settings: only an SSH probe sees them.
 pub(super) const SSH_SERVER: &[Observer] = &[Observer::SshProbe];
-/// A source list sets up a client or a listener; the reader cannot tell which, so no TLS probe.
-const SOURCE_LIST: &[Observer] = &[Observer::Handshake, Observer::Client];
+/// A source list sets up a client or a listener: the reader cannot tell which, the asset's owner
+/// says so (a `client` witness), so every observer that could see it is named.
+const SOURCE_LIST: &[Observer] = &[Observer::Handshake, Observer::TlsProbe, Observer::Client];
 
 /// `PqOn` when the first group counts as PQC, `PqAvailable` when a later one does. A name that
 /// is not a literal (empty, or a `$` or `{` variable) makes the whole list `Unknown`.
@@ -288,8 +289,11 @@ mod tests {
         );
         assert_eq!(f[0].matched, "CurvePreferences");
         assert_eq!(f[0].function.as_deref(), Some("s"));
-        // A tls.Config may be a client's or a server's: never a TLS probe.
-        assert_eq!(f[0].observers, [Observer::Handshake, Observer::Client]);
+        // A tls.Config may be a client's or a server's: the asset's owner says which.
+        assert_eq!(
+            f[0].observers,
+            [Observer::Handshake, Observer::TlsProbe, Observer::Client]
+        );
         let f = run(
             Lang::Go,
             "package k\nimport \"crypto/tls\"\nvar c = tls.Config{MaxVersion: tls.VersionTLS12}",
