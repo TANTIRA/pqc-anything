@@ -121,6 +121,7 @@ pub fn match_findings(
     });
     sweep(How::Changed, &legacy, &|b, h| {
         legacy(h)
+            && h.evidence == b.evidence
             && h.path == new_path(&b.path)
             && h.function == b.function
             && h.primitive == b.primitive
@@ -175,7 +176,7 @@ pub fn match_findings(
 /// The state of two findings that are known to be the same use.
 fn compare(b: &Finding, h: &Finding) -> State {
     match b.kind {
-        Kind::LegacyUse if b.key_size != h.key_size => State::Changed,
+        Kind::LegacyUse | Kind::Selection if b.key_size != h.key_size => State::Changed,
         Kind::TrustStore => {
             fn set(f: &Finding) -> BTreeSet<&String> {
                 f.algorithms.iter().collect()
@@ -187,6 +188,8 @@ fn compare(b: &Finding, h: &Finding) -> State {
             }
         }
         Kind::Capability => compare_capability(b, h),
+        // Any other kind: another algorithm under the same id (a selection read from a changed file).
+        _ if b.algorithm != h.algorithm => State::Changed,
         _ => State::Same,
     }
 }
@@ -377,6 +380,34 @@ mod tests {
             let st: Vec<_> = p.iter().map(|p| p.state).collect();
             assert_eq!(st, vec![State::Gone, State::New], "missing {missing:?}");
         }
+    }
+
+    #[test]
+    fn screened_hit_does_not_pair_with_a_syntax_use_as_changed() {
+        let mut b = legacy("b", "rsa", "x.go", 3);
+        b.function = Some("F".into());
+        b.evidence = crate::model::Evidence::Screened;
+        let mut h = legacy("h", "rsa", "x.go", 4);
+        h.function = Some("F".into());
+        h.rule = "go-rsa-keygen".into();
+        let st: Vec<_> = run(&[b], &[h]).iter().map(|p| p.state).collect();
+        assert_eq!(st, vec![State::Gone, State::New]);
+    }
+
+    #[test]
+    fn selection_with_another_algorithm_is_changed() {
+        let b = f(
+            "s",
+            Kind::Selection,
+            SymmetricCipher,
+            "AES-256",
+            "a.yaml",
+            1,
+        );
+        let mut h = b.clone();
+        h.algorithm = Some("AES-128".into());
+        let p = run(&[b], &[h]);
+        assert_eq!((p[0].state, word(&p[0])), (State::Changed, "changed"));
     }
 
     #[test]
