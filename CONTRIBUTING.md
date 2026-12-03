@@ -1,7 +1,7 @@
 # Contributing to PQC Anything
 
 Thank you for helping. This project is in early development: the `scan`
-command is being built, and the other commands are designed but not written.
+command is built, and the other commands are designed but not written.
 Read the [design](docs/superpowers/specs/2026-12-03-pqc-anything-mvp-design.md)
 before a large change.
 

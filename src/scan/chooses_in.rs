@@ -6,7 +6,7 @@ use crate::scan::screen::Words;
 use serde_json::Value;
 
 /// shortcut: values nested deeper than this are not read; raise it if a real file needs more.
-const MAX_DEPTH: u32 = 64;
+pub(crate) const MAX_DEPTH: u32 = 64;
 
 /// Each string value, with the name of the key it sits under, in file order.
 fn leaves(v: &Value, key: &str, depth: u32, out: &mut Vec<(String, String)>) {
@@ -23,7 +23,7 @@ fn leaves(v: &Value, key: &str, depth: u32, out: &mut Vec<(String, String)>) {
 
 /// serde_yaml_ng takes superlinear time on deep flow nesting (`[[[`, `{a: {a:`), so such a file
 /// is refused before it is parsed. Brackets inside strings count too: the check is conservative.
-fn too_deep(text: &str) -> bool {
+pub(crate) fn too_deep(text: &str) -> bool {
     let mut depth: i64 = 0;
     text.chars().any(|c| {
         depth += match c {
@@ -56,11 +56,19 @@ pub fn chooses_in_findings(path: &str, text: &str, ont: &Ontology) -> Outcome {
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
     // The reason is a fixed text: a parser's message could quote the file.
-    let parsed: Result<Value, &str> = match ext {
+    // A YAML stream is read document by document; the depth check covers all of them.
+    let parsed: Result<Vec<Value>, &str> = match ext {
         "yaml" | "yml" if too_deep(text) => Err("nested too deep"),
-        "yaml" | "yml" => serde_yaml_ng::from_str(text).map_err(|_| "not parsed"),
-        "json" => serde_json::from_str(text).map_err(|_| "not parsed"),
-        "toml" => toml::from_str(text).map_err(|_| "not parsed"),
+        "yaml" | "yml" => serde_yaml_ng::Deserializer::from_str(text)
+            .map(serde::Deserialize::deserialize)
+            .collect::<Result<_, _>>()
+            .map_err(|_| "not parsed"),
+        "json" => serde_json::from_str(text)
+            .map(|v| vec![v])
+            .map_err(|_| "not parsed"),
+        "toml" => toml::from_str(text)
+            .map(|v| vec![v])
+            .map_err(|_| "not parsed"),
         _ => Err("format not known"),
     };
     let mut pairs = vec![];
@@ -68,7 +76,7 @@ pub fn chooses_in_findings(path: &str, text: &str, ont: &Ontology) -> Outcome {
         pairs = env_pairs(text);
     } else {
         match parsed {
-            Ok(v) => leaves(&v, "", 0, &mut pairs),
+            Ok(docs) => docs.iter().for_each(|v| leaves(v, "", 0, &mut pairs)),
             Err(why) => {
                 return Outcome {
                     findings: vec![],
@@ -77,7 +85,7 @@ pub fn chooses_in_findings(path: &str, text: &str, ont: &Ontology) -> Outcome {
             }
         }
     }
-    let words = Words::new(ont);
+    let words = Words::new(ont, false);
     let (mut findings, mut cursor, mut line, mut searching) = (vec![], 0, 1, true);
     for (key, value) in pairs {
         // shortcut: the line is that of the value's next occurrence in the file; after a value
@@ -131,6 +139,7 @@ mod tests {
             (f[0].rule.as_str(), f[0].matched.as_str()),
             ("chooses-in", "AES-128")
         );
+        assert!(f[0].observers.is_empty()); // the design names no observer for a chosen name
         assert!(run("c.yml", "cipher: aes-256-gcm").is_empty());
         let f = run(".env.production", "# x\nexport CIPHER=\"AES-128-CBC\"\n");
         assert_eq!(f[0].algorithm.as_deref(), Some("AES-128"));
@@ -152,6 +161,29 @@ mod tests {
             .map(|f| (f.function.as_deref().unwrap(), f.line))
             .collect();
         assert_eq!(keys, [("cipher", 3), ("alg", 5)]);
+    }
+
+    #[test]
+    fn lower_case_des_names_des() {
+        let f = run("c.yaml", "cipher: des-cbc\nlegacy: des-ede\n");
+        let got: Vec<_> = f.iter().map(|f| f.algorithm.as_deref().unwrap()).collect();
+        assert_eq!(got, ["DES", "DES"]);
+    }
+
+    #[test]
+    fn every_yaml_document_is_read() {
+        let f = run(
+            "k8s/app.yaml",
+            "kind: A\ncipher: aes-128-gcm\n---\nkind: B\nalg: RS256\n",
+        );
+        let got: Vec<_> = f
+            .iter()
+            .map(|f| (f.algorithm.as_deref().unwrap(), f.line))
+            .collect();
+        assert_eq!(got, [("AES-128", 2), ("RSA", 5)]);
+        assert!(run("empty.yaml", "").is_empty());
+        assert!(run("comments.yaml", "# nothing\n").is_empty());
+        assert!(run("bare.yaml", "---\n").is_empty());
     }
 
     #[test]

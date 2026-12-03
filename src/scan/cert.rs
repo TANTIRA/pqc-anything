@@ -1,7 +1,7 @@
 //! Certificates, public keys and trust stores.
 use super::Outcome;
 use super::screen::use_kind;
-use crate::model::{Evidence, Finding, KeySize, Kind, PathClass, Primitive};
+use crate::model::{Evidence, Finding, KeySize, Kind, Observer, PathClass, Primitive};
 use crate::ontology::{Algorithm, Ontology};
 use x509_parser::der_parser::oid::Oid;
 use x509_parser::oid_registry::OidRegistry;
@@ -81,6 +81,11 @@ pub fn cert_findings(path: &str, bytes: &[u8], ont: &Ontology) -> Outcome {
             pem_blocks(bytes, ont, &mut acc);
         } else {
             acc.add(1, "certificate", cert_read(bytes, ont));
+            // shortcut: DER certificates after the first are noted, not read; loop if bundles appear.
+            if parse_x509_certificate(bytes).is_ok_and(|(rest, _)| !rest.is_empty()) {
+                acc.unreadable
+                    .push("file: data after the first certificate not read".into());
+            }
         }
         Outcome {
             findings: findings(path, &acc),
@@ -266,6 +271,11 @@ fn one(path: &str, rule: &str, f: &Facts) -> Option<Finding> {
     x.key_size = f.key_size.clone();
     x.category = pick.category;
     x.long_lived = f.ca;
+    // The `file` witness verifies a certificate's signature. A key file carries no signature,
+    // and a TLS probe sees a served certificate, which the reader cannot tell this one is.
+    if rule == "cert" {
+        x.observers = vec![Observer::File];
+    }
     Some(x)
 }
 
@@ -328,6 +338,7 @@ mod tests {
         assert!(!f.long_lived);
         assert_eq!(f.matched, "RSA/sha256WithRSAEncryption");
         assert_eq!(f.rule, "cert");
+        assert_eq!(f.observers, [crate::model::Observer::File]);
         assert_eq!(f.evidence, Evidence::Certificate);
     }
 
@@ -400,6 +411,28 @@ mod tests {
     }
     fn on(bytes: &[u8]) -> Outcome {
         cert_findings("x.pem", bytes, &Ontology::embedded())
+    }
+
+    #[test]
+    fn concatenated_der_certificates_leave_a_note_for_the_rest() {
+        let der = |name: &str| {
+            let bytes = fixture(name);
+            Pem::iter_from_buffer(&bytes)
+                .next()
+                .unwrap()
+                .unwrap()
+                .contents
+        };
+        let mut two = der("rsa2048-leaf.crt");
+        two.extend(der("rsa-ca.crt"));
+        let o = cert_findings("two.der", &two, &Ontology::embedded());
+        assert_eq!(o.findings.len(), 1, "{:?}", o.findings);
+        assert_eq!(
+            o.unreadable,
+            ["file: data after the first certificate not read"]
+        );
+        let one = cert_findings("one.der", &der("rsa-ca.crt"), &Ontology::embedded());
+        assert!(one.unreadable.is_empty(), "{:?}", one.unreadable);
     }
 
     #[test]

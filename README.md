@@ -14,8 +14,9 @@ what the change actually did and returns a verdict: **allow**, **ask** a
 human, or **deny**. When it cannot judge at all, it returns an **error**,
 never a silent pass.
 
-> **Status: design stage.** Nothing is built yet and the design is still
-> under review. Read it in
+> **Status: early development.** `scan` is built, as a CLI command and as an
+> MCP tool. `probe`, `plan`, `check` and `gate` are designed and not built.
+> Read the design in
 > [docs/superpowers/specs](docs/superpowers/specs/2026-12-03-pqc-anything-mvp-design.md).
 
 ## Why
@@ -64,7 +65,8 @@ skill that teaches the loop.
 ## Install the agent skill
 
 The skill teaches an agent the migration flow. It is ready now. The CLI is
-in development, and the MCP server is not built yet.
+in development. Its `scan` command works, and the MCP server offers `scan`
+as a tool.
 
 Any agent that the [skills CLI](https://www.skills.sh/docs/cli) supports
 (Claude Code, Codex, Cursor, GitHub Copilot, Gemini and others):
@@ -82,6 +84,19 @@ claude plugin marketplace add TANTIRA/pqc-anything
 ```bash
 claude plugin install pqc-anything@pqc-anything
 ```
+
+The plugin also starts the MCP server as
+`pqc-anything mcp --root <project directory>`, so the `scan` tool scans the
+project that Claude Code has open. The plugin does not install the binary.
+Install it first from a clone of this repository (there is no crates.io
+release):
+
+```bash
+cargo install --path .
+```
+
+To start the server yourself, run `pqc-anything mcp` in the repository to
+scan. It reads requests on stdin and writes replies on stdout.
 
 ## Principles
 

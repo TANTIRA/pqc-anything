@@ -1,11 +1,19 @@
 //! Group lists and protocol settings as capability findings.
 use crate::lang::{Arg, SourceFacts};
-use crate::model::{CapabilityValue, Evidence, Finding, Kind, PathClass, Primitive};
+use crate::model::{CapabilityValue, Evidence, Finding, Kind, Observer, PathClass, Primitive};
 use crate::ontology::{Ontology, Policy};
 use crate::rules::Lang;
 use crate::scan::screen::use_kind;
 
 pub const GO_GROUP_FIELDS: &[&str] = &["crypto/tls.Config.CurvePreferences"];
+
+/// A TLS listener's settings: the `handshake` witness and a TLS probe see what it negotiates.
+pub(super) const TLS_LISTENER: &[Observer] = &[Observer::Handshake, Observer::TlsProbe];
+/// An sshd's settings: only an SSH probe sees them.
+pub(super) const SSH_SERVER: &[Observer] = &[Observer::SshProbe];
+/// A source list sets up a client or a listener: the reader cannot tell which, the asset's owner
+/// says so (a `client` witness), so every observer that could see it is named.
+const SOURCE_LIST: &[Observer] = &[Observer::Handshake, Observer::TlsProbe, Observer::Client];
 
 /// `PqOn` when the first group counts as PQC, `PqAvailable` when a later one does. A name that
 /// is not a literal (empty, or a `$` or `{` variable) makes the whole list `Unknown`.
@@ -38,6 +46,7 @@ pub(super) struct At<'a> {
     pub line: u32,
     pub function: Option<String>,
     pub evidence: Evidence,
+    pub observers: &'a [Observer],
 }
 
 /// A capability finding; `matched` is the setting's name, `source` the list as written.
@@ -75,7 +84,7 @@ pub(super) fn capability(
         tier: None,
         stage: None,
         labels: vec![],
-        observers: vec![],
+        observers: at.observers.to_vec(),
     }
 }
 
@@ -116,6 +125,24 @@ fn go_name(a: &Arg) -> &str {
     }
 }
 
+/// The Node calls whose options object takes `ecdhCurve` and `maxVersion` (the `tls`, `https` and
+/// `http2` modules, https://nodejs.org/api/tls.html#tlscreatesecurecontextoptions); a method on
+/// an object of unknown type is written `?.name`. Options of any other call are not TLS settings.
+pub(crate) const NODE_TLS_CALLS: &[&str] = &[
+    "tls.createSecureContext",
+    "tls.createServer",
+    "tls.connect",
+    "tls.Server",
+    "tls.TLSSocket",
+    "https.createServer",
+    "https.request",
+    "https.get",
+    "https.Agent",
+    "http2.createSecureServer",
+    "http2.connect",
+    "?.setSecureContext",
+];
+
 /// Go `CurvePreferences` and `MaxVersion`, Node `ecdhCurve`, Python `set_ecdh_curve`.
 pub fn source_group_findings(
     path: &str,
@@ -131,6 +158,7 @@ pub fn source_group_findings(
         line,
         function: function.clone(),
         evidence: Evidence::Source,
+        observers: SOURCE_LIST,
     };
     let mut out = vec![];
     match lang {
@@ -165,7 +193,11 @@ pub fn source_group_findings(
             }
         }
         Lang::JavaScript | Lang::TypeScript => {
-            for u in &facts.uses {
+            for u in facts
+                .uses
+                .iter()
+                .filter(|u| NODE_TLS_CALLS.contains(&u.symbol.as_str()))
+            {
                 let objects = u.args.iter().filter_map(|a| match a {
                     Arg::Obj(kv) => Some(kv),
                     _ => None,
@@ -279,6 +311,11 @@ mod tests {
         );
         assert_eq!(f[0].matched, "CurvePreferences");
         assert_eq!(f[0].function.as_deref(), Some("s"));
+        // A tls.Config may be a client's or a server's: the asset's owner says which.
+        assert_eq!(
+            f[0].observers,
+            [Observer::Handshake, Observer::TlsProbe, Observer::Client]
+        );
         let f = run(
             Lang::Go,
             "package k\nimport \"crypto/tls\"\nvar c = tls.Config{MaxVersion: tls.VersionTLS12}",
@@ -320,6 +357,40 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn node_options_count_only_on_tls_calls() {
+        for call in [
+            "foo({ maxVersion: 3 })",
+            "defineConfig({ maxVersion: '12.0' })",
+            "checkCompat({ ecdhCurve: 'X25519' })",
+            "obj.configure({ maxVersion: 'TLSv1.2' })",
+        ] {
+            assert!(run(Lang::JavaScript, call).is_empty(), "{call}");
+        }
+        for (src, rule) in [
+            (
+                "const https = require('node:https');\nhttps.createServer({ maxVersion: 'TLSv1.2' });",
+                "tls-protocols",
+            ),
+            (
+                "import tls from 'tls';\ntls.createSecureContext({ ecdhCurve: 'X25519' });",
+                "tls-groups",
+            ),
+            (
+                "const http2 = require('http2');\nhttp2.createSecureServer({ ecdhCurve: 'P-256' });",
+                "tls-groups",
+            ),
+            (
+                "server.setSecureContext({ ecdhCurve: 'X25519' });",
+                "tls-groups",
+            ),
+        ] {
+            let f = run(Lang::JavaScript, src);
+            assert_eq!(f.len(), 1, "{src}: {f:?}");
+            assert_eq!(f[0].rule, rule, "{src}");
+        }
     }
 
     #[test]

@@ -7,6 +7,9 @@
 # TLS group names MLKEM512, MLKEM768, MLKEM1024 (values 512-514): IANA TLS Supported Groups,
 # https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8.
 # sntrup761x25519-sha512 (OpenSSH, https://man.openbsd.org/sshd_config) is left out: no policy allows it.
+# screen_exact_case: the text screen matches the name only as written, because in lower case it is
+# also an ordinary word or abbreviation: DES (French and Spanish "des"), LMS (learning management
+# system), HSS. Source rules are not affected.
 algorithms:
   - {name: 'ML-KEM-512', aliases: ['MLKEM512'], primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 1}
   - {name: 'ML-KEM-768', aliases: ['MLKEM768'], primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 3}
@@ -26,9 +29,9 @@ algorithms:
   - {name: 'SLH-DSA-SHAKE-192f', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 3}
   - {name: 'SLH-DSA-SHAKE-256s', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 5}
   - {name: 'SLH-DSA-SHAKE-256f', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 5}
-  - {name: 'LMS', primitive: signature, standard: 'NIST SP 800-208', quantum_vulnerable: false}
+  - {name: 'LMS', primitive: signature, standard: 'NIST SP 800-208', quantum_vulnerable: false, screen_exact_case: true}
   - {name: 'XMSS', primitive: signature, standard: 'NIST SP 800-208', quantum_vulnerable: false}
-  - {name: 'HSS', primitive: signature, standard: 'NIST SP 800-208', quantum_vulnerable: false}
+  - {name: 'HSS', primitive: signature, standard: 'NIST SP 800-208', quantum_vulnerable: false, screen_exact_case: true}
   - {name: 'XMSS^MT', primitive: signature, standard: 'NIST SP 800-208', quantum_vulnerable: false}
   - {name: 'HashML-DSA-87', primitive: signature, standard: 'FIPS 204', quantum_vulnerable: false, category: 5}
   - {name: 'X25519MLKEM768', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 3, hybrid: true}
@@ -64,7 +67,7 @@ algorithms:
   - {name: 'AES-128', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}
   - {name: 'AES-192', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}
   - {name: 'AES-256', primitive: symmetric-cipher, quantum_vulnerable: false}
-  - {name: 'DES', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}  # FIPS 46-3; https://pkg.go.dev/crypto/des
+  - {name: 'DES', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true, screen_exact_case: true}  # FIPS 46-3; https://pkg.go.dev/crypto/des
   - {name: '3DES', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}
   - {name: 'RC4', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}
 

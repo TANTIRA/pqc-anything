@@ -1,11 +1,13 @@
-//! The nginx and sshd configuration packs. Neither follows `include`.
+//! The nginx and sshd configuration packs. Neither follows `include`; each one leaves a note.
 use crate::model::{CapabilityValue, Evidence, Finding, Primitive};
 use crate::ontology::{Ontology, Policy};
-use crate::scan::groups::{At, capability, list_findings};
+use crate::scan::Outcome;
+use crate::scan::groups::{At, SSH_SERVER, TLS_LISTENER, capability, list_findings};
 use crate::scan::screen::Words;
+use crate::scan::stack::bound;
 
-/// shortcut: blocks nested deeper than this stop the nginx read (findings so far are kept);
-/// real configurations nest three or four levels, raise it if one needs more.
+/// shortcut: blocks nested deeper than this stop the nginx read (findings so far are kept, a note
+/// says so); real configurations nest three or four levels, raise it if one needs more.
 const MAX_DEPTH: usize = 32;
 
 fn name_and_parent(path: &str) -> (&str, Option<&str>, &str) {
@@ -46,14 +48,18 @@ struct Directive {
     server: Option<usize>,
 }
 
-/// Directives and the first `server_name` of each server block. One pass over the text.
-fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>) {
+/// Directives, the first `server_name` of each server block, and whether the read stopped at
+/// `MAX_DEPTH`. One pass over the text.
+fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>, bool) {
     let (mut out, mut names): (_, Vec<Option<String>>) = (vec![], vec![]);
     let mut stack: Vec<Option<usize>> = vec![];
     let (mut words, mut word, mut line, mut start) = (vec![], None::<String>, 1, 1);
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
-        if !matches!(c, '#' | ';' | '{' | '}') && !c.is_whitespace() {
+        // As in nginx, `#` starts a comment only at the start of a word.
+        if (c == '#' && word.is_some())
+            || !(matches!(c, '#' | ';' | '{' | '}') || c.is_whitespace())
+        {
             if words.is_empty() && word.is_none() {
                 start = line;
             }
@@ -95,7 +101,7 @@ fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>) {
             }
             '{' => {
                 if stack.len() >= MAX_DEPTH {
-                    break;
+                    return (out, names, true);
                 }
                 let server = if words == ["server"] {
                     names.push(None);
@@ -113,7 +119,7 @@ fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>) {
             _ => {}
         }
     }
-    (out, names)
+    (out, names, false)
 }
 
 /// `ssl_ecdh_curve` and `ssl_conf_command Groups` lists; `ssl_protocols` without TLS 1.3.
@@ -124,10 +130,14 @@ pub fn nginx_findings(
     ont: &Ontology,
     policy: &Policy,
     min_category: u8,
-) -> Vec<Finding> {
-    let (directives, names) = nginx_directives(text);
-    let words = Words::new(ont);
-    let mut out = vec![];
+) -> Outcome {
+    let (directives, names, stopped) = nginx_directives(text);
+    let words = Words::new(ont, false);
+    let (mut out, mut unreadable) = (vec![], vec![]);
+    if stopped {
+        let why = format!("blocks nested deeper than {MAX_DEPTH}: the rest of the file not read");
+        unreadable.push(why);
+    }
     for d in directives {
         let at = At {
             path,
@@ -137,8 +147,15 @@ pub fn nginx_findings(
                 None => "server".to_string(),
             }),
             evidence: Evidence::Config,
+            observers: TLS_LISTENER,
         };
         let w: Vec<&str> = d.words.iter().map(String::as_str).collect();
+        if let ["include", pattern @ ..] = w.as_slice() {
+            unreadable.push(format!(
+                "include {}: not followed",
+                bound(&pattern.join(" "))
+            ));
+        }
         let (matched, list) = match w.as_slice() {
             ["ssl_ecdh_curve", "auto"] => continue, // the library default, not a list
             ["ssl_ecdh_curve", rest @ ..] => ("ssl_ecdh_curve".to_string(), rest.join(" ")),
@@ -157,9 +174,18 @@ pub fn nginx_findings(
                 continue;
             }
             // No pack rule reads this directive: the word matcher does, so nothing is skipped.
-            [_, args @ ..] => {
+            [name, args @ ..] => {
                 let hits = words.screen(path, &args.join(" "), d.line, at.function.as_deref());
-                out.extend(hits.into_iter().map(|f| config_use(f, "nginx-config")));
+                // `ssl_*` sets up nginx's listener; under `proxy_ssl_*` and the like it is a client.
+                let observers = if name.starts_with("ssl_") {
+                    TLS_LISTENER
+                } else {
+                    &[]
+                };
+                out.extend(hits.into_iter().map(|f| Finding {
+                    observers: observers.to_vec(),
+                    ..config_use(f, "nginx-config")
+                }));
                 continue;
             }
             [] => continue,
@@ -175,7 +201,10 @@ pub fn nginx_findings(
             o,
         ));
     }
-    out
+    Outcome {
+        findings: out,
+        unreadable,
+    }
 }
 
 /// `KexAlgorithms` as one capability finding. Every other keyword goes to the word matcher; the
@@ -186,9 +215,9 @@ pub fn sshd_findings(
     ont: &Ontology,
     policy: &Policy,
     min_category: u8,
-) -> Vec<Finding> {
-    let words = Words::new(ont);
-    let mut out = vec![];
+) -> Outcome {
+    let words = Words::new(ont, false);
+    let (mut out, mut unreadable) = (vec![], vec![]);
     for (n, l) in text.lines().enumerate() {
         let l = l.trim();
         let Some((key, value)) = l.split_once(|c: char| c.is_whitespace() || c == '=') else {
@@ -198,11 +227,15 @@ pub fn sshd_findings(
             continue;
         }
         let value = value.trim_matches(|c: char| c.is_whitespace() || c == '=' || c == '"');
+        if key.eq_ignore_ascii_case("Include") {
+            unreadable.push(format!("{key} {}: not followed", bound(value)));
+        }
         let at = At {
             path,
             line: n as u32 + 1,
             function: None,
             evidence: Evidence::Config,
+            observers: SSH_SERVER,
         };
         // `+`, `-` and `^` edit the built-in default set, which the file does not show.
         let edits_default = value.starts_with(['+', '-', '^']);
@@ -225,27 +258,31 @@ pub fn sshd_findings(
             out.extend(hits.into_iter().map(|f| match signature {
                 true => Finding {
                     primitive: Primitive::Signature,
+                    observers: SSH_SERVER.to_vec(),
                     ..config_use(f, "ssh-signature")
                 },
                 false => config_use(f, "ssh-config"),
             }));
         }
     }
-    out
+    Outcome {
+        findings: out,
+        unreadable,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{CapabilityValue, Evidence, Kind, Primitive};
+    use crate::model::{CapabilityValue, Evidence, Kind, Observer, Primitive};
 
     fn nginx(text: &str) -> Vec<Finding> {
         let o = Ontology::embedded();
-        nginx_findings("nginx.conf", text, &o, o.policy("nist").unwrap(), 1)
+        nginx_findings("nginx.conf", text, &o, o.policy("nist").unwrap(), 1).findings
     }
     fn ssh(text: &str) -> Vec<Finding> {
         let o = Ontology::embedded();
-        sshd_findings("sshd_config", text, &o, o.policy("nist").unwrap(), 1)
+        sshd_findings("sshd_config", text, &o, o.policy("nist").unwrap(), 1).findings
     }
     fn of(f: &[Finding], k: Kind) -> Vec<&Finding> {
         f.iter().filter(|f| f.kind == k).collect()
@@ -260,6 +297,10 @@ mod tests {
         assert_eq!(c[0].capability, Some(CapabilityValue::PqOn));
         assert_eq!(c[0].rule, "tls-groups");
         assert_eq!(c[0].matched, "ssl_ecdh_curve");
+        assert!(
+            f.iter()
+                .all(|x| x.observers == [Observer::Handshake, Observer::TlsProbe])
+        );
         assert_eq!(c[0].function.as_deref(), Some("server a"));
         assert_eq!(
             c[0].capability_source.as_deref(),
@@ -321,6 +362,75 @@ mod tests {
     }
 
     #[test]
+    fn hash_inside_a_word_is_not_a_comment() {
+        let f = nginx(
+            "server {\n  server_name a;\n  error_page 404 /index.html#nf;\n  ssl_ecdh_curve X25519MLKEM768:X25519;\n}",
+        );
+        let c = of(&f, Kind::Capability);
+        assert_eq!(c.len(), 1, "{f:?}");
+        assert_eq!((c[0].rule.as_str(), c[0].line), ("tls-groups", 4));
+        assert_eq!(c[0].function.as_deref(), Some("server a"));
+    }
+
+    #[test]
+    fn nesting_past_the_limit_leaves_a_note() {
+        let o = Ontology::embedded();
+        let deep = format!("{}ssl_ecdh_curve X25519;", "a {".repeat(MAX_DEPTH + 1));
+        let n = nginx_findings("nginx.conf", &deep, &o, o.policy("nist").unwrap(), 1);
+        assert_eq!(
+            n.unreadable,
+            ["blocks nested deeper than 32: the rest of the file not read"]
+        );
+        let ok = format!("{}ssl_ecdh_curve X25519;", "a {".repeat(MAX_DEPTH));
+        let n = nginx_findings("nginx.conf", &ok, &o, o.policy("nist").unwrap(), 1);
+        assert!(n.unreadable.is_empty(), "{:?}", n.unreadable);
+    }
+
+    #[test]
+    fn lower_case_des_in_a_directive_is_des() {
+        let algs = |f: Vec<Finding>| -> Vec<String> {
+            f.into_iter().filter_map(|x| x.algorithm).collect()
+        };
+        assert_eq!(algs(ssh("Ciphers des-cbc\n")), ["DES"]);
+        assert_eq!(algs(nginx("ssl_ciphers des-cbc3-sha;")), ["DES"]);
+    }
+
+    #[test]
+    fn a_long_include_pattern_is_cut() {
+        let o = Ontology::embedded();
+        let p = o.policy("nist").unwrap();
+        let long = "é".repeat(5000);
+        let n = nginx_findings("nginx.conf", &format!("include {long};"), &o, p, 1);
+        let s = sshd_findings("sshd_config", &format!("Include {long}\n"), &o, p, 1);
+        for u in [&n.unreadable[0], &s.unreadable[0]] {
+            assert!(u.chars().count() < 260, "{} chars", u.chars().count());
+            assert!(u.ends_with(": not followed"), "{u}");
+        }
+    }
+
+    #[test]
+    fn include_leaves_a_note_and_is_not_followed() {
+        let o = Ontology::embedded();
+        let p = o.policy("nist").unwrap();
+        let n = nginx_findings("nginx.conf", "include snippets/*.conf;\n", &o, p, 1);
+        assert_eq!(n.unreadable, ["include snippets/*.conf: not followed"]);
+        let s = sshd_findings(
+            "sshd_config",
+            "Include /etc/ssh/sshd_config.d/*.conf\ninclude a.conf\n",
+            &o,
+            p,
+            1,
+        );
+        assert_eq!(
+            s.unreadable,
+            [
+                "Include /etc/ssh/sshd_config.d/*.conf: not followed",
+                "include a.conf: not followed"
+            ]
+        );
+    }
+
+    #[test]
     fn sshd() {
         let f = ssh("# comment\nKexAlgorithms mlkem768x25519-sha256,curve25519-sha256\n");
         assert_eq!(f.len(), 2, "{f:?}");
@@ -330,6 +440,7 @@ mod tests {
             ("ssh-kex", "KexAlgorithms", 2)
         );
         assert_eq!(f[1].kind, Kind::PqcUse);
+        assert!(f.iter().all(|x| x.observers == [Observer::SshProbe]));
         let f = ssh("KexAlgorithms sntrup761x25519-sha512,curve25519-sha256");
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly)); // not in either policy
@@ -341,6 +452,7 @@ mod tests {
             (f[0].primitive.clone(), f[0].evidence.clone()),
             (Primitive::Signature, Evidence::Config)
         );
+        assert_eq!(f[0].observers, [Observer::SshProbe]);
         // A list that edits the default set cannot be read without the default.
         let f = ssh("KexAlgorithms -mlkem768x25519-sha256");
         assert_eq!(f.len(), 1, "{f:?}");
@@ -374,6 +486,14 @@ mod tests {
                 .all(|f| f.kind == Kind::LegacyUse && f.evidence == Evidence::Config)
         );
         assert_eq!(f[0].function.as_deref(), Some("server a"));
+        // nginx serves with `ssl_*`; with `proxy_ssl_*` it is the client, which no probe sees.
+        assert!(
+            f.iter()
+                .all(|x| x.observers == [Observer::Handshake, Observer::TlsProbe])
+        );
+        let f = nginx("proxy_ssl_ciphers ECDHE-RSA-AES128-GCM-SHA256;");
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert!(f.iter().all(|x| x.observers.is_empty()));
         assert!(nginx("listen 443 ssl;\nroot /var/www;").is_empty());
         assert!(ssh("PermitRootLogin no\nPort 22").is_empty());
         // A directive a pack rule reads is not screened again.

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const SIZE_CAP: u64 = 1_048_576;
+/// A link target is a path; a longer link blob in a commit is not read.
+const LINK_CAP: u64 = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -84,6 +86,7 @@ impl Tree for Snapshot {
                     "name is not valid UTF-8".to_string()
                 } else if let Source::Dir { root } = &self.source {
                     match std::fs::symlink_metadata(root.join(path)) {
+                        Ok(m) if m.is_dir() => "directory: its files cannot be listed".to_string(),
                         Ok(_) => "not a regular file (special file or directory)".to_string(),
                         Err(e) => format!("cannot read metadata: {e}"),
                     }
@@ -128,27 +131,68 @@ impl Tree for Snapshot {
 /// The context of the error when git cannot be started; `open_dir` matches it.
 const NO_GIT: &str = "cannot run git";
 
-/// Runs git without a shell. Settings inside the scanned repository must not run commands.
-/// The C locale keeps git's messages in English: `open_dir` matches one of them.
+/// Runs git without a shell and returns stdout. See `git_run`.
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
-        .arg("-C")
+    Ok(git_run(dir, args, &[])?.stdout)
+}
+
+/// Runs git without a shell, with `input` on stdin. Settings inside the scanned repository must
+/// not run commands, and the caller's `GIT_*` variables must not point git at another repository.
+/// The C locale keeps git's messages in English: `open_dir` matches some of them.
+fn git_run(dir: &Path, args: &[&str], input: &[u8]) -> Result<std::process::Output> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
-        .env_remove("LANGUAGE")
-        .output()
-        .context(NO_GIT)?;
-    if !out.status.success() {
-        bail!(
-            "git {} failed: {}",
-            args.first().copied().unwrap_or(""),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        .env_remove("LANGUAGE");
+    for v in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ] {
+        cmd.env_remove(v);
     }
-    Ok(out.stdout)
+    let out = if input.is_empty() {
+        cmd.output().context(NO_GIT)?
+    } else {
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().context(NO_GIT)?;
+        let mut stdin = child.stdin.take().context(NO_GIT)?;
+        let input = input.to_vec();
+        // Written from a thread: git answers while it reads, and a full pipe would block both.
+        let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &input));
+        let out = child.wait_with_output().context(NO_GIT)?;
+        let written = writer
+            .join()
+            .map_err(|_| anyhow::anyhow!("git input writer failed"))?;
+        // When git failed, its own message below says why; a broken pipe would not.
+        if out.status.success() {
+            written?;
+        }
+        out
+    };
+    if !out.status.success() {
+        // git's message can quote text from the repository: one line, bounded, escaped.
+        let why = String::from_utf8_lossy(&out.stderr);
+        let why: String = crate::report::text::escape(why.trim())
+            .chars()
+            .take(200)
+            .collect();
+        bail!("git {} failed: {why}", args.first().copied().unwrap_or(""));
+    }
+    Ok(out)
 }
 
 fn nul_fields(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -167,7 +211,7 @@ pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
     if !root.is_dir() {
         bail!("{} is not a directory", root.display());
     }
-    let git_tree = match git(&root, &["rev-parse", "--is-inside-work-tree"]) {
+    let mut git_tree = match git(&root, &["rev-parse", "--is-inside-work-tree"]) {
         Ok(o) => o.starts_with(b"true"),
         // Only "no repository" and "no git" mean a plain directory.
         Err(e)
@@ -177,9 +221,18 @@ pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
         }
         Err(e) => return Err(e),
     };
+    let (mut tracked, mut prefix) = (Vec::new(), String::new());
+    if git_tree {
+        tracked = git(&root, &["ls-files", "-z", "-s"])?;
+        let p = git(&root, &["rev-parse", "--show-prefix"])?;
+        prefix = String::from_utf8_lossy(p.trim_ascii()).into_owned();
+        // Inside an outer work tree with no tracked file, the outer ignore rules may drop the
+        // whole directory: walk it plainly instead, so its files are not lost without a word.
+        git_tree = !(tracked.is_empty() && !prefix.is_empty());
+    }
     let mut paths: Vec<(String, Class)> = Vec::new();
     if git_tree {
-        for rec in nul_fields(&git(&root, &["ls-files", "-z", "-s"])?) {
+        for rec in nul_fields(&tracked) {
             // "<mode> <oid> <stage>\t<path>"
             let Some(tab) = rec.iter().position(|&b| b == b'\t') else {
                 continue;
@@ -191,10 +244,23 @@ pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
             };
             paths.push((String::from_utf8_lossy(&rec[tab + 1..]).into_owned(), class));
         }
-        for rec in nul_fields(&git(
+        let others = git_run(
             &root,
             &["ls-files", "-z", "--others", "--exclude-standard"],
-        )?) {
+            &[],
+        )?;
+        // git skips a directory it cannot open with a warning and still succeeds.
+        // The path is relative to the repository top, quoted as is.
+        for l in String::from_utf8_lossy(&others.stderr).lines() {
+            if let Some(rest) = l.strip_prefix("warning: could not open directory '")
+                && let Some((dir, _)) = rest.rsplit_once("': ")
+            {
+                let dir = dir.trim_end_matches('/');
+                let dir = dir.strip_prefix(prefix.as_str()).unwrap_or(dir);
+                paths.push((dir.to_string(), Class::Normal));
+            }
+        }
+        for rec in nul_fields(&others.stdout) {
             let path = String::from_utf8_lossy(rec).into_owned();
             let class = if std::str::from_utf8(rec).is_err() {
                 Class::BadName
@@ -208,8 +274,22 @@ pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
             paths.push((path, class));
         }
     } else {
-        for item in walkdir::WalkDir::new(&root) {
-            let item = item?;
+        // A `.git` directory is a repository's store, not files of the tree.
+        let walk = walkdir::WalkDir::new(&root).into_iter();
+        for item in walk.filter_entry(|e| !(e.file_type().is_dir() && e.file_name() == ".git")) {
+            let item = match item {
+                Ok(i) => i,
+                Err(e) => {
+                    // An unreadable directory below the root is one entry; the walk goes on.
+                    let Some(p) = e.path().filter(|p| *p != root) else {
+                        return Err(e.into());
+                    };
+                    let rel = p.strip_prefix(&root)?.to_string_lossy();
+                    let rel = rel.replace(std::path::MAIN_SEPARATOR, "/");
+                    paths.push((rel, Class::Normal));
+                    continue;
+                }
+            };
             if item.file_type().is_dir() {
                 continue;
             }
@@ -308,7 +388,7 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
     }
     let spec = format!("{rev}^{{commit}}");
     let no_commit = || format!("no commit {rev} in {}", repo.display());
-    let out = git(repo, &["rev-parse", "--verify", "--quiet", &spec]).with_context(no_commit)?;
+    let out = git(repo, &["rev-parse", "--verify", &spec]).with_context(no_commit)?;
     let sha = String::from_utf8_lossy(&out).trim().to_string();
     if sha.is_empty() {
         bail!(no_commit());
@@ -341,9 +421,11 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
         if f.len() < 4 {
             continue;
         }
+        let size = f[3].parse().unwrap_or(0);
         let kind = match (f[0], f[1]) {
             _ if bad_name => RawKind::Unreadable,
             ("160000", _) => RawKind::Submodule,
+            ("120000", _) if size > LINK_CAP => RawKind::Unreadable,
             ("120000", _) => RawKind::Link,
             (_, "blob") => RawKind::File,
             _ => continue,
@@ -354,9 +436,33 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
                 path: path.to_string(),
                 oid: f[2].to_string(),
                 kind,
-                size: f[3].parse().unwrap_or(0),
+                size,
             },
         );
+    }
+
+    // Every link target in one git process: "<oid> <type> <size>\n<bytes>\n" per object.
+    let input: String = raw
+        .values()
+        .filter(|r| r.kind == RawKind::Link)
+        .map(|r| format!("{}\n", r.oid))
+        .collect();
+    let batch = git_run(repo, &["cat-file", "--batch"], input.as_bytes())?.stdout;
+    let mut targets: HashMap<String, String> = HashMap::new();
+    let mut rest = batch.as_slice();
+    while let Some(nl) = rest.iter().position(|&b| b == b'\n') {
+        let head = String::from_utf8_lossy(&rest[..nl]).into_owned();
+        rest = &rest[nl + 1..];
+        let [oid, _, size] = head.split(' ').collect::<Vec<_>>()[..] else {
+            continue; // "<oid> missing"
+        };
+        let Some(body) = size.parse().ok().and_then(|n: usize| rest.get(..n)) else {
+            break;
+        };
+        if let Ok(t) = std::str::from_utf8(body) {
+            targets.insert(oid.to_string(), t.to_string());
+        }
+        rest = rest.get(body.len() + 1..).unwrap_or_default();
     }
 
     let mut entries = Vec::new();
@@ -387,30 +493,26 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
             }
             RawKind::Link => {
                 // Follow a chain of links to a file, still lexically and inside the root.
-                entry.kind = EntryKind::LinkOutside;
+                // A cycle or a chain longer than 40 links never leaves the root: it stays inside.
+                entry.kind = EntryKind::LinkInside;
                 entry.size = 0;
                 let mut cur = r;
                 for _ in 0..40 {
-                    let text = git(repo, &["cat-file", "blob", &cur.oid])?;
-                    let Some(next) = String::from_utf8(text)
-                        .ok()
-                        .and_then(|t| resolve_lexical(&cur.path, &t))
+                    let Some(next) = targets
+                        .get(&cur.oid)
+                        .and_then(|t| resolve_lexical(&cur.path, t))
                     else {
+                        entry.kind = EntryKind::LinkOutside;
                         break;
                     };
                     match raw.get(&next) {
                         Some(n) if n.kind == RawKind::Link => cur = n,
                         Some(n) if n.kind == RawKind::File => {
-                            entry.kind = EntryKind::LinkInside;
                             entry.size = n.size;
                             blobs.insert(r.path.clone(), n.oid.clone());
                             break;
                         }
-                        _ => {
-                            // Inside the root, but not a readable file.
-                            entry.kind = EntryKind::LinkInside;
-                            break;
-                        }
+                        _ => break, // inside the root, but not a readable file
                     }
                 }
             }
@@ -734,6 +836,144 @@ mod tests {
         // No repository at all falls back to a walk.
         let plain = tempfile::tempdir().unwrap();
         assert!(!open_dir(plain.path()).unwrap().is_git());
+    }
+
+    #[test]
+    fn plain_walk_skips_git_directories() {
+        let td = tempfile::tempdir().unwrap();
+        let p = td.path();
+        fs::create_dir_all(p.join("inner/.git/objects")).unwrap();
+        fs::write(p.join("inner/.git/config"), "x").unwrap();
+        fs::write(p.join("inner/.git/objects/ab"), "x").unwrap();
+        fs::write(p.join("inner/a.go"), "a").unwrap();
+        let t = open_dir(p).unwrap();
+        assert!(!t.is_git());
+        assert_eq!(paths(t.as_ref()), ["inner/a.go"]);
+    }
+
+    #[test]
+    fn git_error_text_wins_over_a_failed_input_write() {
+        let plain = tempfile::tempdir().unwrap();
+        let input = vec![b'a'; 8 << 20];
+        let err = git_run(plain.path(), &["cat-file", "--batch"], &input).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("not a git repository"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn directory_ignored_by_an_outer_work_tree_is_walked() {
+        let td = init();
+        let p = td.path();
+        fs::write(p.join(".gitignore"), "*\n").unwrap();
+        git_in(p, &["add", "-f", ".gitignore"]);
+        git_in(p, &["commit", "-m", "dotfiles"]);
+        fs::create_dir_all(p.join("src/pkg/inner")).unwrap();
+        fs::write(p.join("src/pkg/a.go"), "a").unwrap();
+        fs::write(p.join("src/pkg/inner/b.go"), "b").unwrap();
+        let t = open_dir(&p.join("src/pkg")).unwrap();
+        assert_eq!(paths(t.as_ref()), ["a.go", "inner/b.go"]);
+        assert_eq!(t.read("a.go").unwrap(), b"a");
+    }
+
+    /// Makes `dir` unreadable; false when the user can read it anyway (root).
+    #[cfg(unix)]
+    fn lock(dir: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_dir(dir).is_ok() {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+            eprintln!("skipped: {} stays readable for this user", dir.display());
+            return false;
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    fn unlock(dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_directory_is_an_entry_and_the_walk_goes_on() {
+        for git_tree in [false, true] {
+            let td = tempfile::tempdir().unwrap();
+            let p = td.path();
+            if git_tree {
+                git_in(p, &["init"]);
+            }
+            fs::create_dir_all(p.join("sub/locked")).unwrap();
+            fs::write(p.join("sub/locked/f.txt"), "x").unwrap();
+            fs::write(p.join("sub/ok.txt"), "x").unwrap();
+            fs::write(p.join("z.txt"), "x").unwrap();
+            if !lock(&p.join("sub/locked")) {
+                return;
+            }
+            let t = open_dir(p);
+            let t2 = open_dir(&p.join("sub"));
+            unlock(&p.join("sub/locked"));
+            let (t, t2) = (t.unwrap(), t2.unwrap());
+            assert_eq!(t.is_git(), git_tree);
+            assert_eq!(kind_of(t.as_ref(), "sub/locked"), EntryKind::Unreadable);
+            assert_eq!(kind_of(t.as_ref(), "sub/ok.txt"), EntryKind::File);
+            assert_eq!(kind_of(t.as_ref(), "z.txt"), EntryKind::File);
+            assert_eq!(kind_of(t2.as_ref(), "locked"), EntryKind::Unreadable);
+            assert_eq!(kind_of(t2.as_ref(), "ok.txt"), EntryKind::File);
+            let why = t.read("sub/locked").unwrap_err().to_string();
+            assert!(why.contains("directory"), "{why}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_cycle_in_a_commit_stays_inside() {
+        use std::os::unix::fs::symlink;
+        let td = init();
+        let p = td.path();
+        symlink("b", p.join("a")).unwrap();
+        symlink("a", p.join("b")).unwrap();
+        symlink("c", p.join("c")).unwrap();
+        commit_all(p, "cycle");
+        let t = open_commit(p, "HEAD").unwrap();
+        for l in ["a", "b", "c"] {
+            assert_eq!(kind_of(t.as_ref(), l), EntryKind::LinkInside);
+            assert!(t.read(l).is_err());
+        }
+    }
+
+    #[test]
+    fn oversized_link_blob_in_a_commit_is_unreadable() {
+        let td = init();
+        let p = td.path();
+        fs::write(p.join("target.txt"), "x").unwrap();
+        // A real link target is a short path; this blob is far longer than any.
+        fs::write(p.join("long"), format!("{}target.txt", "./".repeat(4000))).unwrap();
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(p)
+            .args(["hash-object", "-w", "long"])
+            .output()
+            .unwrap();
+        let oid = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        fs::remove_file(p.join("long")).unwrap();
+        git_in(
+            p,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("120000,{oid},big"),
+            ],
+        );
+        git_in(p, &["add", "target.txt"]);
+        git_in(p, &["commit", "-m", "big link"]);
+        let t = open_commit(p, "HEAD").unwrap();
+        assert_eq!(kind_of(t.as_ref(), "big"), EntryKind::Unreadable);
+        assert!(t.read("big").is_err());
+        assert_eq!(kind_of(t.as_ref(), "target.txt"), EntryKind::File);
     }
 
     #[cfg(unix)]

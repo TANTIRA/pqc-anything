@@ -1,7 +1,12 @@
+pub mod classify;
 pub mod config;
 pub mod lang;
+pub mod mcp;
 pub mod model;
 pub mod ontology;
+pub mod record;
+pub mod report;
 pub mod rules;
 pub mod scan;
+pub mod targets;
 pub mod tree;

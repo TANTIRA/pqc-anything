@@ -4,7 +4,7 @@
 use crate::model::{CapabilityValue, Evidence, Finding};
 use crate::ontology::{Ontology, Policy};
 use crate::scan::Outcome;
-use crate::scan::groups::{At, capability, value_of_list};
+use crate::scan::groups::{At, SSH_SERVER, TLS_LISTENER, capability, value_of_list};
 use crate::scan::screen::decode;
 use crate::tree::{Entry, EntryKind, SIZE_CAP, Tree};
 use serde::Deserialize;
@@ -90,7 +90,7 @@ fn pick<'a>(rows: &'a [Row], v: Ver, variant: Option<&str>) -> Option<&'a Row> {
 }
 
 /// At most 200 characters, cut at a character boundary: the text comes from a scanned file.
-fn bound(s: &str) -> String {
+pub(super) fn bound(s: &str) -> String {
     s.chars().take(200).collect()
 }
 
@@ -137,6 +137,12 @@ impl Ctx<'_> {
             line,
             function: None,
             evidence: Evidence::Config,
+            // `stack-openssh` is an sshd's default; every other stack is a TLS stack's.
+            observers: if stack == "openssh" {
+                SSH_SERVER
+            } else {
+                TLS_LISTENER
+            },
         };
         capability(&at, &format!("stack-{stack}"), stack, value, &bound(source))
     }
@@ -171,6 +177,14 @@ fn read_text(tree: &dyn Tree, e: &Entry) -> Result<String, &'static str> {
 }
 
 /// Findings, and `unreadable`: "<path>: <reason>" for each file that was looked for and not read.
+/// A file the stack reader reads, by its name.
+pub(crate) fn is_stack_file(name: &str) -> bool {
+    matches!(
+        name,
+        "go.mod" | "go.work" | "Cargo.toml" | ".nvmrc" | "package.json"
+    ) || is_dockerfile(name)
+}
+
 pub fn stack_findings(
     tree: &dyn Tree,
     uses_go_tls: bool,
@@ -188,11 +202,7 @@ pub fn stack_findings(
     let (mut out, mut roots, mut docker_env, mut unreadable) = (vec![], vec![], vec![], vec![]);
     for e in tree.entries() {
         let name = file_name(&e.path);
-        let wanted = matches!(
-            name,
-            "go.mod" | "go.work" | "Cargo.toml" | ".nvmrc" | "package.json"
-        ) || is_dockerfile(name);
-        if !wanted || e.kind != EntryKind::File {
+        if !is_stack_file(name) || e.kind != EntryKind::File {
             continue;
         }
         let text = match read_text(tree, e) {
@@ -296,19 +306,21 @@ fn go_root(path: &str, text: &str) -> GoRoot {
 
 /// The `//go:debug` lines before the package clause of a main package.
 fn go_debug_lines(path: &str, text: &str) -> Vec<Setting> {
-    let mut found = vec![];
+    let (mut found, mut in_block) = (vec![], false);
     for (i, raw) in text.lines().enumerate() {
         let l = raw.trim();
+        // Every line of a `/* ... */` comment is skipped, whatever text it holds.
+        if in_block || l.starts_with("/*") {
+            let after = if in_block { l } else { &l[2..] };
+            in_block = !after.contains("*/");
+            continue;
+        }
         if let Some(rest) = l.strip_prefix("//go:debug ") {
             let kv = rest.split_whitespace().next().unwrap_or("");
             found.extend(setting(kv, path, i as u32 + 1, &format!("//go:debug {kv}")));
         } else if let Some(name) = l.strip_prefix("package ") {
             return if name.trim() == "main" { found } else { vec![] };
-        } else if !(l.is_empty()
-            || l.starts_with("//")
-            || l.starts_with("/*")
-            || l.starts_with('*'))
-        {
+        } else if !(l.is_empty() || l.starts_with("//")) {
             break;
         }
     }
@@ -493,14 +505,31 @@ fn engines_node(cx: &Ctx, path: &str, text: &str) -> Result<Vec<Finding>, &'stat
 }
 
 /// The runtime image of a Dockerfile (shortcut: the last `FROM`, resolved through the stage names
-/// before it; a `RUN` line is read word by word, a line is never continued), the `ENV GODEBUG`
-/// settings, and a pinned or unpinned `openssh` package.
+/// before it; a `RUN` line is read word by word), the `ENV GODEBUG` settings, and a pinned or
+/// unpinned `openssh` package. Lines that end in `\` are joined first.
 fn dockerfile(cx: &Ctx, path: &str, text: &str) -> (Vec<Finding>, Vec<Setting>) {
     let (mut out, mut env) = (vec![], vec![]);
     let mut stages: HashMap<String, String> = HashMap::new();
     let mut last = None;
+    // Each instruction with the number of its first line. As in Docker, comment lines and empty
+    // lines are removed before lines are joined: they neither start nor end a continuation.
+    // shortcut: `\` is always the escape character; read `# escape=` if a repository needs it.
+    let mut lines: Vec<(u32, String)> = vec![];
+    let mut open = false;
     for (i, raw) in text.lines().enumerate() {
-        let (l, n) = (raw.trim(), i as u32 + 1);
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let (body, more) = l.strip_suffix('\\').map_or((l, false), |b| (b, true));
+        match lines.last_mut() {
+            Some((_, joined)) if open => *joined = format!("{joined} {body}"),
+            _ => lines.push((i as u32 + 1, body.to_string())),
+        }
+        open = more;
+    }
+    for (n, l) in &lines {
+        let (l, n) = (l.trim(), *n);
         let mut words = l.split_whitespace();
         let kw = words.next().unwrap_or("").to_ascii_uppercase();
         match kw.as_str() {
@@ -644,6 +673,8 @@ mod tests {
             ("go", crate::model::Kind::Capability)
         );
         assert_eq!(f.line, 3);
+        use crate::model::Observer;
+        assert_eq!(f.observers, [Observer::Handshake, Observer::TlsProbe]);
         assert_eq!(
             one(&nist(&[("go.mod", "go 1.23\n"), TLS]), "stack-go").0,
             ClassicalOnly
@@ -719,6 +750,36 @@ mod tests {
             ]),
             "GODEBUG=tlsmlkem=0",
             "Dockerfile",
+        );
+        off(
+            nist(&[
+                ("go.mod", "go 1.25\n"),
+                (
+                    "Dockerfile",
+                    "FROM scratch\nENV PATH=/bin \\\n    GODEBUG=tlsmlkem=0\n",
+                ),
+            ]),
+            "GODEBUG=tlsmlkem=0",
+            "Dockerfile",
+        );
+        // A commented-out block that ends in `\` does not swallow the next instruction.
+        off(
+            nist(&[
+                ("go.mod", "go 1.25\n"),
+                (
+                    "Dockerfile",
+                    "FROM scratch\n# RUN apt-get install \\\n#   openssh-server\nENV GODEBUG=tlsmlkem=0\n",
+                ),
+            ]),
+            "GODEBUG=tlsmlkem=0",
+            "Dockerfile",
+        );
+        let header =
+            "/*\nCopyright 2025 The Foo Authors.\n*/\n\n//go:debug tlsmlkem=0\npackage main\n";
+        off(
+            nist(&[("go.mod", "go 1.24\n"), ("main.go", header)]),
+            "//go:debug tlsmlkem=0",
+            "main.go",
         );
         let src = "//go:debug tlsmlkem=0\npackage main\n";
         off(
@@ -882,6 +943,25 @@ mod tests {
         assert_eq!(at("apt-get install -y openssh-server=1:8.9p1-3").0, Unknown);
         assert_eq!(at("apt-get install -y openssh-server").0, Unknown);
         assert_eq!(at("apt-get install openssh-server").1, "openssh-server");
+        // A continued RUN line: the package sits on the second physical line.
+        let docker = "FROM debian:12\nRUN apt-get update && apt-get install -y \\\n    openssh-server=1:9.2p1-2+deb12u3 \\\n # a comment line\n && rm -rf /var/lib/apt/lists/*\n";
+        let f = nist(&[("Dockerfile", docker)]);
+        let (v, src, _) = one(&f, "stack-openssh");
+        assert_eq!(
+            (v, src.as_str()),
+            (ClassicalOnly, "openssh-server=1:9.2p1-2+deb12u3")
+        );
+        let x = f.iter().find(|x| x.rule == "stack-openssh").unwrap();
+        assert_eq!(x.line, 2);
+        // A comment line inside a continuation is dropped and the continuation goes on.
+        let f = nist(&[(
+            "Dockerfile",
+            "FROM scratch\nRUN apt-get install \\\n# note\n\nopenssh-server=1:9.6p1\n",
+        )]);
+        assert_eq!(one(&f, "stack-openssh").1, "openssh-server=1:9.6p1");
+        let f = nist(&[("Dockerfile", "FROM scratch\nRUN apk add openssh-server\n")]);
+        assert_eq!(f[0].rule, "stack-openssh");
+        assert_eq!(f[0].observers, [crate::model::Observer::SshProbe]);
     }
 
     #[test]

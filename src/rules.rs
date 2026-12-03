@@ -228,6 +228,35 @@ mod tests {
         ));
     }
 
+    /// Embedded rules no witness or probe can observe: a hash has no dimension, so no witness
+    /// reads a posture for it (design, "Witnesses" and the dimensions under "Posture").
+    const UNOBSERVABLE: &[&str] = &[
+        "go-md5",
+        "go-sha1",
+        "python-hashlib-md5",
+        "python-hashlib-sha1",
+        "python-hashlib-new",
+        "python-getattr-hashes",
+        "python-getattr-hashlib",
+        "rust-md5",
+        "rust-sha1",
+        "js-node-create-hash-md5",
+        "js-node-create-hash-sha1",
+        "js-node-create-hash-selection",
+    ];
+
+    #[test]
+    fn every_embedded_rule_names_its_observers_or_is_listed() {
+        let set = load_rules(&[], &Ontology::embedded()).unwrap();
+        for r in &set.rules {
+            let listed = UNOBSERVABLE.contains(&r.id.as_str());
+            assert_ne!(r.observers.is_empty(), !listed, "{}", r.id);
+        }
+        for id in UNOBSERVABLE {
+            assert!(set.rules.iter().any(|r| r.id == *id), "{id} is not a rule");
+        }
+    }
+
     #[test]
     fn embedded_rules_are_sound() {
         let o = Ontology::embedded();

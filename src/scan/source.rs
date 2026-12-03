@@ -3,6 +3,7 @@ use crate::lang::{Arg, SourceFacts, Use, UseKind};
 use crate::model::{Evidence, Finding, KeySize, PathClass};
 use crate::ontology::Ontology;
 use crate::rules::{KeySizeFrom, Lang, Rule, RuleSet, symbol_matches};
+use std::collections::{HashMap, HashSet};
 
 /// Findings with path, line, function, matched, kind, algorithm, primitive, key_size, category,
 /// evidence = Source, observers and long_lived set. id, path_class, asset, dimension, tier, stage
@@ -26,9 +27,10 @@ pub fn source_findings(
 ) -> SourceResult {
     let mut findings = vec![];
     let mut imports = vec![];
-    let mut matched_uses = vec![];
+    let mut matched = vec![false; facts.uses.len()];
+    let groups = GroupNames::new(facts, group_fields);
     for (i, u) in facts.uses.iter().enumerate() {
-        if in_group_list(u, facts, group_fields) {
+        if u.kind == UseKind::Ref && groups.holds(u) {
             continue; // A name in a group-list field is not a finding on its own.
         }
         let import = u.kind == UseKind::Import;
@@ -57,20 +59,14 @@ pub fn source_findings(
             if import {
                 imports.push((f, r, &u.symbol));
             } else {
-                matched_uses.push(i);
+                matched[i] = true;
                 findings.push(f);
             }
         }
     }
+    let used = MatchedSymbols::new(facts, &matched);
     for (f, r, imported) in imports {
-        let covered = matched_uses.iter().any(|&i| {
-            let s = &facts.uses[i].symbol;
-            r.symbols.iter().any(|p| symbol_matches(p, s))
-                || s.strip_prefix(imported.as_str()).is_some_and(|rest| {
-                    !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
-                })
-        });
-        if !covered {
+        if !(used.any_matches(&r.symbols) || used.under(imported)) {
             findings.push(f);
         }
     }
@@ -78,7 +74,7 @@ pub fn source_findings(
         .strings
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.in_use.is_some_and(|i| matched_uses.contains(&i)))
+        .filter(|(_, s)| s.in_use.is_some_and(|i| matched[i]))
         .map(|(n, _)| n)
         .collect();
     SourceResult {
@@ -87,14 +83,87 @@ pub fn source_findings(
     }
 }
 
-/// A reference that is one of the names in a group-list field, within the lines of that field.
-fn in_group_list(u: &Use, facts: &SourceFacts, group_fields: &[&str]) -> bool {
-    u.kind == UseKind::Ref
-        && facts.fields.iter().any(|f| {
-            (f.line..=f.end_line).contains(&u.line)
-                && group_fields.contains(&f.name.as_str())
-                && matches!(&f.value, Arg::List(l) if l.iter().any(|a| matches!(a, Arg::Name(n) if *n == u.symbol)))
+/// For each name in a group-list field: the line ranges of those fields, sorted by start, each
+/// with the furthest end so far, so a reference is looked up in log time.
+struct GroupNames<'a>(HashMap<&'a str, Vec<(u32, u32)>>);
+
+impl<'a> GroupNames<'a> {
+    fn new(facts: &'a SourceFacts, group_fields: &[&str]) -> Self {
+        let mut by_name: HashMap<&str, Vec<(u32, u32)>> = HashMap::new();
+        let fields = facts.fields.iter();
+        for f in fields.filter(|f| group_fields.contains(&f.name.as_str())) {
+            if let Arg::List(l) = &f.value {
+                for a in l {
+                    if let Arg::Name(n) = a {
+                        by_name.entry(n).or_default().push((f.line, f.end_line));
+                    }
+                }
+            }
+        }
+        for ranges in by_name.values_mut() {
+            ranges.sort_unstable();
+            let mut furthest = 0;
+            for r in ranges.iter_mut() {
+                furthest = furthest.max(r.1);
+                r.1 = furthest;
+            }
+        }
+        GroupNames(by_name)
+    }
+
+    /// A reference that is one of the names in a group-list field, within the lines of that field.
+    fn holds(&self, u: &Use) -> bool {
+        self.0.get(u.symbol.as_str()).is_some_and(|ranges| {
+            let k = ranges.partition_point(|&(start, _)| start <= u.line);
+            k > 0 && ranges[k - 1].1 >= u.line
         })
+    }
+}
+
+/// The symbols of the matched uses, sorted, and every prefix of one that ends at a word edge.
+struct MatchedSymbols<'a> {
+    sorted: Vec<&'a str>,
+    edges: HashSet<&'a str>,
+}
+
+impl<'a> MatchedSymbols<'a> {
+    fn new(facts: &'a SourceFacts, matched: &[bool]) -> Self {
+        let mut sorted: Vec<&str> = facts
+            .uses
+            .iter()
+            .zip(matched)
+            .filter(|(_, m)| **m)
+            .map(|(u, _)| u.symbol.as_str())
+            .collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut edges = HashSet::new();
+        for s in &sorted {
+            edges.insert(*s);
+            for (k, _) in s.char_indices().filter(|&(_, c)| !word(c)) {
+                edges.insert(&s[..k]);
+            }
+        }
+        MatchedSymbols { sorted, edges }
+    }
+
+    /// A matched use whose symbol one of the patterns matches (see `symbol_matches`).
+    fn any_matches(&self, patterns: &[String]) -> bool {
+        patterns.iter().any(|p| match p.strip_suffix('*') {
+            Some(prefix) => {
+                let k = self.sorted.partition_point(|s| *s < prefix);
+                self.sorted.get(k).is_some_and(|s| s.starts_with(prefix))
+            }
+            None => self.sorted.binary_search(&p.as_str()).is_ok(),
+        })
+    }
+
+    /// A matched use under the imported path: the path, then nothing or a character that ends
+    /// a word.
+    fn under(&self, imported: &str) -> bool {
+        self.edges.contains(imported)
+    }
 }
 
 fn kwarg<'a>(u: &'a Use, key: &str) -> Option<&'a Arg> {
@@ -227,6 +296,7 @@ mod tests {
         assert_eq!(f.evidence, Evidence::Source);
         assert_eq!((f.line, f.function.as_deref()), (3, Some("f")));
         assert!(f.long_lived);
+        assert_eq!(f.observers, [crate::model::Observer::Command]);
     }
 
     #[test]
@@ -426,5 +496,42 @@ mod tests {
         let f = py("from cryptography.hazmat.primitives.asymmetric import ec\nx = ec.ECDH()\n");
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].algorithm.as_deref(), Some("ECDH"));
+    }
+}
+
+#[cfg(test)]
+mod scale {
+    use super::*;
+    use crate::lang::extract;
+    use crate::rules::load_rules;
+
+    /// Time spent in `source_findings` alone, for the facts of `src`.
+    fn timed(lang: Lang, src: &str, groups: &[&str]) -> (std::time::Duration, SourceResult) {
+        let ont = Ontology::embedded();
+        let rules = load_rules(&[], &ont).unwrap();
+        let facts = extract(lang, src.as_bytes());
+        let t = std::time::Instant::now();
+        let r = source_findings("a", lang, &facts, &rules, &ont, groups);
+        (t.elapsed(), r)
+    }
+
+    #[test]
+    fn many_uses_strings_imports_and_fields_stay_linear() {
+        // Before the fix, N = 10,000 took about 3 s for Python in a debug build; after, a few ms.
+        const N: usize = 10_000;
+        // Every call is matched and holds a literal; every import matches a rule and no use.
+        let py = "import hashlib as h\n".to_string()
+            + &"import cryptography.hazmat.primitives.asymmetric.rsa\n".repeat(N)
+            + &"h.md5(\"\")\n".repeat(N);
+        let (spent, r) = timed(Lang::Python, &py, &[]);
+        assert_eq!(r.claimed_strings.len(), N);
+        assert!(spent.as_millis() < 1000, "python: {spent:?}");
+        // Each line gives one field and two references; none is a group-list field. Before the
+        // fix, 15,000 lines took about 3 s.
+        let go = "package a\nimport \"crypto/tls\"\nfunc f() {\n".to_string()
+            + &"_ = tls.Config{A: tls.B}\n".repeat(N + N / 2)
+            + "}\n";
+        let (spent, _) = timed(Lang::Go, &go, crate::scan::groups::GO_GROUP_FIELDS);
+        assert!(spent.as_millis() < 1000, "go: {spent:?}");
     }
 }

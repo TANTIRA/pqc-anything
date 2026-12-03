@@ -37,6 +37,10 @@ pub struct Algorithm {
     /// Dotted OIDs of the key and of the signature algorithms that use this entry.
     #[serde(default)]
     pub oid: Vec<String>,
+    /// The text screen matches the name and aliases only in the case written: the name is also
+    /// an ordinary word or abbreviation in lower case ("des" in French and Spanish).
+    #[serde(default)]
+    pub screen_exact_case: bool,
 }
 
 impl Algorithm {

@@ -1,0 +1,41 @@
+policy: nist                 # or cnsa-2.0
+min_category: 3              # NIST security category, 1 to 5
+approvers: [alice, bob]
+witnesses: always            # or touched; see "gate"
+protected: [".github/workflows/pqc-gate.yml", "scripts/pqc/**"]
+paths:
+  test:   ["**/tests/**", "**/*_test.go"]
+  vendor: ["vendor/**"]
+  doc:    ["**/*.md"]
+assets:
+  - name: api-tls
+    paths: ["src/server/**", "deploy/nginx/**"]
+    counterparty: external   # self | external
+    persisted: false         # does protected data or a key outlive the process?
+    exposure: internet       # internet | internal
+    secret_for_years: 10     # X: how long the data must stay secret
+    migration_years: 2       # Y: how long the owner expects migration to take
+    witness:
+      kind: handshake
+      start: "scripts/pqc/run-test-server.sh"
+      address: "127.0.0.1:8443"
+      ca: "testdata/ca.pem"
+    expect: { key_exchange: pq-preferred }       # asset expectation
+    endpoints:
+      - address: "api.example.com:443"
+        server_name: "api.example.com"           # optional
+        ca: "certs/internal-root.pem"            # optional; default: public web roots
+        expect: { key_exchange: pq-preferred }   # endpoint expectation
+      - address: "api.example.com:443"
+        expect: { key_exchange: pq-required }
+        from: 2030-01-01     # not in force before this date
+  - name: customer-records
+    paths: ["src/storage/**", "config/crypto.yaml"]
+    counterparty: self
+    persisted: true
+    min_category: 5          # may raise the minimum for one asset
+    chooses_in: ["config/crypto.yaml"]   # the file that chooses the algorithm
+targets:
+  - dimension: key_exchange
+    date: 2028-01-01
+    posture: pq-preferred
