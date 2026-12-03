@@ -231,6 +231,9 @@ impl<'a> Ex<'a> {
                     (Some(nm), _, false) => Some(nm.clone()),
                     _ => func.clone(),
                 };
+                if !is_class && name.is_some() {
+                    self.facts.functions.extend(f.clone());
+                }
                 if is_class {
                     self.cls = name;
                 }
@@ -456,5 +459,19 @@ alg = os.environ["ALG"]
     fn deep_nesting_stops_and_is_partial() {
         let src = format!("x = {}1{}", "(".repeat(100_000), ")".repeat(100_000));
         assert!(extract(Lang::Python, src.as_bytes()).partial);
+    }
+
+    #[test]
+    fn functions_use_the_spelling_of_use_function() {
+        let src = "def a():\n    def inner():\n        pass\nclass C:\n    def m(self):\n        pass\nf = lambda: 1\n";
+        let f = extract(Lang::Python, src.as_bytes());
+        let want: std::collections::BTreeSet<String> = ["a", "inner", "C.m"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(f.functions, want);
+        assert!(extract(Lang::Python, b"").functions.is_empty());
+        assert_eq!(crate::lang::functions("a.txt", src.as_bytes()), None);
+        assert_eq!(crate::lang::functions("a.py", src.as_bytes()), Some(want));
     }
 }

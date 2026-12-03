@@ -105,6 +105,8 @@ pub struct SourceFacts {
     pub fields: Vec<Field>,
     pub strings: Vec<StrLit>,
     pub directives: Vec<(String, u32)>,
+    /// Every function name an extractor could put in `Use::function`, spelled the same way.
+    pub functions: std::collections::BTreeSet<String>,
     pub partial: bool,
 }
 
@@ -117,6 +119,11 @@ pub fn lang_of(path: &str) -> Option<Lang> {
         "rs" => Lang::Rust,
         _ => return None,
     })
+}
+
+/// The function names of a source file, or `None` when the file is not a language we read.
+pub fn functions(path: &str, source: &[u8]) -> Option<std::collections::BTreeSet<String>> {
+    Some(extract(lang_of(path)?, source).functions)
 }
 
 pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
