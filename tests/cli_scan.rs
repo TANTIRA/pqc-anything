@@ -6,5 +6,8 @@ fn bin() -> std::process::Command {
 fn prints_its_version() {
     let out = bin().arg("--version").output().unwrap();
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "pqc-anything 0.1.0");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "pqc-anything 0.1.0"
+    );
 }
