@@ -15,6 +15,8 @@ pub enum EntryKind {
     LinkInside,
     LinkOutside,
     Submodule,
+    /// Listed but not assessable: odd file name, special file, unreadable metadata.
+    Unreadable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +79,19 @@ impl Tree for Snapshot {
             .find(path)
             .ok_or_else(|| Error::new(ErrorKind::NotFound, "not an entry of this tree"))?;
         match entry.kind {
+            EntryKind::Unreadable => {
+                let why = if path.contains('\u{FFFD}') {
+                    "name is not valid UTF-8".to_string()
+                } else if let Source::Dir { root } = &self.source {
+                    match std::fs::symlink_metadata(root.join(path)) {
+                        Ok(_) => "not a regular file (special file or directory)".to_string(),
+                        Err(e) => format!("cannot read metadata: {e}"),
+                    }
+                } else {
+                    "not a readable file".to_string()
+                };
+                return Err(Error::new(ErrorKind::InvalidInput, why));
+            }
             EntryKind::LinkOutside | EntryKind::Submodule => {
                 return Err(Error::new(
                     ErrorKind::PermissionDenied,
@@ -94,6 +109,9 @@ impl Tree for Snapshot {
                         ErrorKind::PermissionDenied,
                         "link leaves the root",
                     ));
+                }
+                if !std::fs::metadata(&real)?.is_file() {
+                    return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
                 }
                 std::fs::read(real)
             }
@@ -131,34 +149,58 @@ fn nul_fields(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     bytes.split(|&b| b == 0).filter(|s| !s.is_empty())
 }
 
+enum Class {
+    Normal,
+    Submodule,
+    BadName,
+}
+
 pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
     let root =
         std::fs::canonicalize(root).with_context(|| format!("cannot open {}", root.display()))?;
     if !root.is_dir() {
         bail!("{} is not a directory", root.display());
     }
-    let git_tree =
-        git(&root, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|o| o.starts_with(b"true"));
-    // (path, is_submodule)
-    let mut paths: Vec<(String, bool)> = Vec::new();
+    let git_tree = match git(&root, &["rev-parse", "--is-inside-work-tree"]) {
+        Ok(o) => o.starts_with(b"true"),
+        // Only "no repository" and "no git" mean a plain directory.
+        Err(e)
+            if e.to_string().contains("not a git repository")
+                || e.to_string().contains("cannot run git") =>
+        {
+            false
+        }
+        Err(e) => return Err(e),
+    };
+    let mut paths: Vec<(String, Class)> = Vec::new();
     if git_tree {
         for rec in nul_fields(&git(&root, &["ls-files", "-z", "-s"])?) {
             // "<mode> <oid> <stage>\t<path>"
             let Some(tab) = rec.iter().position(|&b| b == b'\t') else {
                 continue;
             };
-            let Ok(path) = std::str::from_utf8(&rec[tab + 1..]) else {
-                continue;
+            let class = match std::str::from_utf8(&rec[tab + 1..]) {
+                Ok(_) if rec.starts_with(b"160000") => Class::Submodule,
+                Ok(_) => Class::Normal,
+                Err(_) => Class::BadName,
             };
-            paths.push((path.to_string(), rec.starts_with(b"160000")));
+            paths.push((String::from_utf8_lossy(&rec[tab + 1..]).into_owned(), class));
         }
         for rec in nul_fields(&git(
             &root,
             &["ls-files", "-z", "--others", "--exclude-standard"],
         )?) {
-            if let Ok(path) = std::str::from_utf8(rec) {
-                paths.push((path.to_string(), false));
-            }
+            let path = String::from_utf8_lossy(rec).into_owned();
+            let class = if std::str::from_utf8(rec).is_err() {
+                Class::BadName
+            } else if let Some(dir) = path.strip_suffix('/') {
+                // An untracked nested repository is printed as "dir/".
+                paths.push((dir.to_string(), Class::Submodule));
+                continue;
+            } else {
+                Class::Normal
+            };
+            paths.push((path, class));
         }
     } else {
         for item in walkdir::WalkDir::new(&root) {
@@ -166,28 +208,40 @@ pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
             if item.file_type().is_dir() {
                 continue;
             }
-            if let Some(rel) = item.path().strip_prefix(&root)?.to_str() {
-                paths.push((rel.replace(std::path::MAIN_SEPARATOR, "/"), false));
+            let rel = item.path().strip_prefix(&root)?;
+            match rel.to_str() {
+                Some(r) => paths.push((r.replace(std::path::MAIN_SEPARATOR, "/"), Class::Normal)),
+                None => paths.push((rel.to_string_lossy().into_owned(), Class::BadName)),
             }
         }
     }
     let mut entries = Vec::new();
-    for (path, submodule) in paths {
-        if submodule {
-            entries.push(Entry {
-                path,
-                kind: EntryKind::Submodule,
-                size: 0,
-            });
-            continue;
+    for (path, class) in paths {
+        let simple = |kind| Entry {
+            path: path.clone(),
+            kind,
+            size: 0,
+        };
+        match class {
+            Class::Submodule => {
+                entries.push(simple(EntryKind::Submodule));
+                continue;
+            }
+            Class::BadName => {
+                entries.push(simple(EntryKind::Unreadable));
+                continue;
+            }
+            Class::Normal => {}
         }
         let full = root.join(&path);
-        let Ok(meta) = std::fs::symlink_metadata(&full) else {
-            continue;
-        }; // tracked but deleted
-        if meta.is_dir() {
-            continue;
-        }
+        let meta = match std::fs::symlink_metadata(&full) {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue, // tracked but deleted
+            Err(_) => {
+                entries.push(simple(EntryKind::Unreadable));
+                continue;
+            }
+        };
         if meta.is_symlink() {
             match std::fs::canonicalize(&full) {
                 Ok(real) if real.starts_with(&root) => {
@@ -198,18 +252,16 @@ pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
                         size,
                     });
                 }
-                _ => entries.push(Entry {
-                    path,
-                    kind: EntryKind::LinkOutside,
-                    size: 0,
-                }),
+                _ => entries.push(simple(EntryKind::LinkOutside)),
             }
-        } else {
+        } else if meta.is_file() {
             entries.push(Entry {
                 path,
                 kind: EntryKind::File,
                 size: meta.len(),
             });
+        } else {
+            entries.push(simple(EntryKind::Unreadable));
         }
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -270,15 +322,15 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
         let Some(tab) = rec.iter().position(|&b| b == b'\t') else {
             continue;
         };
-        let Ok(path) = std::str::from_utf8(&rec[tab + 1..]) else {
-            continue;
-        };
+        let path = String::from_utf8_lossy(&rec[tab + 1..]);
+        let bad_name = std::str::from_utf8(&rec[tab + 1..]).is_err();
         let head = String::from_utf8_lossy(&rec[..tab]).into_owned();
         let f: Vec<&str> = head.split_whitespace().collect();
         if f.len() < 4 {
             continue;
         }
         let kind = match (f[0], f[1]) {
+            _ if bad_name => "unreadable",
             ("160000", _) => "submodule",
             ("120000", _) => "link",
             (_, "blob") => "file",
@@ -304,6 +356,13 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
             size: r.size,
         };
         match r.kind {
+            "unreadable" => {
+                entry = Entry {
+                    kind: EntryKind::Unreadable,
+                    size: 0,
+                    ..entry
+                }
+            }
             "submodule" => {
                 entry = Entry {
                     kind: EntryKind::Submodule,
@@ -576,5 +635,118 @@ mod tests {
         let mut late = vec![b'a'; 8000];
         late.push(0);
         assert!(!is_binary(&late));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_name_is_unreadable_not_dropped() {
+        use std::os::unix::ffi::OsStrExt;
+        let td = init();
+        let p = td.path();
+        let name = std::ffi::OsStr::from_bytes(b"bad\xFFname.txt");
+        if fs::write(p.join(name), "x").is_err() {
+            return; // the filesystem refuses the name (APFS may)
+        }
+        fs::write(p.join("ok.txt"), "x").unwrap();
+        let find = |t: &dyn Tree| {
+            let e = t.entries().iter().find(|e| e.kind == EntryKind::Unreadable);
+            let e = e.expect("bad name must be listed");
+            assert!(e.path.contains('\u{FFFD}'));
+            assert!(t.read(&e.path).unwrap_err().to_string().contains("UTF-8"));
+        };
+        find(open_dir(p).unwrap().as_ref());
+        commit_all(p, "bad");
+        find(open_dir(p).unwrap().as_ref());
+        find(open_commit(p, "HEAD").unwrap().as_ref());
+        // A non-git directory goes through the walk.
+        let plain = tempfile::tempdir().unwrap();
+        fs::write(plain.path().join(name), "x").unwrap();
+        find(open_dir(plain.path()).unwrap().as_ref());
+    }
+
+    #[test]
+    fn untracked_nested_repository_is_an_entry() {
+        let td = init();
+        let p = td.path();
+        fs::create_dir(p.join("inner")).unwrap();
+        git_in(&p.join("inner"), &["init"]);
+        fs::write(p.join("inner/f.txt"), "x").unwrap();
+        fs::write(p.join("top.txt"), "x").unwrap();
+        let t = open_dir(p).unwrap();
+        assert_eq!(kind_of(t.as_ref(), "inner"), EntryKind::Submodule);
+        assert!(t.read("inner").is_err());
+        assert_eq!(kind_of(t.as_ref(), "top.txt"), EntryKind::File);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_is_unreadable_and_does_not_block() {
+        for git_tree in [false, true] {
+            let td = tempfile::tempdir().unwrap();
+            let p = td.path();
+            if git_tree {
+                git_in(p, &["init"]);
+            }
+            let ok = Command::new("mkfifo").arg(p.join("pipe")).status().unwrap();
+            assert!(ok.success());
+            std::os::unix::fs::symlink("pipe", p.join("link")).unwrap();
+            let t = open_dir(p).unwrap();
+            // git itself does not list an untracked FIFO; the plain walk does.
+            if !git_tree {
+                assert_eq!(kind_of(t.as_ref(), "pipe"), EntryKind::Unreadable);
+            }
+            assert!(t.read("pipe").is_err());
+            // A link to a FIFO is inside the root but must not be read either.
+            assert!(t.read("link").is_err());
+        }
+    }
+
+    #[test]
+    fn other_git_failure_is_an_error_not_a_plain_walk() {
+        let td = init();
+        // A broken config makes rev-parse fail with something other than "not a git repository".
+        fs::write(td.path().join(".git/config"), "[core\n").unwrap();
+        let err = open_dir(td.path()).err().expect("must fail");
+        assert!(err.to_string().contains("config"), "{err}");
+        // No repository at all falls back to a walk.
+        let plain = tempfile::tempdir().unwrap();
+        assert!(!open_dir(plain.path()).unwrap().is_git());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_name_in_a_commit_built_with_plumbing() {
+        use std::os::unix::ffi::OsStrExt;
+        // Built through the index, so it works where the filesystem refuses the name.
+        let td = init();
+        let p = td.path();
+        let blob = Command::new("git")
+            .arg("-C")
+            .arg(p)
+            .args(["hash-object", "-w", "--stdin"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let oid = String::from_utf8(blob.stdout).unwrap().trim().to_string();
+        let mut spec = std::ffi::OsString::from(format!("100644,{oid},"));
+        spec.push(std::ffi::OsStr::from_bytes(b"bad\xFFname.txt"));
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(p)
+            .args(["update-index", "--add", "--cacheinfo"])
+            .arg(spec)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        git_in(p, &["commit", "-m", "bad"]);
+        let t = open_commit(p, "HEAD").unwrap();
+        assert_eq!(t.entries().len(), 1);
+        assert_eq!(t.entries()[0].kind, EntryKind::Unreadable);
+        assert!(t.entries()[0].path.contains('\u{FFFD}'));
+        assert!(t.read(&t.entries()[0].path).is_err());
     }
 }
