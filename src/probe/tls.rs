@@ -500,7 +500,7 @@ fn left(deadline: Instant) -> io::Result<Duration> {
         .ok_or_else(|| io::ErrorKind::TimedOut.into())
 }
 
-fn connect(ep: &Endpoint, deadline: Instant) -> io::Result<TcpStream> {
+pub(super) fn connect(ep: &Endpoint, deadline: Instant) -> io::Result<TcpStream> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
     for addr in (ep.host.as_str(), ep.port).to_socket_addrs()? {
         match TcpStream::connect_timeout(&addr, left(deadline)?) {
@@ -512,10 +512,10 @@ fn connect(ep: &Endpoint, deadline: Instant) -> io::Result<TcpStream> {
 }
 
 /// A socket whose every read and write ends at the deadline. It counts the bytes read.
-struct Timed {
-    sock: TcpStream,
-    deadline: Instant,
-    read: usize,
+pub(super) struct Timed {
+    pub(super) sock: TcpStream,
+    pub(super) deadline: Instant,
+    pub(super) read: usize,
 }
 
 fn timed_out(e: io::Error) -> io::Error {

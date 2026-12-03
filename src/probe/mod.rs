@@ -1,5 +1,6 @@
 pub mod offer;
 pub mod posture;
+pub mod ssh;
 pub mod tls;
 
 use serde::Serialize;

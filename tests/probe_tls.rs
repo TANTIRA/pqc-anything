@@ -542,3 +542,48 @@ fn untrusted_chain_on_a_client_auth_server_is_untrusted() {
     let o = run(addr, &other, &nist().kx.unwrap()[1]);
     assert!(matches!(o, Outcome::Untrusted(_)), "{o:?}");
 }
+
+use pqc_anything::probe::ssh::probe_ssh;
+
+const OPENSSH_KEX: [&str; 7] = [
+    "mlkem768x25519-sha256",
+    "sntrup761x25519-sha512",
+    "sntrup761x25519-sha512@openssh.com",
+    "curve25519-sha256",
+    "ecdh-sha2-nistp256",
+    "ext-info-s",
+    "kex-strict-s-v00@openssh.com",
+];
+
+fn ssh_ep(addr: SocketAddr) -> Endpoint {
+    Endpoint {
+        protocol: Protocol::Ssh,
+        ..ep(addr)
+    }
+}
+
+#[test]
+fn ssh_server_on_loopback_is_read() {
+    let addr = ssh_server(b"SSH-2.0-OpenSSH_10.0\r\n", &OPENSSH_KEX, &["ssh-ed25519"]);
+    let r = probe_ssh(&ssh_ep(addr), &Control::defaults(), T).unwrap();
+    assert_eq!(r.identification, "SSH-2.0-OpenSSH_10.0");
+    assert_eq!(r.posture, Posture::PqOffered);
+    assert_eq!(r.kex.len(), 7);
+    assert_eq!(r.host_key, ["ssh-ed25519"]);
+    assert_eq!(r.pq_kex.len(), 3);
+}
+
+#[test]
+fn ssh_silent_or_refused_server_is_an_error_within_one_deadline() {
+    let start = Instant::now();
+    let silent = probe_ssh(
+        &ssh_ep(silent_server()),
+        &Control::defaults(),
+        Duration::from_millis(300),
+    );
+    assert_eq!(silent, Err("no reply before the deadline".to_string()));
+    assert!(start.elapsed() < Duration::from_millis(900));
+    let start = Instant::now();
+    assert!(probe_ssh(&ssh_ep(dead_addr()), &Control::defaults(), T).is_err());
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
