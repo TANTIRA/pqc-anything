@@ -126,6 +126,7 @@ impl Tree for Snapshot {
 }
 
 /// Runs git without a shell. Settings inside the scanned repository must not run commands.
+/// The C locale keeps git's messages in English: `open_dir` matches one of them.
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("git")
         .arg("-C")
@@ -133,6 +134,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
         .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .env_remove("LANGUAGE")
         .output()
         .context("cannot run git")?;
     if !out.status.success() {
@@ -302,12 +305,12 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
         bail!("invalid revision {rev}");
     }
     let spec = format!("{rev}^{{commit}}");
-    let sha = git(repo, &["rev-parse", "--verify", "--quiet", &spec])
-        .ok()
-        .and_then(|o| String::from_utf8(o).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .with_context(|| format!("no commit {rev} in {}", repo.display()))?;
+    let no_commit = || format!("no commit {rev} in {}", repo.display());
+    let out = git(repo, &["rev-parse", "--verify", "--quiet", &spec]).with_context(no_commit)?;
+    let sha = String::from_utf8_lossy(&out).trim().to_string();
+    if sha.is_empty() {
+        bail!(no_commit());
+    }
     let listing = git(repo, &["ls-tree", "-r", "-z", "-l", &sha])?;
 
     struct Raw {
@@ -591,6 +594,14 @@ mod tests {
         assert_eq!(open_dir(td.path()).unwrap().entries().len(), 1);
         let err = open_commit(td.path(), "HEAD").err().expect("must fail");
         assert!(err.to_string().contains("no commit"), "{err}");
+        // A git failure keeps its cause under the same message, in English on any locale.
+        let plain = tempfile::tempdir().unwrap();
+        let err = open_commit(plain.path(), "HEAD").err().expect("must fail");
+        assert!(err.to_string().contains("no commit"), "{err}");
+        assert!(
+            format!("{err:#}").contains("not a git repository"),
+            "{err:#}"
+        );
     }
 
     #[test]
