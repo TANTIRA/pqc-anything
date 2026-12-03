@@ -487,3 +487,143 @@ fn ids_survive_unrelated_edits() {
     assert_eq!(two.len(), 2);
     assert!(two.contains(&first[0]));
 }
+
+fn components(c: &Value) -> &Vec<Value> {
+    c["components"].as_array().unwrap()
+}
+
+fn occurrences(c: &Value) -> &Vec<Value> {
+    c["evidence"]["occurrences"].as_array().unwrap()
+}
+
+#[test]
+fn cbom_is_written() {
+    let t = fixture();
+    write(
+        t.path(),
+        "pq/kem.go",
+        "package k\nimport \"crypto/mlkem\"\nfunc f() { mlkem.GenerateKey768() }\n",
+    );
+    let out_dir = tempfile::tempdir().unwrap();
+    let file = out_dir.path().join("out.json");
+    let args = ["--as-of", "2026-12-03", "--cbom", file.to_str().unwrap()];
+    let out = run(t.path(), &args);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bytes = std::fs::read(&file).unwrap();
+    let c: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        (&c["bomFormat"], &c["specVersion"]),
+        (&"CycloneDX".into(), &"1.7".into())
+    );
+    // The same input and date give the same file.
+    let again = out_dir.path().join("again.json");
+    run(
+        t.path(),
+        &["--as-of", "2026-12-03", "--cbom", again.to_str().unwrap()],
+    );
+    assert_eq!(bytes, std::fs::read(&again).unwrap());
+
+    // One component per distinct (algorithm, key size) of the findings that name an algorithm.
+    let v = scan_json(t.path(), &[]);
+    let mut want: Vec<(String, Option<u64>)> = findings(&v)
+        .iter()
+        .filter(|f| !["capability", "dependency"].contains(&f["kind"].as_str().unwrap()))
+        .filter_map(|f| Some((f["algorithm"].as_str()?.to_string(), f["key_size"].as_u64())))
+        .collect();
+    want.sort();
+    want.dedup();
+    let mut got: Vec<(String, Option<u64>)> = components(&c)
+        .iter()
+        .map(|x| {
+            let size = x["cryptoProperties"]["algorithmProperties"]["parameterSetIdentifier"]
+                .as_str()
+                .map(|s| s.parse().unwrap());
+            (x["name"].as_str().unwrap().to_string(), size)
+        })
+        .collect();
+    got.sort();
+    assert_eq!(got, want);
+    assert!(
+        components(&c)
+            .iter()
+            .all(|x| x["type"] == "cryptographic-asset"
+                && x["cryptoProperties"]["assetType"] == "algorithm")
+    );
+
+    let find = |name: &str, size: Option<&str>| -> &Value {
+        let hits: Vec<&Value> = components(&c)
+            .iter()
+            .filter(|x| {
+                let p = &x["cryptoProperties"]["algorithmProperties"];
+                x["name"] == name && p["parameterSetIdentifier"].as_str() == size
+            })
+            .collect();
+        assert_eq!(hits.len(), 1, "{name} {size:?}");
+        hits[0]
+    };
+    let rsa = find("RSA", Some("2048"));
+    let line = one(&v, "rsa", |x| {
+        at(x, "src/server/main.go") && x["algorithm"] == "RSA"
+    })["line"]
+        .clone();
+    assert!(
+        occurrences(rsa)
+            .contains(&serde_json::json!({"location": "src/server/main.go", "line": line}))
+    );
+    assert_eq!(
+        rsa["cryptoProperties"]["algorithmProperties"]["primitive"],
+        "pke"
+    );
+
+    // Capability, dependency and selection-with-no-algorithm findings give no component.
+    for path in [
+        "src/server/sign.js",
+        "package.json",
+        "go.mod",
+        "deploy/nginx/nginx.conf",
+    ] {
+        assert!(
+            components(&c)
+                .iter()
+                .all(|x| occurrences(x).iter().all(|o| o["location"] != path)),
+            "{path}"
+        );
+    }
+
+    let kem = find("ML-KEM-768", None);
+    let p = &kem["cryptoProperties"]["algorithmProperties"];
+    assert_eq!(
+        (&p["nistQuantumSecurityLevel"], &p["primitive"]),
+        (&3.into(), &"kem".into())
+    );
+    assert!(
+        occurrences(kem)
+            .iter()
+            .any(|o| o["location"] == "pq/kem.go")
+    );
+}
+
+#[test]
+fn cbom_inside_the_scanned_tree_is_refused() {
+    let t = fixture();
+    let inside = t.path().join("out.json");
+    let out = run(t.path(), &["--cbom", inside.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(!inside.exists());
+    // A path that reaches the tree through `..` is the same tree.
+    let sneaky = t.path().join("src/../out.json");
+    let out = run(t.path(), &["--cbom", sneaky.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(!inside.exists());
+    // A parent that does not exist is an error with a clear message.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let missing = elsewhere.path().join("nope/out.json");
+    let out = run(t.path(), &["--cbom", missing.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("does not exist"));
+}
