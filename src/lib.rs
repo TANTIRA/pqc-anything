@@ -1,5 +1,6 @@
 pub mod classify;
 pub mod config;
+pub mod gate;
 pub mod lang;
 pub mod mcp;
 pub mod model;
