@@ -172,3 +172,69 @@ fn csharp_positive_and_negative() {
     assert_eq!(rsa["key_size"], 2048, "{rsa:#}");
     assert_clean("csharp/negative", "C#", ".cs");
 }
+
+/// Every `// expect: <rule>` label under `dir` as (path relative to `dir`, line, rule).
+fn labels(dir: &Path, base: &Path, out: &mut Vec<(String, u32, String)>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            labels(&p, base, out);
+            continue;
+        }
+        let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+        for (i, l) in std::fs::read_to_string(&p).unwrap().lines().enumerate() {
+            if let Some((_, rule)) = l.split_once("// expect: ") {
+                out.push((rel.clone(), i as u32 + 1, rule.trim().to_string()));
+            }
+        }
+    }
+}
+
+#[test]
+fn recall_on_the_labelled_corpus() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/corpus");
+    let (mut found_all, mut labelled_all) = (0, 0);
+    for lang in ["java", "c", "csharp"] {
+        let t = tempfile::tempdir().unwrap();
+        copy_dir(&corpus.join(lang), t.path());
+        let mut want = Vec::new();
+        labels(t.path(), t.path(), &mut want);
+        want.sort();
+        let v = scan_json(t.path());
+        let got: Vec<(String, u32, String)> = findings(&v)
+            .iter()
+            .map(|f| {
+                (
+                    f["path"].as_str().unwrap().to_string(),
+                    f["line"].as_u64().unwrap() as u32,
+                    f["rule"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let misses: Vec<_> = want.iter().filter(|w| !got.contains(w)).collect();
+        let found = want.len() - misses.len();
+        println!(
+            "recall {lang}: {found}/{} ({:.1}%)",
+            want.len(),
+            100.0 * found as f64 / want.len() as f64
+        );
+        for (p, l, r) in &misses {
+            println!("  miss {p}:{l} {r}");
+        }
+        for f in findings(&v) {
+            let key = (
+                f["path"].as_str().unwrap().to_string(),
+                f["line"].as_u64().unwrap() as u32,
+                f["rule"].as_str().unwrap().to_string(),
+            );
+            if (f["kind"] == "legacy-use" || f["kind"] == "pqc-use") && !want.contains(&key) {
+                println!("  unlabelled {}:{} {}", key.0, key.1, key.2);
+            }
+        }
+        found_all += found;
+        labelled_all += want.len();
+    }
+    let pct = 100.0 * found_all as f64 / labelled_all as f64;
+    println!("recall total: {found_all}/{labelled_all} ({pct:.1}%)");
+    assert!(pct >= 95.0, "recall {pct:.1}% is below 95%");
+}
