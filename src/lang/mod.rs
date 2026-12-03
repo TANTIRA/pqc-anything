@@ -3,6 +3,7 @@
 use crate::rules::Lang;
 use tree_sitter::{Language, Node, Parser, Tree};
 
+pub mod c;
 pub mod go;
 pub mod java;
 pub mod javascript;
@@ -121,6 +122,8 @@ pub fn lang_of(path: &str) -> Option<Lang> {
         "ts" | "tsx" => Lang::TypeScript,
         "rs" => Lang::Rust,
         "java" => Lang::Java,
+        "c" | "h" => Lang::C,
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Lang::Cpp,
         _ => return None,
     })
 }
@@ -132,8 +135,9 @@ pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
         Lang::JavaScript | Lang::TypeScript => javascript::extract(lang, source),
         Lang::Rust => rust::extract(source),
         Lang::Java => java::extract(source),
-        // Not returned by `lang_of` yet: C and C++ come with Task 2, C# with Task 3.
-        Lang::C | Lang::Cpp | Lang::CSharp => SourceFacts {
+        Lang::C | Lang::Cpp => c::extract(lang, source),
+        // Not returned by `lang_of` yet: C# comes with Task 3.
+        Lang::CSharp => SourceFacts {
             partial: true,
             ..Default::default()
         },

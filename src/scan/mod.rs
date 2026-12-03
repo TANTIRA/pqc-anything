@@ -76,11 +76,6 @@ pub struct ScanResult {
 /// Languages with no syntax rules, by file extension: their files are only screened.
 const SCREENED_LANGS: &[(&str, &str)] = &[
     ("kt", "Kotlin"),
-    ("c", "C"),
-    ("h", "C"),
-    ("cc", "C++"),
-    ("cpp", "C++"),
-    ("hpp", "C++"),
     ("cs", "C#"),
     ("rb", "Ruby"),
     ("php", "PHP"),
@@ -162,6 +157,9 @@ fn group_literals(lang: Lang, facts: &SourceFacts) -> Vec<usize> {
                     });
                     out.extend(hit);
                 }
+            }
+            Lang::C | Lang::Cpp if groups::C_GROUP_CALLS.contains(&u.symbol.as_str()) => {
+                out.extend((0..facts.strings.len()).filter(|&n| facts.strings[n].in_use == Some(i)))
             }
             Lang::Python if u.symbol.ends_with(".set_ecdh_curve") => {
                 out.extend((0..facts.strings.len()).filter(|&n| facts.strings[n].in_use == Some(i)))

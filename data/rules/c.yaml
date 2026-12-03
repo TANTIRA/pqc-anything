@@ -1,0 +1,86 @@
+# Syntax rules for C; they also apply to C++. See go.yaml for the spelling of symbols, imports,
+# key_size, arg and selections. A symbol is the function name as written; `#include <a/b.h>` is an
+# import with symbol `a/b.h`. An identifier argument is a name (EVP_PKEY_RSA, OQS_KEM_alg_ml_kem_768),
+# so `arg` matches the constant as written. Macros are not expanded.
+# Where an exact symbol and a glob of the same length both match (EVP_RSA_gen in c-rsa and
+# c-evp-rsa-gen), the rule listed later wins: keep the specific rules after the general ones.
+#
+# Confirmed on 2026-12-04 against the OpenSSL 3.5 manual pages, docs.openssl.org/3.5/man3/<page>/
+# (read from their sources, github.com/openssl/openssl branch openssl-3.5, doc/man3/<page>.pod):
+#   RSA_generate_key (EVP_RSA_gen, RSA_generate_key_ex, RSA_generate_key), RSA_new, DSA_new,
+#   DSA_generate_key, DH_new, DH_generate_key, EC_KEY_new (EC_KEY_*, EVP_EC_gen), ECDSA_sign,
+#   EVP_PKEY_CTX_new (EVP_PKEY_CTX_new_id ids EVP_PKEY_RSA, _RSA_PSS, _DSA, _DH, _EC, _X25519;
+#   EVP_PKEY_CTX_new_from_name name at argument 1), EVP_PKEY_keygen (EVP_PKEY_Q_keygen type at
+#   argument 2, an RSA size after it), EVP_md5, MD5, EVP_sha1, SHA256_Init (SHA1, SHA1_*),
+#   EVP_des_cbc (EVP_des_*, EVP_des_ede*), DES_random_key (DES_*, DES_ede2_*, DES_ede3_*), EVP_rc4,
+#   EVP_aes_128_gcm (EVP_aes_128_*), SSL_CTX_set1_curves (group lists, read in src/scan/groups.rs);
+#   docs.openssl.org/3.5/man7/ EVP_PKEY-ML-KEM, EVP_PKEY-ML-DSA, EVP_PKEY-X25519, EVP_PKEY-EC,
+#   EVP_PKEY-DH, EVP_PKEY-DSA (key type names); include/openssl/evp.h (EVP_PKEY_ED25519),
+#   include/openssl/ec.h and man7/ossl-guide-migration (ECDH_compute_key, deprecated in 3.0).
+# liboqs: src/kem/kem.h (OQS_KEM_new; OQS_KEM_alg_ml_kem_512/768/1024 "ML-KEM-512"...;
+#   OQS_KEM_alg_kyber_512/768/1024 "Kyber512"..., still present) and src/sig/sig.h (OQS_SIG_new;
+#   OQS_SIG_alg_ml_dsa_44/65/87) at github.com/open-quantum-safe/liboqs main, commit 43f2367
+#   (after release 0.16.0), on 2026-12-04.
+rules:
+  # Legacy OpenSSL: the header and every function of its family.
+  - {id: c-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: ["RSA_*", EVP_RSA_gen], imports: [openssl/rsa.h], observers: [command]}
+  - {id: c-rsa-generate-key-ex, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: [RSA_generate_key_ex], key_size: {arg: 1}, long_lived: true, observers: [command]}
+  - {id: c-rsa-generate-key, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: [RSA_generate_key], key_size: {arg: 0}, long_lived: true, observers: [command]}
+  - {id: c-evp-rsa-gen, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: [EVP_RSA_gen], key_size: {arg: 0}, long_lived: true, observers: [command]}
+  - {id: c-dsa, kind: legacy-use, algorithm: DSA, primitive: signature, lang: c, symbols: ["DSA_*"], imports: [openssl/dsa.h], observers: [command]}
+  - {id: c-dh, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: c, symbols: ["DH_*"], imports: [openssl/dh.h], observers: [command]}
+  # An EC key serves ECDSA and ECDH; it is read as ECDSA, as the Java and JavaScript rules do.
+  - {id: c-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: c, symbols: ["EC_KEY_*", "ECDSA_*", EVP_EC_gen, ECDH_compute_key], imports: [openssl/ec.h], observers: [command]}
+  - {id: c-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: c, symbols: [ECDH_compute_key], observers: [command]}
+  - {id: c-md5, kind: legacy-use, algorithm: MD5, primitive: hash, lang: c, symbols: [MD5, "MD5_*", EVP_md5], imports: [openssl/md5.h]}
+  - {id: c-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: c, symbols: [SHA1, "SHA1_*", EVP_sha1]}
+  - {id: c-des, kind: legacy-use, algorithm: DES, primitive: symmetric-cipher, lang: c, symbols: ["DES_*", "EVP_des_*"], imports: [openssl/des.h], observers: [command]}
+  # EDE with two or three keys is Triple DES.
+  - {id: c-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: c, symbols: ["DES_ede2_*", "DES_ede3_*", "EVP_des_ede*"], observers: [command]}
+  - {id: c-rc4, kind: legacy-use, algorithm: RC4, primitive: symmetric-cipher, lang: c, symbols: ["EVP_rc4*"], observers: [command]}
+  - {id: c-aes-128, kind: legacy-use, algorithm: AES-128, primitive: symmetric-cipher, lang: c, symbols: ["EVP_aes_128_*"], key_size: {fixed: 128}, observers: [command]}
+  # EVP_PKEY_CTX_new_id: the key type is a constant at argument 0.
+  - {id: c-pkey-ctx-new-id-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: [EVP_PKEY_CTX_new_id], arg: {index: 0, equals_any: [EVP_PKEY_RSA, EVP_PKEY_RSA_PSS]}, long_lived: true, observers: [command]}
+  - {id: c-pkey-ctx-new-id-ec, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: c, symbols: [EVP_PKEY_CTX_new_id], arg: {index: 0, equals_any: [EVP_PKEY_EC]}, long_lived: true, observers: [command]}
+  - {id: c-pkey-ctx-new-id-dh, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_CTX_new_id], arg: {index: 0, equals_any: [EVP_PKEY_DH]}, observers: [command]}
+  - {id: c-pkey-ctx-new-id-dsa, kind: legacy-use, algorithm: DSA, primitive: signature, lang: c, symbols: [EVP_PKEY_CTX_new_id], arg: {index: 0, equals_any: [EVP_PKEY_DSA]}, long_lived: true, observers: [command]}
+  - {id: c-pkey-ctx-new-id-x25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_CTX_new_id], arg: {index: 0, equals_any: [EVP_PKEY_X25519]}, observers: [command]}
+  - {id: c-pkey-ctx-new-id-ed25519, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: c, symbols: [EVP_PKEY_CTX_new_id], arg: {index: 0, equals_any: [EVP_PKEY_ED25519]}, long_lived: true, observers: [command]}
+  # EVP_PKEY_Q_keygen(libctx, propq, type, ...): the key type name at argument 2.
+  - {id: c-pkey-q-keygen-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [RSA]}, key_size: {arg: 3}, long_lived: true, observers: [command]}
+  - {id: c-pkey-q-keygen-ec, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [EC]}, long_lived: true, observers: [command]}
+  - {id: c-pkey-q-keygen-dh, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [DH]}, observers: [command]}
+  - {id: c-pkey-q-keygen-dsa, kind: legacy-use, algorithm: DSA, primitive: signature, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [DSA]}, long_lived: true, observers: [command]}
+  - {id: c-pkey-q-keygen-x25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [X25519]}, observers: [command]}
+  - {id: c-pkey-q-keygen-ed25519, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [ED25519]}, long_lived: true, observers: [command]}
+  - {id: c-pkey-q-keygen-ml-kem-512, kind: pqc-use, algorithm: ML-KEM-512, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [ML-KEM-512]}, observers: [command]}
+  - {id: c-pkey-q-keygen-ml-kem-768, kind: pqc-use, algorithm: ML-KEM-768, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [ML-KEM-768]}, observers: [command]}
+  - {id: c-pkey-q-keygen-ml-kem-1024, kind: pqc-use, algorithm: ML-KEM-1024, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [ML-KEM-1024]}, observers: [command]}
+  - {id: c-pkey-q-keygen-ml-dsa-44, kind: pqc-use, algorithm: ML-DSA-44, primitive: signature, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [ML-DSA-44]}, observers: [command]}
+  - {id: c-pkey-q-keygen-ml-dsa-65, kind: pqc-use, algorithm: ML-DSA-65, primitive: signature, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [ML-DSA-65]}, observers: [command]}
+  - {id: c-pkey-q-keygen-ml-dsa-87, kind: pqc-use, algorithm: ML-DSA-87, primitive: signature, lang: c, symbols: [EVP_PKEY_Q_keygen], arg: {index: 2, equals_any: [ML-DSA-87]}, observers: [command]}
+  - {id: c-pkey-q-keygen-selection, kind: selection, primitive: public-key-encryption, lang: c, symbols: [EVP_PKEY_Q_keygen], selector_arg: 2, observers: [command]}
+  # EVP_PKEY_CTX_new_from_name(libctx, name, propquery): the name at argument 1.
+  - {id: c-pkey-from-name-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [RSA]}, long_lived: true, observers: [command]}
+  - {id: c-pkey-from-name-ec, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [EC]}, long_lived: true, observers: [command]}
+  - {id: c-pkey-from-name-dh, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [DH]}, observers: [command]}
+  - {id: c-pkey-from-name-dsa, kind: legacy-use, algorithm: DSA, primitive: signature, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [DSA]}, long_lived: true, observers: [command]}
+  - {id: c-pkey-from-name-x25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [X25519]}, observers: [command]}
+  - {id: c-pkey-from-name-ed25519, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [ED25519]}, long_lived: true, observers: [command]}
+  - {id: c-pkey-from-name-ml-kem-512, kind: pqc-use, algorithm: ML-KEM-512, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [ML-KEM-512]}, observers: [command]}
+  - {id: c-pkey-from-name-ml-kem-768, kind: pqc-use, algorithm: ML-KEM-768, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [ML-KEM-768]}, observers: [command]}
+  - {id: c-pkey-from-name-ml-kem-1024, kind: pqc-use, algorithm: ML-KEM-1024, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [ML-KEM-1024]}, observers: [command]}
+  - {id: c-pkey-from-name-ml-dsa-44, kind: pqc-use, algorithm: ML-DSA-44, primitive: signature, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [ML-DSA-44]}, observers: [command]}
+  - {id: c-pkey-from-name-ml-dsa-65, kind: pqc-use, algorithm: ML-DSA-65, primitive: signature, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [ML-DSA-65]}, observers: [command]}
+  - {id: c-pkey-from-name-ml-dsa-87, kind: pqc-use, algorithm: ML-DSA-87, primitive: signature, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], arg: {index: 1, equals_any: [ML-DSA-87]}, observers: [command]}
+  - {id: c-pkey-from-name-selection, kind: selection, primitive: public-key-encryption, lang: c, symbols: [EVP_PKEY_CTX_new_from_name], selector_arg: 1, observers: [command]}
+  # liboqs: the algorithm is the OQS_*_alg_* constant or its string value at argument 0.
+  - {id: c-oqs-ml-kem-512, kind: pqc-use, algorithm: ML-KEM-512, primitive: key-establishment, lang: c, symbols: [OQS_KEM_new], arg: {index: 0, equals_any: [OQS_KEM_alg_ml_kem_512, ML-KEM-512]}, observers: [command]}
+  - {id: c-oqs-ml-kem-768, kind: pqc-use, algorithm: ML-KEM-768, primitive: key-establishment, lang: c, symbols: [OQS_KEM_new], arg: {index: 0, equals_any: [OQS_KEM_alg_ml_kem_768, ML-KEM-768]}, observers: [command]}
+  - {id: c-oqs-ml-kem-1024, kind: pqc-use, algorithm: ML-KEM-1024, primitive: key-establishment, lang: c, symbols: [OQS_KEM_new], arg: {index: 0, equals_any: [OQS_KEM_alg_ml_kem_1024, ML-KEM-1024]}, observers: [command]}
+  - {id: c-oqs-kyber-512, kind: pqc-use, algorithm: Kyber512, primitive: key-establishment, lang: c, symbols: [OQS_KEM_new], arg: {index: 0, equals_any: [OQS_KEM_alg_kyber_512, Kyber512]}, observers: [command]}
+  - {id: c-oqs-kyber-768, kind: pqc-use, algorithm: Kyber768, primitive: key-establishment, lang: c, symbols: [OQS_KEM_new], arg: {index: 0, equals_any: [OQS_KEM_alg_kyber_768, Kyber768]}, observers: [command]}
+  - {id: c-oqs-kyber-1024, kind: pqc-use, algorithm: Kyber1024, primitive: key-establishment, lang: c, symbols: [OQS_KEM_new], arg: {index: 0, equals_any: [OQS_KEM_alg_kyber_1024, Kyber1024]}, observers: [command]}
+  - {id: c-oqs-ml-dsa-44, kind: pqc-use, algorithm: ML-DSA-44, primitive: signature, lang: c, symbols: [OQS_SIG_new], arg: {index: 0, equals_any: [OQS_SIG_alg_ml_dsa_44, ML-DSA-44]}, observers: [command]}
+  - {id: c-oqs-ml-dsa-65, kind: pqc-use, algorithm: ML-DSA-65, primitive: signature, lang: c, symbols: [OQS_SIG_new], arg: {index: 0, equals_any: [OQS_SIG_alg_ml_dsa_65, ML-DSA-65]}, observers: [command]}
+  - {id: c-oqs-ml-dsa-87, kind: pqc-use, algorithm: ML-DSA-87, primitive: signature, lang: c, symbols: [OQS_SIG_new], arg: {index: 0, equals_any: [OQS_SIG_alg_ml_dsa_87, ML-DSA-87]}, observers: [command]}

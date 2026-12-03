@@ -93,3 +93,55 @@ fn java_positive_and_negative() {
         "{notes}"
     );
 }
+
+/// No legacy use, selection or capability, and no "only screened" note for the language.
+fn assert_clean(name: &str, lang: &str, ext: &str) {
+    let t = fixture(name);
+    let v = scan_json(t.path());
+    let bad: Vec<_> = findings(&v)
+        .iter()
+        .filter(|f| f["kind"] != "pqc-use")
+        .collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+    let notes = v["not_assessed"].to_string();
+    assert!(
+        !notes.contains(&format!("only screened: {lang}")) && !notes.contains(ext),
+        "{notes}"
+    );
+}
+
+#[test]
+fn c_positive_and_negative() {
+    let t = fixture("c/positive");
+    assert_eq!(
+        rules_found(t.path()),
+        found(&[
+            ("tls-groups", 8),
+            ("tls-groups", 8),
+            ("c-evp-rsa-gen", 9),
+            ("c-pkey-ctx-new-id-ec", 10),
+            ("c-pkey-q-keygen-selection", 11),
+            ("c-md5", 12),
+            ("c-3des", 13),
+            ("c-oqs-ml-kem-768", 14),
+        ])
+    );
+    assert_clean("c/negative", "C", ".c");
+}
+
+#[test]
+fn cpp_positive_and_negative() {
+    let t = fixture("cpp/positive");
+    assert_eq!(
+        rules_found(t.path()),
+        found(&[
+            ("c-pkey-q-keygen-ml-dsa-65", 7),
+            ("tls-groups", 12),
+            ("c-ecdsa", 13),
+            ("c-pkey-from-name-x25519", 14),
+            ("c-rsa-generate-key-ex", 15),
+            ("c-aes-128", 16),
+        ])
+    );
+    assert_clean("cpp/negative", "C++", ".cpp");
+}

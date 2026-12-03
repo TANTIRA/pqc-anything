@@ -143,6 +143,31 @@ pub(crate) const NODE_TLS_CALLS: &[&str] = &[
     "?.setSecureContext",
 ];
 
+/// The OpenSSL calls that take a group list as argument 1
+/// (https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/).
+pub const C_GROUP_CALLS: &[&str] = &[
+    "SSL_CTX_set1_groups_list",
+    "SSL_set1_groups_list",
+    "SSL_CTX_set1_curves_list",
+    "SSL_set1_curves_list",
+];
+
+/// The group names of an OpenSSL 3.5 group list: `:` and `/` separate names, a `*` or `?` prefix
+/// is dropped. `DEFAULT` and a `-` removal depend on the linked library's default list, so they
+/// are read as "" (the list is unknown).
+fn openssl_groups(list: &str) -> Vec<&str> {
+    list.split([':', '/'])
+        .map(|g| g.trim().trim_start_matches(['*', '?']))
+        .map(|g| {
+            if g == "DEFAULT" || g.starts_with('-') {
+                ""
+            } else {
+                g
+            }
+        })
+        .collect()
+}
+
 /// Go `CurvePreferences` and `MaxVersion`, Node `ecdhCurve`, Python `set_ecdh_curve`.
 pub fn source_group_findings(
     path: &str,
@@ -252,7 +277,32 @@ pub fn source_group_findings(
                 ));
             }
         }
-        Lang::Rust | Lang::Java | Lang::C | Lang::Cpp | Lang::CSharp => {}
+        Lang::C | Lang::Cpp => {
+            for u in facts
+                .uses
+                .iter()
+                .filter(|u| C_GROUP_CALLS.contains(&u.symbol.as_str()))
+            {
+                let s = match u.args.get(1) {
+                    Some(Arg::Str(s)) => s.as_str(),
+                    _ => "",
+                };
+                // Constraints ruling 4: a group list is seen by the handshake witness and a TLS probe.
+                let at = At {
+                    observers: TLS_LISTENER,
+                    ..at(u.line, &u.function)
+                };
+                out.extend(list_findings(
+                    &at,
+                    "tls-groups",
+                    &u.symbol,
+                    &openssl_groups(s),
+                    s,
+                    o,
+                ));
+            }
+        }
+        Lang::Rust | Lang::Java | Lang::CSharp => {}
     }
     out
 }
@@ -430,6 +480,52 @@ mod tests {
         assert_eq!(
             (f[0].matched.as_str(), f[0].evidence.clone()),
             ("set_ecdh_curve", Evidence::Source)
+        );
+    }
+
+    #[test]
+    fn c_group_list() {
+        let call = |arg: &str| {
+            format!("void f(SSL_CTX *ctx) {{ SSL_CTX_set1_groups_list(ctx, {arg}); }}\n")
+        };
+        let f = run(Lang::C, &call("\"X25519MLKEM768:X25519\""));
+        let kinds: Vec<_> = f.iter().map(|f| f.kind.clone()).collect();
+        assert_eq!(kinds, [Kind::Capability, Kind::PqcUse], "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::PqOn));
+        assert_eq!(
+            (
+                f[0].rule.as_str(),
+                f[0].matched.as_str(),
+                f[0].function.as_deref()
+            ),
+            ("tls-groups", "SSL_CTX_set1_groups_list", Some("f"))
+        );
+        assert_eq!(f[0].observers, [Observer::Handshake, Observer::TlsProbe]);
+        let f = run(Lang::C, &call("\"X25519:P-256\""));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly));
+        let f = run(Lang::Cpp, &call("groups"));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::Unknown));
+        // The 3.5 syntax: `*` and `?` prefixes and `/` tuples are read; `DEFAULT` and a `-`
+        // removal depend on the linked library, so the list is unknown, never pq-on.
+        let f = run(Lang::C, &call("\"?*X25519MLKEM768 / X25519:P-256\""));
+        assert_eq!(f[0].capability, Some(CapabilityValue::PqOn), "{f:?}");
+        for l in ["\"DEFAULT\"", "\"X25519MLKEM768:DEFAULT:-X25519MLKEM768\""] {
+            let f = run(Lang::C, &call(l));
+            assert_eq!(
+                f[0].capability,
+                Some(CapabilityValue::Unknown),
+                "{l}: {f:?}"
+            );
+        }
+        // Not a group-list call: nothing.
+        assert!(
+            run(
+                Lang::C,
+                "void f() { SSL_CTX_set_cipher_list(ctx, \"X25519\"); }"
+            )
+            .is_empty()
         );
     }
 }
