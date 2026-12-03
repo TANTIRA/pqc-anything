@@ -471,13 +471,82 @@ fn cbom_refuses_a_symlink_and_a_missing_directory() {
     assert!(stderr(&o).contains("does not exist"), "{}", stderr(&o));
 }
 
+/// A capture with one SSH session whose host key algorithm is `host_key`.
+fn ssh_with_host_key(host_key: &str) -> Vec<u8> {
+    let stream = |kex: &[&str]| {
+        let mut b = b"SSH-2.0-same\r\n".to_vec();
+        b.extend(support::kexinit_packet(kex, &[host_key]));
+        b
+    };
+    let frames = packets(&[Conn {
+        client: "10.0.0.5:40003".parse().unwrap(),
+        server: "10.0.0.6:22".parse().unwrap(),
+        to_server: stream(&["curve25519-sha256"]),
+        to_client: stream(&["curve25519-sha256"]),
+        mss: 1400,
+    }]);
+    write_pcap(&frames, 1)
+}
+
 #[test]
-fn a_hostile_server_name_leaves_a_valid_bom() {
+fn a_hostile_ssh_algorithm_name_leaves_a_valid_bom() {
     let d = temp();
-    let file = d.path().join("sni.pcap");
-    std::fs::write(&file, three_frames_with_sni(b"\x1b[31mxx.test")).unwrap();
+    let file = d.path().join("evil.pcap");
     let out = d.path().join("bom.json");
+    // Quotes and backslashes are printable, so the name reaches the BOM as a component name.
+    let hostile = "ssh-\"evil\\\"@x</>";
+    std::fs::write(&file, ssh_with_host_key(hostile)).unwrap();
     let o = run_cbom(&file, &out);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
-    valid(&read_bom(&out));
+    let b = read_bom(&out);
+    valid(&b);
+    assert!(names(&b).contains(&hostile), "{b:#}");
+    // Control characters are refused by the reader: no component, still a valid BOM.
+    std::fs::write(&file, ssh_with_host_key("\x1b[31m\"x")).unwrap();
+    let o = run_cbom(&file, &out);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let b = read_bom(&out);
+    valid(&b);
+    assert!(!names(&b).iter().any(|n| n.contains('\x1b')), "{b:#}");
+}
+
+#[test]
+fn a_read_error_with_no_packets_writes_no_bom() {
+    let d = temp();
+    let out = d.path().join("bom.json");
+    // A directory opens, and then the first read fails.
+    let o = run_cbom(d.path(), &out);
+    assert_eq!(code(&o), 3, "{}", stderr(&o));
+    assert!(!out.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cbom_refuses_a_hard_link_to_the_capture() {
+    let d = temp();
+    let file = d.path().join("cap.pcap");
+    std::fs::copy(fixture("three-sessions.pcap"), &file).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let link = d.path().join("hl.json");
+    std::fs::hard_link(&file, &link).unwrap();
+    let o = run_cbom(&file, &link);
+    assert_eq!(code(&o), 3);
+    assert!(stderr(&o).contains("capture file itself"), "{}", stderr(&o));
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn cbom_refuses_a_name_that_differs_in_case_when_it_is_the_same_file() {
+    let d = temp();
+    let file = d.path().join("cap.pcap");
+    std::fs::copy(fixture("three-sessions.pcap"), &file).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let upper = d.path().join("CAP.PCAP");
+    if !upper.exists() {
+        eprintln!("note: this file system is case-sensitive; the case test is skipped");
+        return;
+    }
+    let o = run_cbom(&file, &upper);
+    assert_eq!(code(&o), 3);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
 }

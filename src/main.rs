@@ -131,7 +131,7 @@ impl<R: std::io::Read> std::io::Read for Watched<R> {
     }
 }
 
-/// `pcap`: reads one named file with the embedded ontology; never connects, never writes.
+/// `pcap`: reads one named file with the embedded ontology; never connects; writes a file only with `--cbom`.
 fn run_pcap(file: &Path, as_json: bool, cbom_file: Option<&Path>) -> Result<ExitCode> {
     let shown = file.display().to_string();
     let cannot = |e: &std::io::Error| {

@@ -284,11 +284,10 @@ pub(crate) fn negotiated(name: &str, n: &Option<Negotiated>, s: &Session) -> Str
     }
 }
 
-/// The count lines of a capture, in order, each with its number: the first is the packets read,
-/// the rest are what the tool did not read. A line is shown only when its number is not zero.
-pub(crate) fn counts(c: &Counts) -> Vec<(u64, String)> {
+/// What the tool did not read in a capture, each line with its number. A line is shown only when
+/// its number is not zero.
+pub(crate) fn unread(c: &Counts) -> Vec<(u64, String)> {
     vec![
-        (c.packets, "packets were read".to_string()),
         (
             c.not_a_handshake,
             "connections were not TLS or SSH handshakes (captured mid-stream, STARTTLS, other \
@@ -363,8 +362,8 @@ pub fn render_pcap(file: &str, a: &Analysis) -> String {
         }
         lines.extend(s.notes.iter().map(|n| format!("  note {n}")));
     }
-    let counts: Vec<String> = counts(&a.counts)
-        .into_iter()
+    let counts: Vec<String> = std::iter::once((a.counts.packets, "packets were read".to_string()))
+        .chain(unread(&a.counts))
         .filter(|(n, _)| *n > 0)
         .map(|(n, what)| format!("{n} {what}"))
         .collect();

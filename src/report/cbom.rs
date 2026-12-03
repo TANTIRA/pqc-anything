@@ -11,7 +11,7 @@ use crate::pcap::Analysis;
 use crate::probe::Row;
 use crate::probe::check::unreadable;
 use crate::probe::ssh::MARKERS;
-use crate::report::text::{counts, negotiated, word};
+use crate::report::text::{negotiated, unread, word};
 use crate::scan::ScanResult;
 use anyhow::bail;
 use serde_json::{Value, json};
@@ -195,11 +195,9 @@ pub fn pcap_cbom(a: &Analysis, ont: &Ontology) -> Value {
             }
         }
     }
-    // The first count is the packets read, which is not a gap.
     gaps.extend(
-        counts(&a.counts)
+        unread(&a.counts)
             .into_iter()
-            .skip(1)
             .filter(|(n, _)| *n > 0)
             .map(|(n, what)| format!("{n} {what}")),
     );
@@ -227,13 +225,33 @@ pub fn check_output_target(root: &Path, file: &Path, flag: &str) -> anyhow::Resu
     Ok(())
 }
 
-/// `pcap` has no tree: the output file must not be the capture itself.
+/// `pcap` has no tree: the output file must not be the capture itself, by path or, when the
+/// output exists, by file identity (a hard link, a name that differs only in case).
 pub fn check_pcap_output_target(capture: &Path, file: &Path) -> anyhow::Result<()> {
     let target = check_target_file(file, "--cbom")?;
-    if std::fs::canonicalize(capture).is_ok_and(|c| c == target) {
+    let Ok(cap) = std::fs::canonicalize(capture) else {
+        return Ok(());
+    };
+    let same = cap == target || same_file(&cap, &target);
+    if same {
         bail!("--cbom {}: is the capture file itself", file.display());
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+// shortcut: no file identity off unix, so a hard link is not caught; add it with Windows CI (Plan 8).
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> bool {
+    false
 }
 
 /// The file must have an existing parent directory and not be a symbolic link. Returns its
