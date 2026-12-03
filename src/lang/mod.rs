@@ -4,6 +4,7 @@ use crate::rules::Lang;
 use tree_sitter::{Language, Node, Parser, Tree};
 
 pub mod go;
+pub mod java;
 pub mod javascript;
 pub mod python;
 pub mod rust;
@@ -40,6 +41,7 @@ fn push_use(
         kind,
         symbol,
         canonical,
+        also: vec![],
         args: vec![],
         kwargs: vec![],
         function: func.clone(),
@@ -73,6 +75,9 @@ pub struct Use {
     pub symbol: String,
     /// What a reader would write with no alias: "rsa.GenerateKey".
     pub canonical: String,
+    /// Other names the use may stand for, tried in order after `symbol`: one per wildcard import
+    /// that could have brought the written name ("javax.crypto.Cipher.getInstance").
+    pub also: Vec<String>,
     pub args: Vec<Arg>,
     pub kwargs: Vec<(String, Arg)>,
     pub function: Option<String>,
@@ -115,6 +120,7 @@ pub fn lang_of(path: &str) -> Option<Lang> {
         "js" | "mjs" | "cjs" | "jsx" => Lang::JavaScript,
         "ts" | "tsx" => Lang::TypeScript,
         "rs" => Lang::Rust,
+        "java" => Lang::Java,
         _ => return None,
     })
 }
@@ -125,5 +131,11 @@ pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
         Lang::Python => python::extract(source),
         Lang::JavaScript | Lang::TypeScript => javascript::extract(lang, source),
         Lang::Rust => rust::extract(source),
+        Lang::Java => java::extract(source),
+        // Not returned by `lang_of` yet: C and C++ come with Task 2, C# with Task 3.
+        Lang::C | Lang::Cpp | Lang::CSharp => SourceFacts {
+            partial: true,
+            ..Default::default()
+        },
     }
 }

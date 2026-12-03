@@ -17,30 +17,42 @@ pub struct SourceResult {
 /// Each use takes the embedded rule with the longest matching pattern, plus every matching user
 /// rule. An import is a finding only when no other finding in the file came from it: from a use
 /// under the imported path, or from a use the import's rule also matches.
-pub fn source_findings(
+pub fn source_findings<'a>(
     path: &str,
     lang: Lang,
-    facts: &SourceFacts,
-    rules: &RuleSet,
+    facts: &'a SourceFacts,
+    rules: &'a RuleSet,
     ont: &Ontology,
     group_fields: &[&str],
 ) -> SourceResult {
     let mut findings = vec![];
     let mut imports = vec![];
     let mut matched = vec![false; facts.uses.len()];
+    let mut names: Vec<&str> = vec![];
     let groups = GroupNames::new(facts, group_fields);
     for (i, u) in facts.uses.iter().enumerate() {
+        let import = u.kind == UseKind::Import;
+        let patterns = |r: &'a Rule| if import { &r.imports } else { &r.symbols };
+        // The use's name: the first of symbol and `also` that some rule pattern matches.
+        let name = std::iter::once(&u.symbol)
+            .chain(&u.also)
+            .find(|s| {
+                rules
+                    .for_lang(lang)
+                    .any(|r| patterns(r).iter().any(|p| symbol_matches(p, s)))
+            })
+            .unwrap_or(&u.symbol)
+            .as_str();
+        names.push(name);
         if u.kind == UseKind::Ref && groups.holds(u) {
             continue; // A name in a group-list field is not a finding on its own.
         }
-        let import = u.kind == UseKind::Import;
         let hits: Vec<(&Rule, usize)> = rules
             .for_lang(lang)
             .filter_map(|r| {
-                let patterns = if import { &r.imports } else { &r.symbols };
-                let len = patterns
+                let len = patterns(r)
                     .iter()
-                    .filter(|p| symbol_matches(p, &u.symbol))
+                    .filter(|p| symbol_matches(p, name))
                     .map(|p| p.len())
                     .max()?;
                 (import || fires(r, u)).then_some((r, len))
@@ -57,14 +69,14 @@ pub fn source_findings(
             }
             let f = finding(path, r, u, ont);
             if import {
-                imports.push((f, r, &u.symbol));
+                imports.push((f, r, name));
             } else {
                 matched[i] = true;
                 findings.push(f);
             }
         }
     }
-    let used = MatchedSymbols::new(facts, &matched);
+    let used = MatchedSymbols::new(&names, &matched);
     for (f, r, imported) in imports {
         if !(used.any_matches(&r.symbols) || used.under(imported)) {
             findings.push(f);
@@ -120,20 +132,19 @@ impl<'a> GroupNames<'a> {
     }
 }
 
-/// The symbols of the matched uses, sorted, and every prefix of one that ends at a word edge.
+/// The names of the matched uses, sorted, and every prefix of one that ends at a word edge.
 struct MatchedSymbols<'a> {
     sorted: Vec<&'a str>,
     edges: HashSet<&'a str>,
 }
 
 impl<'a> MatchedSymbols<'a> {
-    fn new(facts: &'a SourceFacts, matched: &[bool]) -> Self {
-        let mut sorted: Vec<&str> = facts
-            .uses
+    fn new(names: &[&'a str], matched: &[bool]) -> Self {
+        let mut sorted: Vec<&str> = names
             .iter()
             .zip(matched)
             .filter(|(_, m)| **m)
-            .map(|(u, _)| u.symbol.as_str())
+            .map(|(n, _)| *n)
             .collect();
         sorted.sort_unstable();
         sorted.dedup();
@@ -185,7 +196,7 @@ fn fires(r: &Rule, u: &Use) -> bool {
         if !m
             .equals_any
             .iter()
-            .any(|v| symbol_matches(&v.to_lowercase(), &s))
+            .any(|v| value_matches(&v.to_lowercase(), &s))
         {
             return false;
         }
@@ -198,6 +209,18 @@ fn fires(r: &Rule, u: &Use) -> bool {
     // A missing argument is not a literal either: the choice is made elsewhere.
     r.selector_arg
         .is_none_or(|i| !matches!(u.args.get(i), Some(Arg::Str(_))))
+}
+
+/// As `symbol_matches`; a leading `*` also matches any start, so `*withrsa*` holds `sha256withrsa`.
+fn value_matches(pattern: &str, value: &str) -> bool {
+    match pattern.strip_prefix('*') {
+        Some(rest) => value
+            .char_indices()
+            .map(|(k, _)| k)
+            .chain([value.len()])
+            .any(|k| symbol_matches(rest, &value[k..])),
+        None => symbol_matches(pattern, value),
+    }
 }
 
 fn key_size(from: &KeySizeFrom, u: &Use) -> KeySize {
@@ -488,6 +511,29 @@ mod tests {
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].algorithm.as_deref(), Some("AES-128"));
         assert_eq!(f[0].key_size, Some(KeySize::Bits(128)));
+    }
+
+    #[test]
+    fn a_use_matches_through_also() {
+        let src = "import javax.crypto.*;\nclass A { void f() { Cipher.getInstance(\"DES\"); } }\n";
+        let (facts, r) = run(Lang::Java, src, "", &[]);
+        let u = facts.uses.iter().find(|u| u.kind == UseKind::Call).unwrap();
+        assert_eq!(u.symbol, "Cipher.getInstance");
+        assert_eq!(u.also, ["javax.crypto.Cipher.getInstance"]);
+        // The wildcard import javax.crypto is not a second finding.
+        assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+        assert_eq!(r.findings[0].algorithm.as_deref(), Some("DES"));
+        assert_eq!(r.findings[0].matched, "Cipher.getInstance");
+        assert_eq!(r.claimed_strings, [0]);
+        // With no wildcard import the written name alone matches nothing.
+        let f = run(
+            Lang::Java,
+            &src.replace("import javax.crypto.*;", ""),
+            "",
+            &[],
+        )
+        .1;
+        assert!(f.findings.is_empty(), "{:?}", f.findings);
     }
 
     #[test]

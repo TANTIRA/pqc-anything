@@ -75,7 +75,6 @@ pub struct ScanResult {
 
 /// Languages with no syntax rules, by file extension: their files are only screened.
 const SCREENED_LANGS: &[(&str, &str)] = &[
-    ("java", "Java"),
     ("kt", "Kotlin"),
     ("c", "C"),
     ("h", "C"),

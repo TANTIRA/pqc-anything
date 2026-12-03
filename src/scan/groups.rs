@@ -252,7 +252,7 @@ pub fn source_group_findings(
                 ));
             }
         }
-        Lang::Rust => {}
+        Lang::Rust | Lang::Java | Lang::C | Lang::Cpp | Lang::CSharp => {}
     }
     out
 }

@@ -14,10 +14,15 @@ pub enum Lang {
     JavaScript,
     TypeScript,
     Rust,
+    Java,
+    C,
+    Cpp,
+    CSharp,
 }
 
 /// The call counts only when the argument at `index` (or keyword argument `key`) equals one of the
-/// values, ignoring case. A value ending in `*` matches every argument that starts with the rest.
+/// values, ignoring case. A value ending in `*` matches every argument that starts with the rest;
+/// one starting with `*` matches whatever comes before the rest (`*withRSA*`).
 /// The argument is a string literal or a resolved name.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,7 +137,7 @@ struct RuleFile {
     rules: Vec<Rule>,
 }
 
-const EMBEDDED: [(&str, &str); 4] = [
+const EMBEDDED: [(&str, &str); 5] = [
     ("data/rules/go.yaml", include_str!("../data/rules/go.yaml")),
     (
         "data/rules/python.yaml",
@@ -145,6 +150,10 @@ const EMBEDDED: [(&str, &str); 4] = [
     (
         "data/rules/rust.yaml",
         include_str!("../data/rules/rust.yaml"),
+    ),
+    (
+        "data/rules/java.yaml",
+        include_str!("../data/rules/java.yaml"),
     ),
 ];
 
@@ -198,10 +207,12 @@ pub fn symbol_matches(pattern: &str, symbol: &str) -> bool {
 }
 
 impl RuleSet {
-    /// Rules for a language. JavaScript rules also apply to TypeScript.
+    /// Rules for a language. JavaScript rules also apply to TypeScript, C rules to C++.
     pub fn for_lang(&self, lang: Lang) -> impl Iterator<Item = &Rule> {
         self.rules.iter().filter(move |r| {
-            r.lang == lang || (lang == Lang::TypeScript && r.lang == Lang::JavaScript)
+            r.lang == lang
+                || (lang == Lang::TypeScript && r.lang == Lang::JavaScript)
+                || (lang == Lang::Cpp && r.lang == Lang::C)
         })
     }
 }
@@ -243,6 +254,9 @@ mod tests {
         "js-node-create-hash-md5",
         "js-node-create-hash-sha1",
         "js-node-create-hash-selection",
+        "java-md5",
+        "java-sha1",
+        "java-message-digest-selection",
     ];
 
     #[test]
