@@ -180,6 +180,14 @@ fn tls12_resumed() {
     assert_eq!(h.group, None);
     assert_eq!(h.signature, None);
     assert!(h.not_assessed.iter().any(|r| r == "resumed session"));
+    assert!(h.complete);
+
+    // An unknown suite does not leave its code as the group of a resumed session.
+    let s = [rec(22, &server_hello_12(0x1234, &[5; 32])), rec(20, &[1])].concat();
+    let h = read(&c, &s);
+    assert_eq!(h.group, None);
+    assert!(h.not_assessed.iter().any(|r| r == "resumed session"));
+    assert!(h.complete);
 }
 
 #[test]

@@ -311,12 +311,15 @@ fn read_server(server: &[u8], h: &mut TlsHandshake) {
     let mut stop = None;
     for item in items(server) {
         match item {
+            Item::ChangeCipherSpec if kx.is_some() && !certificate => {
+                // A resumed session has no key exchange of its own: an unknown suite's code is no group.
+                h.group = None;
+                h.note("resumed session");
+                h.complete = true;
+                return;
+            }
             Item::ChangeCipherSpec if kx.is_some() => {
-                stop = Some(if certificate {
-                    "the server changes cipher before ServerHelloDone"
-                } else {
-                    "resumed session"
-                });
+                stop = Some("the server changes cipher before ServerHelloDone");
                 break;
             }
             Item::ChangeCipherSpec => {}
