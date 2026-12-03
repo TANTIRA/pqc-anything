@@ -1,0 +1,18 @@
+# Syntax rules for JavaScript; they also apply to TypeScript. See go.yaml for the spelling of key_size and arg.
+rules:
+  - id: js-node-rsa-generate-key-pair
+    kind: legacy-use
+    algorithm: RSA
+    primitive: public-key-encryption
+    lang: javascript
+    symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair]
+    arg: {index: 0, equals_any: [rsa]}
+    key_size: {object_key: {arg: 1, key: modulusLength}}
+    long_lived: true
+  - id: js-node-create-hash-md5
+    kind: legacy-use
+    algorithm: MD5
+    primitive: hash
+    lang: javascript
+    symbols: [crypto.createHash]
+    arg: {index: 0, equals_any: [md5]}

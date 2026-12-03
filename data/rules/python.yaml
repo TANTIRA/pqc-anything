@@ -1,0 +1,16 @@
+# Syntax rules for Python. See go.yaml for the spelling of key_size and arg.
+rules:
+  - id: python-rsa-generate-private-key
+    kind: legacy-use
+    algorithm: RSA
+    primitive: public-key-encryption
+    lang: python
+    symbols: [cryptography.hazmat.primitives.asymmetric.rsa.generate_private_key]
+    key_size: {kwarg: key_size}
+    long_lived: true
+  - id: python-hashlib-md5
+    kind: legacy-use
+    algorithm: MD5
+    primitive: hash
+    lang: python
+    symbols: [hashlib.md5]

@@ -1,0 +1,16 @@
+# Syntax rules for Rust. See go.yaml for the spelling of key_size and arg.
+rules:
+  - id: rust-rsa-private-key-new
+    kind: legacy-use
+    algorithm: RSA
+    primitive: public-key-encryption
+    lang: rust
+    symbols: [rsa::RsaPrivateKey::new]
+    key_size: {arg: 1}
+    long_lived: true
+  - id: rust-md5-compute
+    kind: legacy-use
+    algorithm: MD5
+    primitive: hash
+    lang: rust
+    symbols: [md5::compute]

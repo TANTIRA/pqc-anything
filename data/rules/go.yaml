@@ -1,0 +1,36 @@
+# Syntax rules for Go. Each rule says which library symbols mean which algorithm.
+# Two forms are worth knowing (both shown in the commented example below):
+#   key_size   where the key size comes from. One of:
+#                {arg: 1}                                 the integer argument at this index
+#                {kwarg: key_size}                        a keyword argument
+#                {object_key: {arg: 1, key: modulusLength}}  a key of an object argument
+#                {fixed: 2048}                            a constant
+#                unknown                                  not stated in the code
+#   arg        the call counts only when this argument matches (case-insensitive):
+#                arg: {index: 0, equals_any: [md5, MD5]}   positional argument
+#                arg: {key: algorithm, equals_any: [rsa]}  named or object-key argument
+#
+# Example (not active):
+#   - id: example-go-rsa
+#     kind: legacy-use
+#     algorithm: RSA
+#     primitive: public-key-encryption
+#     lang: go
+#     symbols: [crypto/rsa.GenerateKey]
+#     key_size: {arg: 1}
+#     arg: {index: 0, equals_any: [rsa]}
+rules:
+  - id: go-rsa-generate-key
+    kind: legacy-use
+    algorithm: RSA
+    primitive: public-key-encryption
+    lang: go
+    symbols: [crypto/rsa.GenerateKey]
+    key_size: {arg: 1}
+    long_lived: true
+  - id: go-md5
+    kind: legacy-use
+    algorithm: MD5
+    primitive: hash
+    lang: go
+    symbols: ["crypto/md5.*"]
