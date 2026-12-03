@@ -380,6 +380,27 @@ mod tests {
     }
 
     #[test]
+    fn a_release_candidate_tag_is_not_rc2() {
+        for text in [
+            "version: \"1.4.0-rc2\"",
+            "image: foo:v2-rc2",
+            "Install v1.0-rc2 first.",
+        ] {
+            assert!(algs(text).is_empty(), "{text}");
+        }
+        assert_eq!(algs("cipher: RC2"), ["RC2"]);
+        // An RC2 cipher name in a literal no rule claimed is still screened.
+        let ont = Ontology::embedded();
+        let facts = extract(
+            Lang::CSharp,
+            b"class A { void f() { Use(\"RC2\"); Use(\"1.0-rc2\"); } }\n",
+        );
+        let f = screen_strings("a.cs", &facts, &[], &ont);
+        let algs: Vec<_> = f.iter().filter_map(|f| f.algorithm.as_deref()).collect();
+        assert_eq!(algs, ["RC2"], "{f:?}");
+    }
+
+    #[test]
     fn strings_in_parsed_files() {
         let ont = Ontology::embedded();
         let src =

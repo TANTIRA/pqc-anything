@@ -112,7 +112,8 @@ impl<'a> Ex<'a> {
         (target, alias.map(|a| self.text(a)), is_static)
     }
 
-    /// The using table: directives at the top of the file and of (nested) namespace blocks.
+    /// The using table: directives at the top of the file, of (nested) namespace blocks and of
+    /// `#if`/`#elif`/`#else` branches, every branch read.
     fn usings(&mut self, n: Node, d: u32) {
         if d > MAX_DEPTH {
             self.too_deep.set(true);
@@ -132,7 +133,11 @@ impl<'a> Ex<'a> {
                         }
                     }
                 },
-                "namespace_declaration" | "declaration_list" => self.usings(c, d + 1),
+                "namespace_declaration"
+                | "declaration_list"
+                | "preproc_if"
+                | "preproc_elif"
+                | "preproc_else" => self.usings(c, d + 1),
                 _ => {}
             }
         }
@@ -477,6 +482,23 @@ class Keys
             .collect();
         assert_eq!(calls[0].args, [Arg::Name("MLKemAlgorithm.MLKem768".into())]);
         assert_eq!(calls[1].args, [Arg::Other]);
+    }
+
+    #[test]
+    fn usings_inside_preprocessor_branches_are_read() {
+        let f = extract(
+            Lang::CSharp,
+            b"#if NET10_0\nusing System.Security.Cryptography;\n#elif X\nusing A.B;\n#else\nusing C.D;\n#endif\nnamespace N {\n#if Y\nusing E.F;\n#endif\nclass K { void f() { RSA.Create(); } } }\n",
+        );
+        assert_eq!(
+            call(&f, "RSA.Create").also,
+            [
+                "System.Security.Cryptography.RSA.Create",
+                "A.B.RSA.Create",
+                "C.D.RSA.Create",
+                "E.F.RSA.Create"
+            ]
+        );
     }
 
     #[test]
