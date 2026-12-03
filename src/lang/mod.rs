@@ -5,6 +5,7 @@ use crate::rules::Lang;
 pub mod go;
 pub mod javascript;
 pub mod python;
+pub mod rust;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Arg {
@@ -80,10 +81,6 @@ pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
         Lang::Go => go::extract(source),
         Lang::Python => python::extract(source),
         Lang::JavaScript | Lang::TypeScript => javascript::extract(lang, source),
-        // Task 9 adds the Rust extractor.
-        _ => SourceFacts {
-            partial: true,
-            ..Default::default()
-        },
+        Lang::Rust => rust::extract(source),
     }
 }
