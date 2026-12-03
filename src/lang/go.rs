@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use tree_sitter::{Node, Parser};
 
 /// Deeper nesting is not read: the walk stops and the facts are marked partial.
-const MAX_DEPTH: u32 = 256;
+pub(super) const MAX_DEPTH: u32 = 256;
 
 pub fn extract(source: &[u8]) -> SourceFacts {
     let mut parser = Parser::new();

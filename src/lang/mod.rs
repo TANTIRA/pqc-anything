@@ -3,6 +3,7 @@
 use crate::rules::Lang;
 
 pub mod go;
+pub mod python;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Arg {
@@ -76,7 +77,8 @@ pub fn lang_of(path: &str) -> Option<Lang> {
 pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
     match lang {
         Lang::Go => go::extract(source),
-        // Tasks 7 to 9 add the other extractors.
+        Lang::Python => python::extract(source),
+        // Tasks 8 and 9 add the other extractors.
         _ => SourceFacts {
             partial: true,
             ..Default::default()
