@@ -78,6 +78,8 @@ pub struct Offer {
     pub groups: Vec<Group>,
     pub schemes: Vec<Scheme>,
     pub tls12: bool,
+    /// False only for the TLS-1.2-only offer.
+    pub tls13: bool,
 }
 
 impl Offer {
@@ -141,16 +143,19 @@ pub fn offers(ontology: &Ontology, policy: &Policy, min_category: u8) -> Offers 
                 groups: pg.clone(),
                 schemes: ps.clone(),
                 tls12: false,
+                tls13: true,
             },
             Offer {
                 groups: cg.clone(),
                 schemes: cs.clone(),
                 tls12: true,
+                tls13: true,
             },
             Offer {
                 groups: cat(&pg, &cg),
                 schemes: cats(&ps, &cs),
                 tls12: true,
+                tls13: true,
             },
         ]
     };
@@ -169,6 +174,7 @@ pub fn offers(ontology: &Ontology, policy: &Policy, min_category: u8) -> Offers 
             groups: g_cls,
             schemes: s_cls,
             tls12: true,
+            tls13: false,
         },
     }
 }
@@ -312,7 +318,7 @@ mod tests {
     fn tls12_only_is_classical() {
         let o = Ontology::embedded();
         let t = offers(&o, o.policy("nist").unwrap(), 1).tls12_only;
-        assert!(t.tls12);
+        assert!(t.tls12 && !t.tls13);
         assert_eq!(names(&t), cls());
         assert!(t.scheme_names().iter().all(|n| !n.contains("mldsa")));
         assert!(!t.schemes.is_empty());
