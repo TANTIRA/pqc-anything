@@ -97,7 +97,7 @@ model {
         description 'src/model.rs: shared types: Finding, Posture, Dimension, Kind'
       }
       report = component 'report' {
-        description 'src/report: text, JSON and CycloneDX 1.7 CBOM output'
+        description 'src/report: text, JSON, CycloneDX 1.7 CBOM and SARIF 2.1.0 output'
       }
 
       pcap = component 'pcap' {

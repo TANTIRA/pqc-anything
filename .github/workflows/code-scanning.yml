@@ -1,0 +1,27 @@
+name: code-scanning
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner image has rustup and a current stable toolchain (edition 2024 needs 1.85 or newer).
+      - run: cargo build --release --locked
+      - run: target/release/pqc-anything scan . --as-of "$(date -u +%F)" --sarif "$RUNNER_TEMP/pqc-anything.sarif"
+      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/pqc-anything.sarif
+          category: pqc-anything

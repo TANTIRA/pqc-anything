@@ -103,6 +103,61 @@ cargo install --path .
 To start the server yourself, run `pqc-anything mcp` in the repository to
 scan. It reads requests on stdin and writes replies on stdout.
 
+## Scan a repository
+
+`scan [PATH]` inventories the cryptography in a directory or, with
+`--commit REV`, in one commit. It prints text, or JSON with `--json`.
+
+- `--cbom <file>` also writes a CycloneDX 1.7 CBOM.
+- `--sarif <file>` also writes a SARIF 2.1.0 log for GitHub code
+  scanning. It has one result for each finding. A legacy use in a product
+  path is a `warning`, and an overdue finding in a product path is an
+  `error`. A waived finding, and every finding in a test, vendor or doc
+  path, is a `note`, as is every other kind of finding. What the scan could
+  not assess appears as a tool notification. Paths in the file are relative
+  to the scanned directory, so scan the repository root for code scanning.
+
+Both files must lie outside the scanned directory, because the tool never
+writes into the directory it reads. `--as-of YYYY-MM-DD` sets the date.
+
+## Use in CI
+
+This workflow scans the repository on every push to `main` and on every pull
+request, and uploads the result to GitHub code scanning. Save it as
+`.github/workflows/code-scanning.yml`. Replace the `uses:` pins with current
+full commit SHAs of the actions, and build or install `pqc-anything` as your
+project needs. The workflow in this repository builds it from source.
+
+```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+  security-events: write
+  actions: read  # private repositories only
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo build --release --locked
+      - run: target/release/pqc-anything scan . --as-of "$(date -u +%F)" --sarif "$RUNNER_TEMP/pqc-anything.sarif"
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/pqc-anything.sarif
+          category: pqc-anything
+```
+
+To read the alerts, open the **Security** tab of the repository and choose
+**Code scanning**. Filter by the tool `pqc-anything`. An alert with severity
+**error** is an overdue finding in a product path. A **warning** is a legacy
+use in a product path. A **note** is a waived finding, a finding in a test,
+vendor or doc path, or another kind of finding. What the scan could not assess
+is not an alert. It is listed in the details of the workflow run. Code
+scanning on a private repository needs GitHub Code Security.
+
 ## Probe endpoints
 
 `probe` connects to TLS or SSH endpoints and reports what they really
@@ -223,13 +278,18 @@ the network.
 `pcap <FILE>` reads the TLS and SSH handshakes in a capture file and
 reports what each connection negotiated. It reads classic pcap and pcapng
 files, for example from `tcpdump -w` or Wireshark. It finds TLS and SSH on
-any port, by their first bytes. It never connects to anything and never
-writes a file. It uses the built-in algorithm list, so `--config` does not
+any port, by their first bytes. It never connects to anything and writes a
+file only with `--cbom`. It uses the built-in algorithm list, so `--config` does not
 apply.
 
 ```bash
 pqc-anything pcap capture.pcapng
 ```
+
+`--cbom FILE` also writes a CycloneDX 1.7 CBOM of the algorithms the
+connections negotiated, with the session and packet of each. FILE must not be
+the capture itself. The capture has no date, so the BOM has no timestamp.
+Sessions and counts that could not be read go into `metadata.properties`.
 
 Each session gets a block. The first line is the number of its first
 packet, the client and the server, the protocol and, for TLS, the version

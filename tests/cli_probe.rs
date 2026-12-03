@@ -600,3 +600,70 @@ fn an_invalid_rule_file_is_an_error() {
         assert!(stderr(&o).contains("x.yaml"), "{}", stderr(&o));
     }
 }
+
+fn valid(b: &Value) {
+    if let Err(e) = support::schema::validate_cbom(b) {
+        panic!("not a valid CycloneDX 1.7 BOM: {e:#?}\n{b:#}");
+    }
+}
+
+#[test]
+fn probe_cbom_of_three_handshakes_and_a_dead_endpoint_validates() {
+    let p = ec();
+    let d = dir_with(&p, None);
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("b.json");
+    let (a, b, c) = (pure(&p), hybrid(&p), classical(&p));
+    let dead = dead_addr().to_string();
+    let o = run(
+        d.path(),
+        &[
+            &a.to_string(),
+            &b.to_string(),
+            &c.to_string(),
+            &dead,
+            "--ca",
+            "ca.pem",
+            "--timeout",
+            "500",
+            "--cbom",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code(&o), 3, "{}", stderr(&o));
+    let bom: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    valid(&bom);
+    assert!(!bom["components"].as_array().unwrap().is_empty());
+    let props = bom["metadata"]["properties"].as_array().unwrap();
+    assert_eq!(props.len(), 1);
+    assert_eq!(props[0]["name"], "pqc-anything:not-assessed");
+    assert!(props[0]["value"].as_str().unwrap().starts_with(&dead));
+}
+
+#[test]
+fn probe_cbom_with_an_unknown_ssh_name_validates() {
+    let d = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("b.json");
+    let ssh = ssh_server(
+        b"SSH-2.0-t\r\n",
+        &["madeup-kex@example.invalid"],
+        &["ssh-ed25519"],
+    );
+    let o = run(
+        d.path(),
+        &["--ssh", &ssh.to_string(), "--cbom", file.to_str().unwrap()],
+    );
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let bom: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    valid(&bom);
+    let cs = components(&bom);
+    let m = &cs
+        .iter()
+        .find(|(n, _)| n == "madeup-kex@example.invalid")
+        .unwrap()
+        .1;
+    let props = &m["cryptoProperties"]["algorithmProperties"];
+    assert_eq!(props["primitive"], "unknown");
+    assert!(props.get("nistQuantumSecurityLevel").is_none());
+}
