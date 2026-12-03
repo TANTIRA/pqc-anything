@@ -1,0 +1,326 @@
+mod support;
+
+use rcgen::PKCS_ECDSA_P256_SHA256;
+use rustls::crypto::aws_lc_rs::kx_group;
+use serde_json::Value;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::process::{Command, Output};
+use support::*;
+use tempfile::TempDir;
+
+fn bin(dir: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_pqc-anything"));
+    c.current_dir(dir).arg("probe");
+    c
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    bin(dir).args(args).output().unwrap()
+}
+
+fn code(o: &Output) -> i32 {
+    o.status.code().unwrap()
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8(o.stdout.clone()).unwrap()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn ec() -> Pki {
+    pki(&PKCS_ECDSA_P256_SHA256, &PKCS_ECDSA_P256_SHA256)
+}
+
+fn pure(p: &Pki) -> SocketAddr {
+    tls_server(vec![kx_group::MLKEM768], p, ServerOpts::default())
+}
+
+fn hybrid(p: &Pki) -> SocketAddr {
+    tls_server(
+        vec![kx_group::X25519MLKEM768, kx_group::X25519],
+        p,
+        ServerOpts::default(),
+    )
+}
+
+fn classical(p: &Pki) -> SocketAddr {
+    tls_server(vec![kx_group::X25519], p, ServerOpts::default())
+}
+
+/// A TempDir with `ca.pem` (the CA certificate only) and, if given, `config.yaml`.
+fn dir_with(p: &Pki, config: Option<&str>) -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    write_ca(d.path(), p);
+    if let Some(c) = config {
+        std::fs::create_dir_all(d.path().join(".pqc-anything")).unwrap();
+        std::fs::write(d.path().join(".pqc-anything/config.yaml"), c).unwrap();
+    }
+    d
+}
+
+/// One asset with one endpoint and its key-exchange expectation; the CA comes from the TempDir.
+fn expecting(addr: SocketAddr, posture: &str) -> String {
+    format!(
+        "assets:\n  - name: svc\n    endpoints:\n      - address: \"{addr}\"\n        ca: \"ca.pem\"\n        expect: {{ key_exchange: {posture} }}\n"
+    )
+}
+
+fn json(o: &Output) -> Value {
+    serde_json::from_str(&stdout(o)).unwrap_or_else(|e| panic!("{e}: {}", stdout(o)))
+}
+
+fn ten_server_file(p: &Pki, d: &Path) -> Vec<String> {
+    let addrs: Vec<String> = (0..10)
+        .map(|i| match i % 3 {
+            0 => pure(p),
+            1 => hybrid(p),
+            _ => classical(p),
+        })
+        .map(|a| a.to_string())
+        .collect();
+    std::fs::write(d.join("targets.txt"), addrs.join("\n") + "\n").unwrap();
+    addrs
+}
+
+// Roadmap row 1
+
+#[test]
+fn three_handshakes_read_each_kind() {
+    let p = ec();
+    let d = dir_with(&p, None);
+    let (a, b, c) = (pure(&p), hybrid(&p), classical(&p));
+    let (a, b, c) = (a.to_string(), b.to_string(), c.to_string());
+    let o = run(d.path(), &[&a, &b, &c, "--ca", "ca.pem", "--json"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let v = json(&o);
+    assert_eq!(v["policy"], "nist");
+    let rows = v["endpoints"].as_array().unwrap();
+    let want = [
+        (&a, ["pqc", "refused", "pqc"], "MLKEM768", "pq-required"),
+        (
+            &b,
+            ["pqc", "classical", "pqc"],
+            "X25519MLKEM768",
+            "pq-preferred",
+        ),
+        (
+            &c,
+            ["refused", "classical", "classical"],
+            "x25519",
+            "classical",
+        ),
+    ];
+    assert_eq!(rows.len(), 3);
+    for (row, (addr, hs, group, posture)) in rows.iter().zip(want) {
+        assert_eq!(row["endpoint"], addr.as_str());
+        let kx = &row["tls"]["key_exchange"];
+        let got: Vec<&str> = kx["handshakes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .take(3)
+            .map(|h| h.as_str().unwrap())
+            .collect();
+        assert_eq!(got, hs, "{row}");
+        assert_eq!(kx["negotiated"], group, "{row}");
+        assert_eq!(kx["posture"], posture, "{row}");
+    }
+}
+
+#[test]
+fn expect_exits_1_below_the_expectation() {
+    let p = ec();
+    let c = classical(&p);
+    let d = dir_with(&p, Some(&expecting(c, "pq-preferred")));
+    let o = run(d.path(), &["--expect"]);
+    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains(&c.to_string()) && out.contains("not met"),
+        "{out}"
+    );
+    let o = run(d.path(), &[]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+
+    let h = hybrid(&p);
+    let d = dir_with(&p, Some(&expecting(h, "pq-preferred")));
+    let o = run(d.path(), &["--expect"]);
+    assert_eq!(code(&o), 0, "{}{}", stdout(&o), stderr(&o));
+}
+
+#[test]
+fn plain_probe_says_above() {
+    let p = ec();
+    let h = hybrid(&p);
+    let d = dir_with(&p, Some(&expecting(h, "pq-offered")));
+    let o = run(d.path(), &[]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert!(stdout(&o).contains("above, record it"), "{}", stdout(&o));
+}
+
+// Roadmap row 2
+
+#[test]
+fn target_file_with_ten_servers() {
+    let p = ec();
+    let d = dir_with(&p, None);
+    let addrs = ten_server_file(&p, d.path());
+    let args = ["--targets", "targets.txt", "--ca", "ca.pem", "--json"];
+    let one = run(d.path(), &args);
+    assert_eq!(code(&one), 0, "{}", stderr(&one));
+    let got: Vec<String> = json(&one)["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["endpoint"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(got, addrs);
+    let two = run(d.path(), &args);
+    assert_eq!(mask_time(&stdout(&one)), mask_time(&stdout(&two)));
+}
+
+// Roadmap row 3
+
+#[test]
+fn ssh_server_is_read() {
+    let addr = ssh_server(
+        b"SSH-2.0-OpenSSH_10.0\r\n",
+        &["mlkem768x25519-sha256", "curve25519-sha256"],
+        &["ssh-ed25519"],
+    );
+    let d = tempfile::tempdir().unwrap();
+    let o = run(d.path(), &["--ssh", &addr.to_string()]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert!(
+        stdout(&o).contains("ssh  key_exchange pq-offered"),
+        "{}",
+        stdout(&o)
+    );
+}
+
+#[test]
+fn jobs_8_equals_jobs_1() {
+    let p = ec();
+    let d = dir_with(&p, None);
+    ten_server_file(&p, d.path());
+    let with = |jobs: &str| {
+        let o = run(
+            d.path(),
+            &["--targets", "targets.txt", "--ca", "ca.pem", "--jobs", jobs],
+        );
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        mask_time(&stdout(&o))
+    };
+    assert_eq!(with("8"), with("1"));
+}
+
+#[test]
+fn one_dead_host_does_not_stop_the_run() {
+    let p = ec();
+    let d = dir_with(&p, None);
+    let list = [hybrid(&p), dead_addr(), classical(&p)].map(|a| a.to_string());
+    std::fs::write(d.path().join("t.txt"), list.join("\n")).unwrap();
+    let o = run(
+        d.path(),
+        &["--targets", "t.txt", "--ca", "ca.pem", "--json"],
+    );
+    assert_eq!(code(&o), 3, "{}", stderr(&o));
+    let v = json(&o);
+    let rows = v["endpoints"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[1]["error"].is_string(), "{}", rows[1]);
+    assert!(rows[0]["tls"].is_object() && rows[2]["tls"].is_object());
+}
+
+#[test]
+fn an_unread_endpoint_with_an_expectation_shows_its_error() {
+    let p = ec();
+    let dead = dead_addr();
+    let d = dir_with(&p, Some(&expecting(dead, "pq-preferred")));
+    let o = run(d.path(), &["--expect", "--json"]);
+    assert_eq!(code(&o), 3, "{}", stderr(&o));
+    let v = json(&o);
+    let row = &v["endpoints"][0];
+    assert!(row["error"].is_string(), "{row}");
+    assert_eq!(row["checks"], Value::Array(vec![]), "{row}");
+    let o = run(d.path(), &["--expect"]);
+    assert_eq!(code(&o), 3, "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(out.contains(&format!("{dead}  error: ")), "{out}");
+}
+
+// Inputs
+
+#[test]
+fn ranges_exit_3_without_connecting() {
+    let d = tempfile::tempdir().unwrap();
+    let o = run(d.path(), &["127.0.0.0/8:443"]);
+    assert_eq!(code(&o), 3);
+    assert!(stderr(&o).contains("127.0.0.0/8:443"), "{}", stderr(&o));
+    assert!(o.stdout.is_empty());
+}
+
+#[test]
+fn ssh_with_expect_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let o = run(d.path(), &["--ssh", "--expect", "h.test:22"]);
+    assert_eq!(code(&o), 3, "{}", stderr(&o));
+    assert!(stderr(&o).contains("--ssh"), "{}", stderr(&o));
+    assert!(o.stdout.is_empty());
+}
+
+#[test]
+fn bad_jobs_and_timeout_exit_3() {
+    let d = tempfile::tempdir().unwrap();
+    for args in [
+        ["--jobs", "0"],
+        ["--jobs", "65"],
+        ["--timeout", "50"],
+        ["--timeout", "120001"],
+    ] {
+        let o = run(d.path(), &[&args[..], &["h.test:443"]].concat());
+        assert_eq!(code(&o), 3, "{args:?}: {}", stderr(&o));
+    }
+}
+
+#[test]
+fn an_ssh_banner_is_escaped_in_text() {
+    let addr = ssh_server(
+        "SSH-2.0-a\u{1b}[31mb\u{202e}c\r\n".as_bytes(),
+        &["curve25519-sha256"],
+        &["ssh-ed25519"],
+    );
+    let d = tempfile::tempdir().unwrap();
+    let o = run(d.path(), &["--ssh", &addr.to_string()]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains("\\u{1b}") && out.contains("\\u{202e}"),
+        "{out}"
+    );
+    assert!(!o.stdout.contains(&0x1b), "{out}");
+}
+
+#[test]
+fn works_without_a_git_repository() {
+    let p = ec();
+    let h = hybrid(&p);
+    let d = tempfile::tempdir().unwrap();
+    write_ca(d.path(), &p);
+    std::fs::write(d.path().join("probe.yaml"), expecting(h, "pq-preferred")).unwrap();
+    let o = run(d.path(), &["--expect", "--config", "probe.yaml"]);
+    assert_eq!(code(&o), 0, "{}{}", stdout(&o), stderr(&o));
+    assert!(stdout(&o).starts_with("probe as of "), "{}", stdout(&o));
+}
+
+#[test]
+fn cbom_inside_the_directory_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let o = run(d.path(), &["--cbom", "out.json", "h.test:443"]);
+    assert_eq!(code(&o), 3, "{}", stderr(&o));
+    assert!(stderr(&o).contains("--cbom"), "{}", stderr(&o));
+}

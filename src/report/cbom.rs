@@ -8,8 +8,10 @@
 use crate::model::{KeySize, Kind, Primitive};
 use crate::ontology::Ontology;
 use crate::scan::ScanResult;
+use anyhow::bail;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 pub fn cbom(r: &ScanResult) -> Value {
     // shortcut: the embedded ontology only; an algorithm a user config added gets primitive
@@ -80,4 +82,33 @@ pub fn cbom(r: &ScanResult) -> Value {
         "metadata": { "timestamp": format!("{}T00:00:00Z", r.as_of) },
         "components": components,
     })
+}
+
+/// The tool writes nothing into the scanned tree: refuse a `--cbom` file that would land in it.
+pub fn check_cbom_target(root: &Path, file: &Path) -> anyhow::Result<()> {
+    let parent = match file.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let Ok(parent) = std::fs::canonicalize(parent) else {
+        bail!(
+            "--cbom {}: the directory {} does not exist",
+            file.display(),
+            parent.display()
+        );
+    };
+    let Some(name) = file.file_name() else {
+        bail!("--cbom {}: not a file name", file.display());
+    };
+    // A symbolic link could point into the tree whatever its own directory is.
+    if std::fs::symlink_metadata(file).is_ok_and(|m| m.is_symlink()) {
+        bail!("--cbom {}: is a symbolic link", file.display());
+    }
+    if parent.join(name).starts_with(std::fs::canonicalize(root)?) {
+        bail!(
+            "--cbom {}: is inside the scanned tree, which the tool never writes to",
+            file.display()
+        );
+    }
+    Ok(())
 }
