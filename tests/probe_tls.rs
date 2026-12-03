@@ -23,6 +23,7 @@ fn support_servers_answer() {
     let name = "127.0.0.1".try_into().unwrap();
     let mut conn = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
     let mut sock = TcpStream::connect(addr).unwrap();
+    sock.set_read_timeout(Some(T)).unwrap();
     conn.complete_io(&mut sock).unwrap();
     assert!(!conn.is_handshaking());
     assert_eq!(
@@ -216,4 +217,247 @@ fn tls12_only_offer() {
     assert_eq!(done(run(addr, &p, &t)).version, "TLSv1.2");
     let addr = tls_server(vec![kx_group::X25519], &p, ServerOpts::default());
     assert!(matches!(run(addr, &p, &t), Outcome::Refused(_)));
+}
+
+/// The group a plain rustls client offering `groups` in this order negotiates.
+fn client_group(
+    addr: SocketAddr,
+    trust: &Pki,
+    groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+) -> rustls::NamedGroup {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(trust.chain.last().unwrap().clone()).unwrap();
+    let provider = rustls::crypto::CryptoProvider {
+        kx_groups: groups,
+        ..aws_lc_rs::default_provider()
+    };
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let mut conn =
+        rustls::ClientConnection::new(Arc::new(config), "127.0.0.1".try_into().unwrap()).unwrap();
+    let mut sock = TcpStream::connect(addr).unwrap();
+    sock.set_read_timeout(Some(T)).unwrap();
+    while conn.is_handshaking() {
+        conn.complete_io(&mut sock).unwrap();
+    }
+    conn.negotiated_key_exchange_group().unwrap().name()
+}
+
+#[test]
+fn support_server_keeps_its_own_order_pqc_first() {
+    let p = ec();
+    let addr = tls_server(
+        vec![kx_group::X25519MLKEM768, kx_group::X25519],
+        &p,
+        ServerOpts::default(),
+    );
+    let g = client_group(addr, &p, vec![kx_group::X25519, kx_group::X25519MLKEM768]);
+    assert_eq!(g, rustls::NamedGroup::X25519MLKEM768);
+}
+
+#[test]
+fn support_server_keeps_its_own_order_classical_first() {
+    let p = ec();
+    let addr = tls_server(
+        vec![kx_group::X25519, kx_group::X25519MLKEM768],
+        &p,
+        ServerOpts::default(),
+    );
+    let g = client_group(addr, &p, vec![kx_group::X25519MLKEM768, kx_group::X25519]);
+    assert_eq!(g, rustls::NamedGroup::X25519);
+}
+
+// ---- Task 6: the TLS reading of an endpoint ----
+
+use pqc_anything::config::Control;
+use pqc_anything::model::Posture;
+use pqc_anything::probe::tls::{TlsReading, probe_tls};
+use rustls::crypto::SupportedKxGroup;
+
+fn trusted(addr: SocketAddr, p: &Pki) -> Endpoint {
+    Endpoint {
+        ca: Some(p.ca_pem.as_bytes().to_vec()),
+        ..ep(addr)
+    }
+}
+
+fn probe(groups: Vec<&'static dyn SupportedKxGroup>, p: &Pki, opts: ServerOpts) -> TlsReading {
+    let addr = tls_server(groups, p, opts);
+    probe_tls(&trusted(addr, p), &Control::defaults(), T).unwrap()
+}
+
+fn postures(r: &TlsReading) -> (Option<Posture>, Option<Posture>) {
+    (r.key_exchange.posture.clone(), r.signature.posture.clone())
+}
+
+#[test]
+fn the_design_servers() {
+    use Posture::*;
+    let p = ec();
+    let d = ServerOpts::default;
+
+    let r = probe(vec![kx_group::MLKEM768], &p, d());
+    assert_eq!(postures(&r), (Some(PqRequired), Some(Classical)));
+
+    let r = probe(vec![kx_group::X25519MLKEM768, kx_group::X25519], &p, d());
+    assert_eq!(postures(&r), (Some(PqPreferred), Some(Classical)));
+    assert_eq!(r.key_exchange.negotiated.as_deref(), Some("X25519MLKEM768"));
+    assert_eq!(r.key_exchange.algorithm.as_deref(), Some("X25519MLKEM768"));
+    assert_eq!(r.key_exchange.category, Some(3));
+    assert_eq!(r.chain, ["ECDSA"]);
+
+    let r = probe(vec![kx_group::X25519, kx_group::X25519MLKEM768], &p, d());
+    assert_eq!(postures(&r), (Some(PqOffered), Some(Classical)));
+
+    let r = probe(vec![kx_group::X25519, kx_group::SECP256R1], &p, d());
+    assert_eq!(postures(&r), (Some(Classical), Some(Classical)));
+
+    let r = probe(vec![kx_group::MLKEM1024], &p, d());
+    assert_eq!(r.key_exchange.posture, Some(PqRequired));
+    assert_eq!(r.key_exchange.category, Some(5));
+
+    let ml = pki(&PKCS_ML_DSA_65, &PKCS_ML_DSA_65);
+    let r = probe(vec![kx_group::X25519MLKEM768], &ml, d());
+    assert_eq!(r.signature.posture, Some(PqRequired));
+    assert_eq!(r.signature.negotiated.as_deref(), Some("mldsa65"));
+    assert_eq!(r.chain, ["ML-DSA-65"]);
+
+    let mixed = pki(&PKCS_ML_DSA_65, &PKCS_ECDSA_P256_SHA256);
+    let r = probe(vec![kx_group::X25519MLKEM768], &mixed, d());
+    assert_eq!(r.signature.posture, Some(Classical));
+    assert_eq!(r.chain, ["ECDSA"]);
+}
+
+#[test]
+fn a_server_that_follows_the_client_order_reads_pq_offered() {
+    let p = ec();
+    let opts = ServerOpts {
+        client_order: true,
+        ..Default::default()
+    };
+    let r = probe(vec![kx_group::X25519, kx_group::X25519MLKEM768], &p, opts);
+    assert_eq!(r.key_exchange.posture, Some(Posture::PqOffered));
+    assert!(
+        r.key_exchange
+            .notes
+            .contains(&"the server follows the client's order of groups".to_string()),
+        "{:?}",
+        r.key_exchange.notes
+    );
+}
+
+#[test]
+fn offered_groups_are_listed() {
+    let p = ec();
+    let r = probe(vec![kx_group::X25519], &p, ServerOpts::default());
+    assert_eq!(
+        r.key_exchange.offered,
+        [
+            "X25519MLKEM768",
+            "SecP256r1MLKEM768",
+            "MLKEM768",
+            "MLKEM1024",
+            "x25519",
+            "secp256r1",
+            "secp384r1"
+        ]
+    );
+    assert!(
+        r.notes
+            .contains(&"versions below TLS 1.2 are not tested".to_string())
+    );
+}
+
+#[test]
+fn lowest_version() {
+    let p = ec();
+    let opts = ServerOpts {
+        tls12: true,
+        ..Default::default()
+    };
+    let r = probe(vec![kx_group::X25519], &p, opts);
+    assert_eq!(r.lowest_version.as_deref(), Some("TLSv1.2"));
+    let r = probe(vec![kx_group::X25519], &p, ServerOpts::default());
+    assert_eq!(r.lowest_version.as_deref(), Some("TLSv1.3"));
+}
+
+#[test]
+fn the_minimum_category_counts() {
+    let p = ec();
+    let addr = tls_server(
+        vec![kx_group::X25519MLKEM768, kx_group::X25519],
+        &p,
+        ServerOpts::default(),
+    );
+    let e = Endpoint {
+        min_category: 5,
+        ..trusted(addr, &p)
+    };
+    let r = probe_tls(&e, &Control::defaults(), T).unwrap();
+    assert_eq!(r.key_exchange.posture, Some(Posture::Classical));
+    // The PQC-first both-kinds offer starts with a pure ML-KEM group: one key share.
+    assert!(
+        r.key_exchange
+            .notes
+            .contains(&"one key share sent: the server's choice may follow the share".to_string())
+    );
+}
+
+#[test]
+fn handshakes_are_listed() {
+    let p = ec();
+    let r = probe(
+        vec![kx_group::X25519, kx_group::SECP256R1],
+        &p,
+        ServerOpts::default(),
+    );
+    // PQC only, classical only, both with PQC first, both with classical first.
+    assert_eq!(
+        r.key_exchange.handshakes,
+        ["refused", "classical", "classical", "classical"]
+    );
+}
+
+#[test]
+fn untrusted_chain_is_an_error_not_a_posture() {
+    let p = ec();
+    let addr = tls_server(vec![kx_group::X25519], &p, ServerOpts::default());
+    let e = trusted(addr, &ec());
+    let err = probe_tls(&e, &Control::defaults(), T).unwrap_err();
+    assert!(err.contains("untrusted certificate"), "{err}");
+}
+
+#[test]
+fn a_dropped_large_hello_reads_classical_with_a_note() {
+    let p = ec();
+    let opts = ServerOpts {
+        drop_hello_over: Some(1000),
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519MLKEM768, kx_group::X25519], &p, opts);
+    let r = probe_tls(
+        &trusted(addr, &p),
+        &Control::defaults(),
+        Duration::from_millis(500),
+    )
+    .unwrap();
+    assert_eq!(r.key_exchange.posture, Some(Posture::Classical));
+    assert!(
+        r.key_exchange
+            .notes
+            .contains(&"no reply to the larger hello".to_string()),
+        "{:?}",
+        r.key_exchange.notes
+    );
+}
+
+#[test]
+fn a_dead_host_is_an_error_after_one_retry() {
+    let start = Instant::now();
+    let r = probe_tls(&trusted(dead_addr(), &ec()), &Control::defaults(), T);
+    assert!(r.is_err(), "{r:?}");
+    assert!(start.elapsed() < Duration::from_secs(2));
 }

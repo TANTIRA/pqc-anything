@@ -54,6 +54,8 @@ pub struct ServerOpts {
     pub client_auth: bool,
     /// Put a proxy in front that never answers a first TLS record longer than this many bytes.
     pub drop_hello_over: Option<usize>,
+    /// A stock rustls server: it takes the first group in the client's list that it supports.
+    pub client_order: bool,
 }
 
 /// A rustls server on 127.0.0.1:0 with these groups in preference order. One thread per
@@ -96,7 +98,14 @@ pub fn tls_server(
         config.ignore_client_order = true;
         Arc::new(config)
     };
-    let per_group: Arc<Vec<_>> = Arc::new(groups.iter().map(|g| (*g, config(vec![*g]))).collect());
+    // Empty for a client-order server: every connection then uses the stock config below.
+    let own_order = if opts.client_order {
+        &[][..]
+    } else {
+        &groups[..]
+    };
+    let per_group: Arc<Vec<_>> =
+        Arc::new(own_order.iter().map(|g| (*g, config(vec![*g]))).collect());
     // Used when the client names none of the server's groups: rustls then refuses with an alert.
     let fallback = config(groups);
 

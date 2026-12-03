@@ -2,7 +2,11 @@
 //! All TLS work is done by rustls with the aws-lc-rs provider.
 
 use super::Endpoint;
-use super::offer::{Offer, scheme_of};
+use super::offer::{Offer, groups, offers, scheme_of, schemes};
+use super::posture::{Seen, read_posture};
+use crate::config::Control;
+use crate::model::Posture;
+use crate::ontology::Ontology;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{ResolvesClientCert, WebPkiServerVerifier};
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
@@ -13,6 +17,7 @@ use rustls::{
     ClientConfig, ClientConnection, DigitallySignedStruct, DistinguishedName, HandshakeKind,
     ProtocolVersion, RootCertStore, SignatureScheme, version,
 };
+use serde::Serialize;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -103,7 +108,7 @@ pub fn handshake(
     };
     let sock = match connect(ep, deadline) {
         Ok(s) => s,
-        Err(e) => return Outcome::Failed(e.to_string()),
+        Err(e) => return Outcome::Failed(format!("{CONNECT}{e}")),
     };
     let mut io = Timed {
         sock,
@@ -166,6 +171,257 @@ pub fn handshake(
         chain,
         hello_retry: conn.handshake_kind() == Some(HandshakeKind::FullWithHelloRetryRequest),
     })
+}
+
+/// The prefix of a `Failed` text when no TCP connection was made.
+const CONNECT: &str = "cannot connect: ";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DimReading {
+    /// `None`: not assessed (see notes).
+    pub posture: Option<Posture>,
+    /// Group or scheme of the both-kinds handshake with PQC first, TLS spelling.
+    pub negotiated: Option<String>,
+    /// Its ontology name.
+    pub algorithm: Option<String>,
+    pub category: Option<u8>,
+    /// The PQC offer, then the classical offer.
+    pub offered: Vec<String>,
+    /// PQC only, classical only, both with PQC first, both with classical first:
+    /// "pqc", "classical", "refused", "no-reply" or "failed".
+    pub handshakes: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TlsReading {
+    pub key_exchange: DimReading,
+    pub signature: DimReading,
+    pub lowest_version: Option<String>,
+    /// Ontology names of the served certificates' signature algorithms, leaf first, repeats removed.
+    pub chain: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Dim {
+    Kx,
+    Sig,
+}
+
+/// The posture of an endpoint for key exchange and signatures, from up to nine handshakes.
+pub fn probe_tls(
+    ep: &Endpoint,
+    control: &Control,
+    timeout: Duration,
+) -> Result<TlsReading, String> {
+    let o = &control.ontology;
+    let trust = roots(ep.ca.as_deref())?;
+    let set = offers(o, &control.policy, ep.min_category);
+    let (mut first, mut first_chain) = (true, None::<Vec<String>>);
+    // One handshake, tried once more after no reply or a failure below TLS (decision 5).
+    let mut run = |offer: &Offer| -> Result<Outcome, String> {
+        let mut out = handshake(ep, offer, trust.clone(), timeout);
+        if matches!(out, Outcome::NoReply | Outcome::Failed(_)) {
+            out = handshake(ep, offer, trust.clone(), timeout);
+        }
+        match &out {
+            Outcome::Failed(e) if first && e.starts_with(CONNECT) => return Err(e.clone()),
+            Outcome::Untrusted(e) => return Err(format!("untrusted certificate: {e}")),
+            Outcome::ClientCertDemanded => {
+                return Err("not probed: the server demands a client certificate".to_string());
+            }
+            Outcome::Done(d) if first_chain.is_none() => first_chain = Some(d.chain.clone()),
+            _ => {}
+        }
+        first = false;
+        Ok(out)
+    };
+    let (key_exchange, _) = dimension(&mut run, o, control, ep.min_category, set.kx, Dim::Kx)?;
+    let (signature, sig_both) =
+        dimension(&mut run, o, control, ep.min_category, set.sig, Dim::Sig)?;
+    let mut notes = vec!["versions below TLS 1.2 are not tested".to_string()];
+    let lowest_version = match run(&set.tls12_only)? {
+        Outcome::Done(d) => Some(d.version),
+        Outcome::Refused(_) => Some("TLSv1.3".to_string()),
+        other => {
+            let why = if other == Outcome::NoReply {
+                "no reply"
+            } else {
+                "failed"
+            };
+            notes.push(format!("the TLS 1.2 handshake did not complete: {why}"));
+            None
+        }
+    };
+    let Some(chain) = sig_both.or(first_chain) else {
+        return Err("no handshake succeeded".to_string());
+    };
+    let mut names: Vec<String> = Vec::new();
+    for oid in chain {
+        let n = o.algorithm_by_oid(&oid).map_or(oid, |a| a.name.clone());
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    Ok(TlsReading {
+        key_exchange,
+        signature,
+        lowest_version,
+        chain: names,
+        notes,
+    })
+}
+
+/// Runs the four handshakes of one dimension. Also returns the chain of the both-kinds
+/// handshake with PQC first, when it succeeded.
+fn dimension(
+    run: &mut impl FnMut(&Offer) -> Result<Outcome, String>,
+    o: &Ontology,
+    control: &Control,
+    min_category: u8,
+    set: Option<[Offer; 3]>,
+    dim: Dim,
+) -> Result<(DimReading, Option<Vec<String>>), String> {
+    let mut r = DimReading {
+        posture: None,
+        negotiated: None,
+        algorithm: None,
+        category: None,
+        offered: Vec::new(),
+        handshakes: Vec::new(),
+        notes: Vec::new(),
+    };
+    let Some([pqc, classical, both]) = set else {
+        r.notes.push(
+            match dim {
+                Dim::Kx => "no group the client supports counts as PQC under this policy",
+                Dim::Sig => {
+                    "no signature scheme the client supports counts as PQC under this policy"
+                }
+            }
+            .to_string(),
+        );
+        return Ok((r, None));
+    };
+    let counts = |name: &str| o.counts_as_pqc(name, &control.policy, min_category);
+    let names = |offer: &Offer| match dim {
+        Dim::Kx => offer.group_names(),
+        Dim::Sig => offer.scheme_names(),
+    };
+    // The both-kinds offer with its classical part first.
+    let mut reversed = both.clone();
+    let classical_names = names(&classical);
+    match dim {
+        Dim::Kx => reversed
+            .groups
+            .sort_by_key(|g| !classical_names.iter().any(|n| n == g.tls_name)),
+        Dim::Sig => reversed
+            .schemes
+            .sort_by_key(|s| !classical_names.iter().any(|n| n == s.tls_name)),
+    }
+    r.offered = [names(&pqc), classical_names].concat();
+    // The ontology name of what a handshake negotiated in this dimension.
+    let algorithm = |d: &Done| -> Option<&'static str> {
+        match dim {
+            Dim::Kx => groups()
+                .into_iter()
+                .find(|g| g.tls_name == d.group)
+                .map(|g| g.ontology_name),
+            Dim::Sig => schemes()
+                .into_iter()
+                .find(|s| Some(s.tls_name) == d.scheme.as_deref())
+                .map(|s| s.ontology_name),
+        }
+    };
+    let seen = |out: &Outcome| match out {
+        Outcome::Done(d) => {
+            let pq = algorithm(d).is_some_and(counts)
+                && match dim {
+                    Dim::Kx => d.version == "TLSv1.3",
+                    Dim::Sig => {
+                        !d.chain.is_empty()
+                            && d.chain
+                                .iter()
+                                .all(|oid| o.algorithm_by_oid(oid).is_some_and(|a| counts(&a.name)))
+                    }
+                };
+            if pq { Seen::Pqc } else { Seen::Classical }
+        }
+        Outcome::Refused(_) => Seen::Refused,
+        Outcome::NoReply => Seen::NoReply,
+        _ => Seen::Failed,
+    };
+    let mut outs = Vec::new();
+    for offer in [&pqc, &classical, &both, &reversed] {
+        outs.push(run(offer)?);
+    }
+    let s: Vec<Seen> = outs.iter().map(seen).collect();
+    r.handshakes = s.iter().map(|x| label(*x).to_string()).collect();
+    // The server's own preference shows only if both orders give the same kind.
+    let combined = match (s[2], s[3]) {
+        (a, b) if a == b => a,
+        (Seen::Pqc, Seen::Classical) => {
+            r.notes.push(
+                match dim {
+                    Dim::Kx => "the server follows the client's order of groups",
+                    Dim::Sig => "the server follows the client's order of signature schemes",
+                }
+                .to_string(),
+            );
+            Seen::Classical
+        }
+        (a, _) => {
+            r.notes.push(format!(
+                "the reversed handshake gave a different result: {}",
+                r.handshakes[3]
+            ));
+            a
+        }
+    };
+    match read_posture(s[0], s[1], combined) {
+        Ok((p, notes)) => {
+            r.posture = Some(p);
+            r.notes.extend(notes);
+        }
+        // A handshake completed, but none in the shape read_posture needs: nothing showed PQC.
+        Err(_) if s.iter().any(|x| matches!(x, Seen::Pqc | Seen::Classical)) => {
+            r.posture = Some(Posture::Classical)
+        }
+        Err(e) => r.notes.push(e),
+    }
+    let first_is_pure = both
+        .groups
+        .first()
+        .and_then(|g| o.algorithm(g.ontology_name))
+        .is_some_and(|a| !a.hybrid);
+    if dim == Dim::Kx && first_is_pure {
+        r.notes
+            .push("one key share sent: the server's choice may follow the share".to_string());
+    }
+    let mut chain = None;
+    if let Outcome::Done(d) = &outs[2] {
+        r.negotiated = match dim {
+            Dim::Kx => Some(d.group.clone()),
+            Dim::Sig => d.scheme.clone(),
+        };
+        r.algorithm = algorithm(d).map(str::to_string);
+        r.category = algorithm(d)
+            .and_then(|n| o.algorithm(n))
+            .and_then(|a| a.category);
+        chain = Some(d.chain.clone());
+    }
+    Ok((r, chain))
+}
+
+fn label(s: Seen) -> &'static str {
+    match s {
+        Seen::Pqc => "pqc",
+        Seen::Classical => "classical",
+        Seen::Refused => "refused",
+        Seen::NoReply => "no-reply",
+        Seen::Failed => "failed",
+    }
 }
 
 fn classify(e: io::Error, bytes_read: usize) -> Outcome {
