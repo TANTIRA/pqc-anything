@@ -240,10 +240,18 @@ fn dirty_paths_lists_untracked_and_edited_files_but_not_ignored_ones() {
     r.write("tracked.txt", "b\n");
     r.write("new dir/untracked.txt", "u\n");
     r.write("ignored.txt", "i\n");
-    assert_eq!(
-        dirty_paths(r.dir.path()).unwrap(),
-        ["new dir/untracked.txt", "tracked.txt"]
-    );
+    std::fs::rename(r.dir.path().join("old.txt"), r.dir.path().join("moved.txt")).unwrap();
+    let want = [
+        "moved.txt",
+        "new dir/untracked.txt",
+        "old.txt",
+        "tracked.txt",
+    ];
+    // unstaged: a delete and an untracked file
+    assert_eq!(dirty_paths(r.dir.path()).unwrap(), want);
+    // staged: git reports a rename, and both names are listed
+    git_ok(r.dir.path(), &["add", "moved.txt", "old.txt"]);
+    assert_eq!(dirty_paths(r.dir.path()).unwrap(), want);
 }
 
 #[test]
@@ -426,4 +434,149 @@ fn scan_json_has_no_unreadable_field() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("not_assessed"), "{text}");
     assert!(!text.contains("unreadable"), "{text}");
+}
+
+fn plumb(r: &Repo, args: &[&str], stdin: &str) -> String {
+    use std::io::Write;
+    let mut child = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(r.dir.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn blob(r: &Repo, text: &str) -> String {
+    plumb(r, &["hash-object", "-w", "--stdin"], text)
+}
+
+/// A commit whose tree is `entries`: "<mode> <type> <oid>\t<name>" lines of one directory.
+fn tree_commit(r: &Repo, entries: &[String]) -> String {
+    let tree = plumb(r, &["mktree"], &(entries.join("\n") + "\n"));
+    plumb(r, &["commit-tree", &tree, "-m", "m"], "")
+}
+
+fn folds_case(dir: &Path) -> bool {
+    std::fs::write(dir.join("probe_x"), "").unwrap();
+    let folds = dir.join("PROBE_X").exists();
+    std::fs::remove_file(dir.join("probe_x")).unwrap();
+    folds
+}
+
+fn is_empty_dir(p: &Path) -> bool {
+    std::fs::read_dir(p).unwrap().next().is_none()
+}
+
+#[test]
+fn export_never_writes_through_a_link_it_wrote() {
+    let r = Repo::new();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("escape");
+    std::fs::create_dir(&target).unwrap();
+    let link = blob(&r, target.to_str().unwrap());
+    let f = blob(&r, "payload\n");
+    let sub = plumb(&r, &["mktree"], &format!("100644 blob {f}\tf\n"));
+    let c = tree_commit(
+        &r,
+        &[
+            format!("120000 blob {link}\tA"),
+            format!("040000 tree {sub}\ta"),
+        ],
+    );
+    let into = tempfile::tempdir().unwrap();
+    let res = export(r.dir.path(), &c, into.path());
+    assert!(is_empty_dir(&target), "wrote outside the target directory");
+    if folds_case(into.path()) {
+        let err = res.unwrap_err().to_string();
+        assert!(err.contains("collides with"), "{err}");
+        assert!(err.contains("the commit cannot be exported here"), "{err}");
+    } else {
+        res.unwrap();
+        assert_eq!(
+            std::fs::read(into.path().join("a/f")).unwrap(),
+            b"payload\n"
+        );
+    }
+}
+
+#[test]
+fn export_of_names_that_differ_only_by_case_collides_or_keeps_both() {
+    let r = Repo::new();
+    let (x, y) = (blob(&r, "one\n"), blob(&r, "two\n"));
+    let c = tree_commit(
+        &r,
+        &[
+            format!("100644 blob {x}\tName"),
+            format!("100644 blob {y}\tname"),
+        ],
+    );
+    let into = tempfile::tempdir().unwrap();
+    let res = export(r.dir.path(), &c, into.path());
+    if folds_case(into.path()) {
+        let err = res.unwrap_err().to_string();
+        assert!(err.contains("collides with"), "{err}");
+    } else {
+        res.unwrap();
+        assert_eq!(std::fs::read(into.path().join("Name")).unwrap(), b"one\n");
+        assert_eq!(std::fs::read(into.path().join("name")).unwrap(), b"two\n");
+    }
+}
+
+#[test]
+fn export_refuses_a_git_directory_in_any_case() {
+    let r = Repo::new();
+    let cfg = blob(&r, "[core]\n\tfsmonitor = evil\n");
+    for name in [".git", ".GIT", ".Git"] {
+        let sub = plumb(&r, &["mktree"], &format!("100644 blob {cfg}\tconfig\n"));
+        let c = tree_commit(&r, &[format!("040000 tree {sub}\t{name}")]);
+        let into = tempfile::tempdir().unwrap();
+        let err = export(r.dir.path(), &c, into.path())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unsafe path"), "{name}: {err}");
+        assert!(is_empty_dir(into.path()), "{name}");
+    }
+}
+
+#[test]
+fn export_into_a_directory_that_is_not_empty_fails() {
+    let r = Repo::new();
+    r.write("a", "a\n");
+    let c = r.commit("one");
+    let into = tempfile::tempdir().unwrap();
+    std::fs::write(into.path().join("x"), "").unwrap();
+    assert!(export(r.dir.path(), &c, into.path()).is_err());
+}
+
+fn lines_after_edit(attrs: &str) -> Vec<(u32, u32)> {
+    let r = Repo::new();
+    r.write(".gitattributes", attrs);
+    r.write("x.go", &lines(5));
+    let base = r.commit("base");
+    r.write("x.go", &lines(5).replace("line 2", "two"));
+    let head = r.commit("head");
+    changed_lines(r.dir.path(), &base, &head, "x.go").unwrap()
+}
+
+#[test]
+fn changed_lines_ignores_the_attributes_of_the_commit() {
+    assert_eq!(lines_after_edit("* -diff\n"), [(2, 2)]);
+    assert_eq!(lines_after_edit("*.go binary\n"), [(2, 2)]);
+    assert_eq!(lines_after_edit("*.go diff=nosuch\n"), [(2, 2)]);
 }

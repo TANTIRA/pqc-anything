@@ -724,6 +724,7 @@ mod tests {
             hits.iter().any(|n| n.unreadable)
         };
         assert!(flag("src/big.go"));
+        assert!(flag("blob.bin"));
         assert!(flag("package.json"));
         assert!(flag("nested.go"));
         let stack = r

@@ -134,6 +134,7 @@ pub fn changed_lines(repo: &Path, base: &str, head: &str, path: &str) -> Result<
         "--literal-pathspecs",
         "diff",
         "-U0",
+        "--text",
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
@@ -221,21 +222,6 @@ fn os_path(bytes: &[u8]) -> std::path::PathBuf {
 }
 
 #[cfg(unix)]
-fn set_mode(path: &Path, executable: bool) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let bits = if executable { 0o755 } else { 0o644 };
-    Ok(std::fs::set_permissions(
-        path,
-        std::fs::Permissions::from_mode(bits),
-    )?)
-}
-
-#[cfg(not(unix))]
-fn set_mode(_: &Path, _: bool) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(unix)]
 fn make_link(target: &[u8], at: &Path) -> Result<()> {
     Ok(std::os::unix::fs::symlink(os_path(target), at)?)
 }
@@ -245,14 +231,89 @@ fn make_link(_: &[u8], _: &Path) -> Result<()> {
     bail!("links cannot be exported on this system")
 }
 
-/// Writes the files of `commit` (not the working tree) into `into`: exactly the blobs the scan
-/// reads, with no attributes, filters or text conversion. Modes 100644 and 100755 are files,
-/// 120000 is a link, 160000 (a submodule) is an empty directory.
+fn collision(rel: &Path, other: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{} collides with {} on this filesystem; the commit cannot be exported here",
+        escaped(&rel.to_string_lossy()),
+        escaped(&other.to_string_lossy())
+    )
+}
+
+/// Creates the directories above `rel` (and `rel` itself when `dir`), one at a time, looking at
+/// each with `symlink_metadata`. A component that exists and is a link or not a directory is a
+/// name that folds to another entry: nothing is ever written through it.
+fn make_parents(into: &Path, rel: &Path, dir: bool) -> Result<()> {
+    let parts: Vec<_> = rel.components().collect();
+    let n = if dir { parts.len() } else { parts.len() - 1 };
+    let mut at = into.to_path_buf();
+    for (i, part) in parts[..n].iter().enumerate() {
+        at.push(part);
+        let shown: std::path::PathBuf = parts[..=i].iter().collect();
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_dir() => {}
+            Ok(_) => return Err(collision(rel, &shown)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&at)?,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+/// The name already on disk that `rel` folded into, for the error text.
+fn existing_twin(into: &Path, rel: &Path) -> std::path::PathBuf {
+    let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) else {
+        return rel.to_path_buf();
+    };
+    let want = name.to_string_lossy().to_lowercase();
+    std::fs::read_dir(into.join(parent))
+        .ok()
+        .and_then(|d| {
+            d.flatten()
+                .find(|e| e.file_name().to_string_lossy().to_lowercase() == want)
+        })
+        .map_or_else(|| rel.to_path_buf(), |e| parent.join(e.file_name()))
+}
+
+fn write_new(into: &Path, rel: &Path, dest: &Path, blob: &[u8], executable: bool) -> Result<()> {
+    use std::io::Write;
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(if executable { 0o755 } else { 0o644 });
+    }
+    let _ = executable;
+    let mut file = open.open(dest).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => collision(rel, &existing_twin(into, rel)),
+        _ => e.into(),
+    })?;
+    file.write_all(blob)?;
+    #[cfg(unix)]
+    {
+        // The umask may have cleared bits: set the mode on the open file, not on the path.
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(if executable {
+            0o755
+        } else {
+            0o644
+        }))?;
+    }
+    Ok(())
+}
+
+/// Writes the files of `commit` (not the working tree) into the empty directory `into`: exactly
+/// the blobs the scan reads, with no attributes, filters or text conversion. Modes 100644 and
+/// 100755 are files, 120000 is a link, 160000 (a submodule) is an empty directory. Nothing is
+/// written through a link or outside `into`, whatever the filesystem does with case or Unicode:
+/// a name that collides with an earlier entry is an error.
 pub fn export(repo: &Path, commit: &str, into: &Path) -> Result<()> {
-    use std::path::Component;
     refuse_option(commit)?;
     let sha = sha_of(repo, commit)?;
     std::fs::create_dir_all(into).with_context(|| format!("cannot create {}", into.display()))?;
+    if std::fs::read_dir(into)?.next().is_some() {
+        bail!("{} is not empty", into.display());
+    }
     let listing = git(repo, &["ls-tree", "-r", "-z", &sha])?;
     for rec in listing.split(|&b| b == 0).filter(|r| !r.is_empty()) {
         // "<mode> <type> <oid>\t<path>"
@@ -264,31 +325,33 @@ pub fn export(repo: &Path, commit: &str, into: &Path) -> Result<()> {
         let [mode, _, oid] = head.split(' ').collect::<Vec<_>>()[..] else {
             bail!("unreadable git ls-tree output");
         };
-        let rel_buf = os_path(&rec[tab + 1..]);
-        let rel = rel_buf.as_path();
-        if rel.as_os_str().is_empty()
-            || !rel.components().all(|c| matches!(c, Component::Normal(_)))
-        {
+        let raw = &rec[tab + 1..];
+        let unsafe_part =
+            |c: &[u8]| c.is_empty() || c == b"." || c == b".." || c.eq_ignore_ascii_case(b".git");
+        if raw.split(|&b| b == b'/').any(unsafe_part) {
             bail!(
                 "unsafe path in the commit: {}",
-                escaped(&rel.to_string_lossy())
+                escaped(&String::from_utf8_lossy(raw))
             );
         }
-        let dest = into.join(rel);
+        let rel = os_path(raw);
+        let dest = into.join(&rel);
         if mode == "160000" {
-            std::fs::create_dir_all(&dest)?;
+            make_parents(into, &rel, true)?;
             continue;
         }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        make_parents(into, &rel, false)?;
         let blob = git(repo, &["cat-file", "blob", oid])?;
         match mode {
-            "100644" | "100755" => {
-                std::fs::write(&dest, &blob)?;
-                set_mode(&dest, mode == "100755")?;
+            "100644" | "100755" => write_new(into, &rel, &dest, &blob, mode == "100755")?,
+            "120000" => {
+                make_link(&blob, &dest).map_err(|e| match e.downcast_ref::<std::io::Error>() {
+                    Some(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
+                        collision(&rel, &existing_twin(into, &rel))
+                    }
+                    _ => e,
+                })?
             }
-            "120000" => make_link(&blob, &dest)?,
             _ => bail!("unexpected mode {} in the commit", escaped(mode)),
         }
     }
