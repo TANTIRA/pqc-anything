@@ -2,7 +2,7 @@
 //! target file, or taken from `config.yaml`. Only named hosts are ever listed.
 
 use super::{Endpoint, Protocol};
-use crate::config::Control;
+use crate::config::{Control, address_key};
 use crate::tree::{SIZE_CAP, Tree};
 use std::io::Read;
 use std::net::Ipv6Addr;
@@ -97,6 +97,9 @@ pub fn endpoints(
     control: &Control,
     tree: &dyn Tree,
 ) -> Result<Vec<Endpoint>, String> {
+    if input.ssh && input.ca.is_some() {
+        return Err("--ca is for TLS endpoints and cannot be used with --ssh".into());
+    }
     let mut listed: Vec<String> = input.typed.to_vec();
     if let Some(f) = input.targets {
         listed.extend(read_targets(f)?);
@@ -106,7 +109,10 @@ pub fn endpoints(
             return Err("--ssh needs endpoints typed on the command line or in --targets".into());
         }
         for e in control.assets.iter().flat_map(|a| &a.endpoints) {
-            if !listed.contains(&e.address) {
+            if !listed
+                .iter()
+                .any(|l| address_key(l) == address_key(&e.address))
+            {
                 listed.push(e.address.clone());
             }
         }
@@ -116,19 +122,14 @@ pub fn endpoints(
     } else {
         Protocol::Tls
     };
-    let cli_ca = match (input.ca, input.ssh) {
-        (Some(p), false) if listed.iter().any(|a| !is_configured(control, a)) => {
-            Some(read_capped(p)?)
-        }
-        _ => None,
-    };
+    let cli_ca = input.ca.map(read_capped).transpose()?;
     let mut out = Vec::new();
     for address in listed {
         let (host, port) = parse_target(&address)?;
         let found = control.assets.iter().find_map(|a| {
             a.endpoints
                 .iter()
-                .find(|e| e.address == address)
+                .find(|e| address_key(&e.address) == address_key(&address))
                 .map(|e| (a, e))
         });
         let (asset, server_name, ca) = match found {
@@ -160,13 +161,6 @@ pub fn endpoints(
         return Err("no endpoints to probe".into());
     }
     Ok(out)
-}
-
-fn is_configured(control: &Control, address: &str) -> bool {
-    control
-        .assets
-        .iter()
-        .any(|a| a.endpoints.iter().any(|e| e.address == address))
 }
 
 #[cfg(test)]
@@ -387,5 +381,54 @@ mod tests {
         let (control, tree) = setup("policy: nist\n", &[]);
         let e = endpoints(&input(&[]), &control, &tree).unwrap_err();
         assert_eq!(e, "no endpoints to probe");
+    }
+
+    #[test]
+    fn config_match_ignores_host_case_and_port_spelling() {
+        let (control, tree) = setup(&web_root_sketch(), &[]);
+        let typed = ["API.Example.com:0443".to_string()];
+        let list = endpoints(&input(&typed), &control, &tree).unwrap();
+        assert_eq!(list[0].asset.as_deref(), Some("api-tls"));
+    }
+
+    #[test]
+    fn a_given_ca_must_be_readable_and_not_used_with_ssh() {
+        let (control, tree) = setup(&web_root_sketch(), &[]);
+        let missing = std::path::PathBuf::from("/nonexistent/ca.pem");
+        // every address is configured, yet a bad --ca is still an error
+        let typed = ["api.example.com:443".to_string()];
+        let inp = ListInput {
+            ca: Some(&missing),
+            ..input(&typed)
+        };
+        assert!(endpoints(&inp, &control, &tree).is_err());
+        let (_d, ca) = file_with(b"PEM");
+        let typed = ["h.test:22".to_string()];
+        let inp = ListInput {
+            ssh: true,
+            ca: Some(&ca),
+            ..input(&typed)
+        };
+        let e = endpoints(&inp, &control, &tree).unwrap_err();
+        assert!(e.contains("--ca") && e.contains("--ssh"), "{e}");
+    }
+
+    #[test]
+    fn a_ten_line_target_file_gives_ten_endpoints_in_order() {
+        let names: Vec<String> = (0..10)
+            .map(|i| format!("h{}.test:{}", 9 - i, 8000 + i))
+            .collect();
+        let (_d, p) = file_with(names.join("\n").as_bytes());
+        let (control, tree) = setup("policy: nist\n", &[]);
+        let inp = ListInput {
+            targets: Some(&p),
+            ..input(&[])
+        };
+        let got: Vec<String> = endpoints(&inp, &control, &tree)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.address)
+            .collect();
+        assert_eq!(got, names);
     }
 }
