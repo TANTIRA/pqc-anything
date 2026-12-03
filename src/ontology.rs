@@ -167,6 +167,13 @@ impl Ontology {
             .map(|&i| &self.data.algorithms[i])
     }
 
+    /// The algorithm whose name or an alias is exactly `name`. Protocol names on the wire are
+    /// exact; `algorithm` ignores case.
+    pub fn algorithm_exact(&self, name: &str) -> Option<&Algorithm> {
+        self.algorithm(name)
+            .filter(|a| a.name == name || a.aliases.iter().any(|x| x == name))
+    }
+
     pub fn algorithm_by_oid(&self, oid: &str) -> Option<&Algorithm> {
         self.by_oid.get(oid).map(|&i| &self.data.algorithms[i])
     }

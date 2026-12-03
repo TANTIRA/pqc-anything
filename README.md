@@ -233,9 +233,10 @@ packet, the client and the server, the protocol and, for TLS, the version
 and the server name. Then come two lines, `key_exchange` and `signature`,
 each with the negotiated name and its kind: `classical`, `hybrid`, `pqc`,
 `pre-standard` or `unknown`. When a value cannot be read, the line says
-`not-assessed` and why. `offered` lists what the client offered. At the end,
-one line for each count that is not zero says what the tool did not read,
-for example connections that were not handshakes.
+`not-assessed` and why. `offered` lists what the client offered. At the end
+come the counts that are not zero, one line each: the number of packets read,
+then what the tool did not read, for example connections that were not
+handshakes, or connections whose first bytes are missing from the capture.
 
 An example with the capture in this repository:
 
@@ -271,15 +272,24 @@ What it cannot read:
 - QUIC and HTTP/3. Their handshake is encrypted.
 - STARTTLS, where TLS starts inside another protocol. Such a connection is
   counted as not a handshake.
-- A connection whose start is not in the capture.
+- A connection whose start is not in the capture. When the capture shows
+  that its first bytes are missing (a lost packet, a cut packet or the
+  buffer limit), it is counted as a connection that could not be read.
+  Otherwise, for example when the capture began mid-stream, it is counted
+  as not a handshake.
+- A capture of one direction only. A session needs both directions of its
+  connection; with only the client's packets it is listed as not assessed.
+  Each such connection also stays open to the end of the file and keeps its
+  buffer, so past about 4 000 of them later connections are counted as not
+  read because of the buffer limit.
 
 The exit codes are:
 
 - **0**: the file was read to its end. Sessions that could not be assessed
   are listed and do not change the exit code.
 - **3**: the file cannot be opened, is not pcap or pcapng, is damaged, or
-  ends inside a packet. The sessions read before the problem are still
-  printed, followed by the error.
+  ends inside a packet, or reading it fails part of the way. The sessions
+  read before the problem are still printed, followed by the error.
 
 ## Principles
 

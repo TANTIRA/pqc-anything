@@ -107,7 +107,10 @@ fn the_fixture_in_json() {
 #[test]
 fn json_is_the_same_bytes_on_every_run() {
     let file = fixture("three-sessions.pcapng");
-    assert_eq!(run_file(&file, true).stdout, run_file(&file, true).stdout);
+    let (a, b) = (run_file(&file, true), run_file(&file, true));
+    assert_eq!((code(&a), code(&b)), (0, 0), "{}", stderr(&a));
+    assert!(!a.stdout.is_empty());
+    assert_eq!(a.stdout, b.stdout);
 }
 
 #[test]

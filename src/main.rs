@@ -140,15 +140,18 @@ fn run_pcap(file: &Path, as_json: bool) -> Result<ExitCode> {
         error: None,
     };
     let a = pqc_anything::pcap::analyze(&mut r, &pqc_anything::ontology::Ontology::embedded());
+    // A read error after some packets: print what was read, then the error (exit 3).
+    if r.error.is_none() || a.counts.packets > 0 {
+        let out = if as_json {
+            json::render_pcap(&shown, &a)
+        } else {
+            text::render_pcap(&shown, &a)
+        };
+        emit(&mut std::io::stdout(), &out)?;
+    }
     if let Some(e) = &r.error {
         return Err(cannot(e));
     }
-    let out = if as_json {
-        json::render_pcap(&shown, &a)
-    } else {
-        text::render_pcap(&shown, &a)
-    };
-    emit(&mut std::io::stdout(), &out)?;
     Ok(ExitCode::from(if a.error.is_some() { 3 } else { 0 }))
 }
 

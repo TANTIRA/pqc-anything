@@ -151,10 +151,8 @@ pub fn ssh_posture(
     let pq_kex: Vec<String> = methods
         .iter()
         .filter(|k| {
-            ontology.algorithm(k).is_some_and(|a| {
-                (a.name == ***k || a.aliases.contains(k))
-                    && a.primitive == Primitive::KeyEstablishment
-                    && !a.quantum_vulnerable
+            ontology.algorithm_exact(k).is_some_and(|a| {
+                a.primitive == Primitive::KeyEstablishment && !a.quantum_vulnerable
             })
         })
         .map(|k| (*k).clone())

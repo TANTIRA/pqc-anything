@@ -48,6 +48,8 @@ pub struct Counts {
     pub malformed: u64,
     pub link_not_read: u64,
     pub not_a_handshake: u64,
+    /// Connections whose first bytes are missing: a hole, a cut packet or the buffer limit.
+    pub unreadable: u64,
     pub connections_dropped: u64,
     pub bytes_dropped: u64,
     pub streams_capped: u64,
@@ -63,7 +65,7 @@ pub struct Analysis {
 
 /// Kind of a negotiated algorithm (decision 7). Pre-standard wins over hybrid.
 pub fn kind(ont: &Ontology, name: &str) -> &'static str {
-    match ont.algorithm(name) {
+    match ont.algorithm_exact(name) {
         None => "unknown",
         Some(a) if a.pre_standard => "pre-standard",
         Some(a) if a.hybrid => "hybrid",
@@ -118,10 +120,16 @@ fn judge(parsed: &mut HashMap<u64, usize>, c: &Connection) -> Verdict {
     }
 }
 
-/// Turns a finished connection into a session, or counts it as not a handshake.
+/// Turns a finished connection into a session, or counts it as unreadable or not a handshake.
 fn keep(c: Connection, ont: &Ontology, sessions: &mut Vec<Session>, counts: &mut Counts) {
     let Some((a_is_client, h)) = read(&c) else {
-        counts.not_a_handshake += 1;
+        // Bytes that were not kept say nothing about the protocol.
+        let looks = |d: &[u8]| d.starts_with(&[0x16, 0x03]) || d.starts_with(b"SSH-");
+        if c.gap || c.cut || c.capped || looks(&c.a_to_b) || looks(&c.b_to_a) {
+            counts.unreadable += 1;
+        } else {
+            counts.not_a_handshake += 1;
+        }
         return;
     };
     let (client, server) = if a_is_client { (c.a, c.b) } else { (c.b, c.a) };
@@ -165,13 +173,14 @@ fn keep(c: Connection, ont: &Ontology, sessions: &mut Vec<Session>, counts: &mut
     }
     // A hole after a handshake read in full changes nothing.
     if !complete {
+        let capped = format!(
+            "the handshake is longer than the {} KiB kept per direction",
+            flow::STREAM_CAP / 1024
+        );
         for (hit, reason) in [
             (c.gap, "gap in the capture"),
             (c.cut, "packet cut by the capture's snapshot length"),
-            (
-                c.capped,
-                "the handshake is longer than the 64 KiB kept per direction",
-            ),
+            (c.capped, capped.as_str()),
         ] {
             if hit {
                 s.not_assessed.push(reason.to_string());

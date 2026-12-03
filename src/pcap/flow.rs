@@ -8,6 +8,8 @@ use super::net::Segment;
 pub const STREAM_CAP: usize = 64 * 1024;
 pub const MAX_OPEN: usize = 65_536;
 pub const MAX_BUFFERED: usize = 256 * 1024 * 1024;
+/// Times a direction without a SYN may move its start to earlier data.
+const MAX_RESTARTS: usize = 16;
 
 #[derive(Debug)]
 pub struct Connection {
@@ -91,6 +93,10 @@ struct Dir {
     /// A cut segment stops the stream here.
     cut_end: Option<usize>,
     capped: bool,
+    /// Times the start moved to earlier data without a SYN.
+    restarts: usize,
+    /// Earlier data came after the last allowed restart and was not read.
+    lost_start: bool,
 }
 
 impl Dir {
@@ -131,7 +137,6 @@ impl Dir {
         if off >= end {
             return false;
         }
-        self.seen_end = self.seen_end.max(end);
         let part = bytes.get(..end - off).unwrap_or_default();
         if !self.main {
             if self.no_buffer || !budget.take(STREAM_CAP) {
@@ -149,6 +154,8 @@ impl Dir {
         } else if !self.store_ahead(budget, off, part) {
             return false;
         }
+        // Only bytes kept count: bytes the budget refused are a limit, not a hole.
+        self.seen_end = self.seen_end.max(end);
         self.drain(data, budget);
         data.len() > before
     }
@@ -244,7 +251,8 @@ impl Live {
         c.cut = x.cut_end.is_some() || y.cut_end.is_some();
         if !self.released {
             let gap = |d: &Dir, data: &[u8]| {
-                !d.no_buffer && d.seen_end > data.len() && d.cut_end != Some(data.len())
+                d.lost_start
+                    || (!d.no_buffer && d.seen_end > data.len() && d.cut_end != Some(data.len()))
             };
             c.gap = gap(x, &c.a_to_b) || gap(y, &c.b_to_a);
         }
@@ -428,9 +436,11 @@ impl Flows {
                 }
             }
         }
+        let mut earlier = false;
         match dir.start {
             None => dir.start = Some(seq),
-            // Without a SYN the stream starts at the earliest data seen within the cap.
+            // Without a SYN the stream starts at the earliest data seen within the cap. Each
+            // restart copies the stream again, so a hostile capture gets MAX_RESTARTS of them.
             Some(old)
                 if !live.released
                     && !dir.syn
@@ -438,11 +448,18 @@ impl Flows {
                     && usize::try_from(old.wrapping_sub(seq))
                         .is_ok_and(|d| d > 0 && d < STREAM_CAP) =>
             {
-                dir.rebase(data, budget, seq);
+                if dir.restarts < MAX_RESTARTS {
+                    dir.restarts += 1;
+                    dir.rebase(data, budget, seq);
+                } else {
+                    // Not counted in bytes_dropped: the buffer limit did not drop it.
+                    dir.lost_start = true;
+                    earlier = true;
+                }
             }
             Some(_) => {}
         }
-        let grew = !live.released && dir.insert(data, budget, seq, &s.payload, s.cut);
+        let grew = !live.released && !earlier && dir.insert(data, budget, seq, &s.payload, s.cut);
         dir.fin |= s.fin;
         if grew {
             live.release_if_not_handshake(budget);
@@ -619,7 +636,8 @@ mod tests {
 
     #[test]
     fn shuffled_segments_give_the_same_bytes() {
-        let (up, down) = (tls_bytes(3000, 3), tls_bytes(2000, 4));
+        // 15 segments a direction: fully reversed, the stream restarts 14 times, within the cap.
+        let (up, down) = (tls_bytes(1500, 3), tls_bytes(1500, 4));
         let base = handshake(7, 70_000, &up, &down);
         let n = base.len();
         let orders: Vec<Vec<usize>> = vec![
@@ -779,6 +797,47 @@ mod tests {
         assert_eq!(open[0].a_to_b.len(), 10);
         assert!(!open[0].capped);
         assert!(open[1].a_to_b.is_empty() && open[1].capped);
+    }
+
+    #[test]
+    fn a_store_the_budget_refuses_is_capped_not_a_gap() {
+        // Room for the contiguous buffer only: the bytes past the hole cannot be stored.
+        let mut flows = Flows::with_limits(MAX_OPEN, STREAM_CAP);
+        let up = tls_bytes(300, 21);
+        run(
+            &mut flows,
+            vec![
+                seg(client(0), server(), 0, &up[..100]),
+                seg(client(0), server(), 200, &up[200..]),
+            ],
+        );
+        let (open, overflow) = flows.finish();
+        assert_eq!(open[0].a_to_b, &up[..100]);
+        assert!(open[0].capped && !open[0].gap);
+        assert_eq!(overflow.bytes_dropped, 100);
+    }
+
+    #[test]
+    fn falling_no_syn_segments_restart_the_stream_at_most_16_times() {
+        let up = tls_bytes(60_000, 22);
+        let n = up.len() / 6;
+        let segs = (0..n)
+            .rev()
+            .map(|i| seg(client(0), server(), (i * 6) as u32, &up[i * 6..i * 6 + 6]))
+            .collect();
+        let t = std::time::Instant::now();
+        let (out, overflow) = run_all(segs);
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            t.elapsed()
+        );
+        // The first segment sets the start and 16 earlier ones move it; the rest are not read.
+        let start = (n - 1 - MAX_RESTARTS) * 6;
+        assert_eq!(out[0].a_to_b, &up[start..]);
+        assert!(out[0].gap, "the earlier bytes were not read");
+        assert!(!out[0].capped);
+        assert_eq!(overflow.bytes_dropped, 0);
     }
 
     #[test]

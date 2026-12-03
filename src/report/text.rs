@@ -286,7 +286,11 @@ fn negotiated(name: &str, n: &Option<Negotiated>, s: &Session) -> String {
 
 /// The `pcap` report. Every line goes through `escape`: the capture supplies much of this text.
 pub fn render_pcap(file: &str, a: &Analysis) -> String {
-    let mut lines = vec![format!("pcap {file}: {} sessions", a.sessions.len())];
+    let n = a.sessions.len();
+    let mut lines = vec![format!(
+        "pcap {file}: {n} {}",
+        if n == 1 { "session" } else { "sessions" }
+    )];
     for s in &a.sessions {
         lines.push(String::new());
         let mut head = format!(
@@ -321,6 +325,12 @@ pub fn render_pcap(file: &str, a: &Analysis) -> String {
             c.not_a_handshake,
             "connections were not TLS or SSH handshakes (captured mid-stream, STARTTLS, other \
              protocols, or connections with no data such as port scans)"
+                .to_string(),
+        ),
+        (
+            c.unreadable,
+            "connections could not be read: their first bytes are missing from the capture or \
+             over the buffer limit"
                 .to_string(),
         ),
         (

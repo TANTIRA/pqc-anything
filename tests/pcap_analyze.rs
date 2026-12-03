@@ -196,3 +196,195 @@ fn ssh_session_lists_the_client_offer() {
         "mlkem768x25519-sha256"
     );
 }
+
+#[test]
+fn kind_needs_the_exact_name() {
+    let ont = Ontology::embedded();
+    assert_eq!(kind(&ont, "mlkem768x25519-sha256"), "hybrid");
+    assert_eq!(kind(&ont, "MLKEM768X25519-SHA256"), "unknown");
+    assert_eq!(kind(&ont, "x25519mlkem768"), "unknown");
+}
+
+/// True for a frame sent from port `port` that carries data.
+fn data_from(f: &[u8], port: u16) -> bool {
+    f[34..36] == port.to_be_bytes() && f.len() > 54
+}
+
+#[test]
+fn a_lost_client_hello_is_unreadable_not_a_non_handshake() {
+    let mut frames = packets(&[hybrid_conn("10.0.0.1:40000", "10.0.0.2:443", 1400)]);
+    let first = frames.iter().position(|f| data_from(f, 40000)).unwrap();
+    frames.remove(first);
+    let a = run(&frames);
+    assert!(a.sessions.is_empty(), "{a:?}");
+    assert_eq!(a.counts.not_a_handshake, 0, "{a:?}");
+    assert_eq!(a.counts.unreadable, 1, "{a:?}");
+    let out = pqc_anything::report::text::render_pcap("x.pcap", &a);
+    assert!(
+        out.contains(
+            "1 connections could not be read: their first bytes are missing from the capture \
+             or over the buffer limit\n"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("not TLS or SSH"), "{out}");
+}
+
+#[test]
+fn a_snapshot_that_removes_every_payload_byte_is_unreadable() {
+    let frames = packets(&[hybrid_conn("10.0.0.1:40000", "10.0.0.2:443", 1400)]);
+    let cut: Vec<usize> = (0..frames.len()).collect();
+    let a = analyze(
+        &write_pcap_cut(&frames, &cut, 54)[..],
+        &Ontology::embedded(),
+    );
+    assert!(a.sessions.is_empty(), "{a:?}");
+    assert_eq!(
+        (a.counts.not_a_handshake, a.counts.unreadable),
+        (0, 1),
+        "{a:?}"
+    );
+}
+
+/// Decision: a capture of only one direction holds every half-open connection until the end,
+/// so after MAX_BUFFERED / STREAM_CAP of them the rest, a complete session too, keep no bytes.
+/// They are counted as unreadable, never as not a handshake.
+#[test]
+fn one_direction_connections_past_the_buffer_limit_are_unreadable() {
+    let g = [kx_group::X25519];
+    let (c, s) = tls13_config(&g, &g);
+    let (hello, _) = handshake(c, s, "example.test");
+    let conns: Vec<Conn> = (0..5000u32)
+        .map(|i| Conn {
+            client: SocketAddrV4::new([10, 1, (i / 200) as u8, (i % 200) as u8 + 1].into(), 40000),
+            server: addr("10.0.0.2:443"),
+            to_server: hello.clone(),
+            to_client: Vec::new(),
+            mss: 1400,
+        })
+        .collect();
+    let mut frames: Vec<_> = packets(&conns)
+        .into_iter()
+        .filter(|f| f[34..36] == 40000u16.to_be_bytes())
+        .collect();
+    frames.extend(packets(&[hybrid_conn(
+        "10.0.9.1:40001",
+        "10.0.9.2:443",
+        1400,
+    )]));
+    let a = run(&frames);
+    let held = pqc_anything::pcap::flow::MAX_BUFFERED / pqc_anything::pcap::flow::STREAM_CAP;
+    assert_eq!(a.sessions.len(), held);
+    assert!(a.sessions.iter().all(|s| s.key_exchange.is_none()));
+    assert!(a.sessions.iter().all(|s| s.client != "10.0.9.1:40001"));
+    assert_eq!(a.counts.not_a_handshake, 0);
+    assert_eq!(a.counts.unreadable, (5000 - held + 1) as u64);
+    assert!(a.counts.bytes_dropped > 0);
+}
+
+#[test]
+fn a_hole_after_a_complete_handshake_adds_nothing() {
+    let mut frames = packets(&[hybrid_conn("10.0.0.1:40000", "10.0.0.2:443", 100)]);
+    let server: Vec<usize> = (0..frames.len())
+        .filter(|&i| data_from(&frames[i], 443))
+        .collect();
+    let (first, hole, last) = (
+        server[0],
+        server[server.len() - 2],
+        server[server.len() - 1],
+    );
+    // The last server segment arrives first, and the one before it never arrives.
+    let moved = frames[last].clone();
+    frames.remove(last);
+    frames.remove(hole);
+    frames.insert(first, moved);
+    let a = run(&frames);
+    assert_eq!(a.sessions.len(), 1, "{a:?}");
+    let s = &a.sessions[0];
+    assert_eq!(s.key_exchange.as_ref().unwrap().kind, "hybrid");
+    assert_eq!(s.not_assessed, ["TLS 1.3 encrypts the certificate"]);
+}
+
+/// A pcap file whose frames at `cut` keep only their first `keep` bytes.
+fn write_pcap_cut(frames: &[Vec<u8>], cut: &[usize], keep: usize) -> Vec<u8> {
+    let short: Vec<Vec<u8>> = frames
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            if cut.contains(&i) {
+                f[..keep].to_vec()
+            } else {
+                f.clone()
+            }
+        })
+        .collect();
+    let mut file = write_pcap(&short, 1);
+    let mut at = 24;
+    for (i, f) in short.iter().enumerate() {
+        file[at + 12..at + 16].copy_from_slice(&(frames[i].len() as u32).to_le_bytes());
+        at += 16 + f.len();
+    }
+    file
+}
+
+#[test]
+fn a_snapshot_cut_packet_adds_the_cut_reason() {
+    let frames = packets(&[hybrid_conn("10.0.0.1:40000", "10.0.0.2:443", 100)]);
+    let second = (0..frames.len())
+        .filter(|&i| data_from(&frames[i], 443))
+        .nth(1)
+        .unwrap();
+    let a = analyze(
+        &write_pcap_cut(&frames, &[second], 54 + 40)[..],
+        &Ontology::embedded(),
+    );
+    assert_eq!(a.sessions.len(), 1, "{a:?}");
+    let s = &a.sessions[0];
+    assert!(s.key_exchange.is_none());
+    assert!(
+        s.not_assessed
+            .iter()
+            .any(|r| r == "packet cut by the capture's snapshot length"),
+        "{:?}",
+        s.not_assessed
+    );
+}
+
+#[test]
+fn a_capped_stream_adds_the_capped_reason() {
+    let mut conn = hybrid_conn("10.0.0.1:40000", "10.0.0.2:443", 1400);
+    // Five handshake records of an unknown message type put the ServerHello past the cap.
+    let mut filler = Vec::new();
+    for _ in 0..5 {
+        let n = 16_000usize;
+        filler.extend([22, 3, 3]);
+        filler.extend(((n + 4) as u16).to_be_bytes());
+        filler.extend([99, 0, (n >> 8) as u8, n as u8]);
+        filler.extend(vec![0u8; n]);
+    }
+    filler.extend(conn.to_client);
+    conn.to_client = filler;
+    let a = run(&packets(&[conn]));
+    assert_eq!(a.sessions.len(), 1, "{a:?}");
+    let s = &a.sessions[0];
+    assert!(s.key_exchange.is_none());
+    assert!(
+        s.not_assessed
+            .iter()
+            .any(|r| r == "the handshake is longer than the 64 KiB kept per direction"),
+        "{:?}",
+        s.not_assessed
+    );
+    assert_eq!(a.counts.streams_capped, 1);
+}
+
+#[test]
+fn one_session_is_singular() {
+    let a = run(&packets(&[hybrid_conn(
+        "10.0.0.1:40000",
+        "10.0.0.2:443",
+        1400,
+    )]));
+    let out = pqc_anything::report::text::render_pcap("x.pcap", &a);
+    assert!(out.starts_with("pcap x.pcap: 1 session\n"), "{out}");
+}

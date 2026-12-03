@@ -54,10 +54,15 @@ fn fixture_dir() -> String {
     format!("{}/tests/fixtures/pcap", env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Run once by hand: `cargo test --test pcap_fixtures -- --ignored regenerate_pcap_fixtures`.
+/// Overwrites the committed fixtures, so it does nothing unless `PQC_REGENERATE_FIXTURES=1`:
+/// `PQC_REGENERATE_FIXTURES=1 cargo test --test pcap_fixtures -- --ignored regenerate_pcap_fixtures`.
 #[test]
 #[ignore]
 fn regenerate_pcap_fixtures() {
+    if std::env::var("PQC_REGENERATE_FIXTURES").as_deref() != Ok("1") {
+        eprintln!("set PQC_REGENERATE_FIXTURES=1 to overwrite the committed fixtures");
+        return;
+    }
     let frames = three_sessions();
     let dir = fixture_dir();
     std::fs::create_dir_all(&dir).unwrap();
