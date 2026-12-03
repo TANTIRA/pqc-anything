@@ -20,6 +20,7 @@ pub fn extract(source: &[u8]) -> SourceFacts {
         imports: HashMap::new(),
         statics: HashSet::new(),
         consts: HashMap::new(),
+        const_reads: vec![],
         wildcards: vec![],
         cls: None,
         too_deep: Cell::new(false),
@@ -58,6 +59,15 @@ pub fn extract(source: &[u8]) -> SourceFacts {
         .filter_map(|(k, v)| Some((k, v?)))
         .collect();
     ex.walk(root, &None, None, 0);
+    // A constant's literal belongs to the first call that reads it: the call's rule covers it.
+    for (name, idx) in std::mem::take(&mut ex.const_reads) {
+        let (value, at) = &ex.consts[&name];
+        if let Some(s) = ex.facts.strings.iter_mut().find(|s| {
+            s.in_use.is_none() && s.line == *at && s.function.is_none() && s.value == *value
+        }) {
+            s.in_use = Some(idx);
+        }
+    }
     ex.facts.too_deep = ex.too_deep.get();
     ex.facts.partial |= ex.facts.too_deep;
     ex.facts
@@ -70,7 +80,9 @@ struct Ex<'a> {
     /// Simple names brought by `import static a.b.C.NAME;`.
     statics: HashSet<String>,
     /// `static final String` fields of the file whose value is a literal (or literals joined by `+`).
-    consts: HashMap<String, String>,
+    consts: HashMap<String, (String, u32)>,
+    /// (constant, use index) for each call argument that is a file constant, in walk order.
+    const_reads: Vec<(String, usize)>,
     /// Packages of `import a.b.*;`, in file order.
     wildcards: Vec<String>,
     /// The class whose body is being walked.
@@ -224,7 +236,7 @@ impl<'a> Ex<'a> {
             "identifier" => {
                 let t = self.text(n);
                 match (self.consts.get(&t), self.imports.get(&t)) {
-                    (Some(v), _) => Arg::Str(v.clone()),
+                    (Some((v, _)), _) => Arg::Str(v.clone()),
                     (None, Some(s)) => Arg::Name(s.clone()),
                     _ => Arg::Other,
                 }
@@ -255,8 +267,12 @@ impl<'a> Ex<'a> {
         Some(out)
     }
 
-    /// Every `static final String NAME = <literal>;` field; a name declared twice maps to `None`.
-    fn constants(&self, n: Node, out: &mut HashMap<String, Option<String>>, d: u32) {
+    /// Every `static final String NAME = <literal>;` field with the line of its value; a name
+    /// declared twice maps to `None`.
+    // shortcut: one table for the file, so a parameter or local that shadows a field still reads as
+    // the field's literal (a false finding, never a missed one); upgrade to scoped lookup if that
+    // shows up in real code.
+    fn constants(&self, n: Node, out: &mut HashMap<String, Option<(String, u32)>>, d: u32) {
         if d > MAX_DEPTH {
             self.too_deep.set(true);
             return;
@@ -289,9 +305,10 @@ impl<'a> Ex<'a> {
                         // Literals only: a constant built from another constant is not read here.
                         self.joined_literals(value, d + 1)
                     };
+                    let at = line(value);
                     let name = self.text(name);
                     let dup = out.contains_key(&name);
-                    out.insert(name, if dup { None } else { s });
+                    out.insert(name, if dup { None } else { s.map(|s| (s, at)) });
                 }
             }
             return;
@@ -463,6 +480,12 @@ impl<'a> Ex<'a> {
         }
         for a in args {
             let v = unwrap(a);
+            if v.kind() == "identifier" {
+                let t = self.text(v);
+                if self.consts.contains_key(&t) {
+                    self.const_reads.push((t, idx));
+                }
+            }
             let joined = matches!(self.arg(v, d + 1), Arg::Str(_));
             let iu = (is_plain_string(v) || joined).then_some(idx);
             self.walk(v, func, iu, d + 1);
@@ -615,6 +638,9 @@ class A {
                 Arg::Other,
             ]
         );
+        // A constant's literal belongs to the first call that reads it, so the screen skips it.
+        let rsa = f.strings.iter().find(|s| s.value == "RSA").unwrap();
+        assert_eq!(rsa.in_use.map(|i| f.uses[i].line), Some(8));
         // The literals of a joined argument belong to its call, so the screen skips them.
         let ecdsa = f.strings.iter().find(|s| s.value == "ECDSA").unwrap();
         assert!(ecdsa.in_use.is_some());
