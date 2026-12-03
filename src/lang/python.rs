@@ -177,7 +177,8 @@ impl<'a> Ex<'a> {
         }
         let mut s = self.imports.get(&self.text(n))?.clone();
         for t in tail.iter().rev() {
-            s = format!("{s}.{t}");
+            s.push('.');
+            s.push_str(t);
         }
         Some(s)
     }
