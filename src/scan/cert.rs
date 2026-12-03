@@ -1,7 +1,7 @@
 //! Certificates, public keys and trust stores.
 use super::Outcome;
 use super::screen::use_kind;
-use crate::model::{Evidence, Finding, KeySize, Kind, PathClass, Primitive};
+use crate::model::{Evidence, Finding, KeySize, Kind, Observer, PathClass, Primitive};
 use crate::ontology::{Algorithm, Ontology};
 use x509_parser::der_parser::oid::Oid;
 use x509_parser::oid_registry::OidRegistry;
@@ -266,6 +266,11 @@ fn one(path: &str, rule: &str, f: &Facts) -> Option<Finding> {
     x.key_size = f.key_size.clone();
     x.category = pick.category;
     x.long_lived = f.ca;
+    // The `file` witness verifies a certificate's signature. A key file carries no signature,
+    // and a TLS probe sees a served certificate, which the reader cannot tell this one is.
+    if rule == "cert" {
+        x.observers = vec![Observer::File];
+    }
     Some(x)
 }
 
@@ -328,6 +333,7 @@ mod tests {
         assert!(!f.long_lived);
         assert_eq!(f.matched, "RSA/sha256WithRSAEncryption");
         assert_eq!(f.rule, "cert");
+        assert_eq!(f.observers, [crate::model::Observer::File]);
         assert_eq!(f.evidence, Evidence::Certificate);
     }
 

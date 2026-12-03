@@ -1,11 +1,19 @@
 //! Group lists and protocol settings as capability findings.
 use crate::lang::{Arg, SourceFacts};
-use crate::model::{CapabilityValue, Evidence, Finding, Kind, PathClass, Primitive};
+use crate::model::{CapabilityValue, Evidence, Finding, Kind, Observer, PathClass, Primitive};
 use crate::ontology::{Ontology, Policy};
 use crate::rules::Lang;
 use crate::scan::screen::use_kind;
 
 pub const GO_GROUP_FIELDS: &[&str] = &["crypto/tls.Config.CurvePreferences"];
+
+/// A TLS listener's settings: the `handshake` witness and a TLS probe see what it negotiates.
+pub(super) const TLS_LISTENER: &[Observer] = &[Observer::Handshake, Observer::TlsProbe];
+/// An sshd's settings: only an SSH probe sees them.
+pub(super) const SSH_SERVER: &[Observer] = &[Observer::SshProbe];
+/// A list in source may set up a TLS client (a `client` witness) or a listener (`handshake`,
+/// TLS probe). The reader cannot tell which, so it names neither.
+const SOURCE_LIST: &[Observer] = &[];
 
 /// `PqOn` when the first group counts as PQC, `PqAvailable` when a later one does. A name that
 /// is not a literal (empty, or a `$` or `{` variable) makes the whole list `Unknown`.
@@ -38,6 +46,7 @@ pub(super) struct At<'a> {
     pub line: u32,
     pub function: Option<String>,
     pub evidence: Evidence,
+    pub observers: &'a [Observer],
 }
 
 /// A capability finding; `matched` is the setting's name, `source` the list as written.
@@ -75,7 +84,7 @@ pub(super) fn capability(
         tier: None,
         stage: None,
         labels: vec![],
-        observers: vec![],
+        observers: at.observers.to_vec(),
     }
 }
 
@@ -131,6 +140,7 @@ pub fn source_group_findings(
         line,
         function: function.clone(),
         evidence: Evidence::Source,
+        observers: SOURCE_LIST,
     };
     let mut out = vec![];
     match lang {
@@ -279,6 +289,8 @@ mod tests {
         );
         assert_eq!(f[0].matched, "CurvePreferences");
         assert_eq!(f[0].function.as_deref(), Some("s"));
+        // A tls.Config may be a client's or a server's: no observer is named for it.
+        assert!(f[0].observers.is_empty());
         let f = run(
             Lang::Go,
             "package k\nimport \"crypto/tls\"\nvar c = tls.Config{MaxVersion: tls.VersionTLS12}",

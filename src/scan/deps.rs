@@ -162,6 +162,7 @@ pub fn dependency_findings(deps: &[Dep], ont: &Ontology) -> Vec<Finding> {
             line: d.line,
             function: None,
             evidence: Evidence::Manifest,
+            observers: &[], // the design names no witness or probe for a dependency
         };
         let base = Finding {
             kind: Kind::Dependency,
@@ -328,6 +329,7 @@ mod tests {
             (f[0].kind.clone(), f[0].evidence.clone()),
             (Kind::Dependency, Evidence::Manifest)
         );
+        assert!(f[0].observers.is_empty()); // the design names no observer for a dependency
         assert_eq!((f[0].path.as_str(), f[0].line), ("package.json", 4));
         let f = dependency_findings(&[dep("crates", "libcrux-ml-kem")], &ont);
         assert_eq!(

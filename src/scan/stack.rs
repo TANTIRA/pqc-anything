@@ -4,7 +4,7 @@
 use crate::model::{CapabilityValue, Evidence, Finding};
 use crate::ontology::{Ontology, Policy};
 use crate::scan::Outcome;
-use crate::scan::groups::{At, capability, value_of_list};
+use crate::scan::groups::{At, SSH_SERVER, TLS_LISTENER, capability, value_of_list};
 use crate::scan::screen::decode;
 use crate::tree::{Entry, EntryKind, SIZE_CAP, Tree};
 use serde::Deserialize;
@@ -137,6 +137,12 @@ impl Ctx<'_> {
             line,
             function: None,
             evidence: Evidence::Config,
+            // `stack-openssh` is an sshd's default; every other stack is a TLS stack's.
+            observers: if stack == "openssh" {
+                SSH_SERVER
+            } else {
+                TLS_LISTENER
+            },
         };
         capability(&at, &format!("stack-{stack}"), stack, value, &bound(source))
     }
@@ -644,6 +650,8 @@ mod tests {
             ("go", crate::model::Kind::Capability)
         );
         assert_eq!(f.line, 3);
+        use crate::model::Observer;
+        assert_eq!(f.observers, [Observer::Handshake, Observer::TlsProbe]);
         assert_eq!(
             one(&nist(&[("go.mod", "go 1.23\n"), TLS]), "stack-go").0,
             ClassicalOnly
@@ -882,6 +890,9 @@ mod tests {
         assert_eq!(at("apt-get install -y openssh-server=1:8.9p1-3").0, Unknown);
         assert_eq!(at("apt-get install -y openssh-server").0, Unknown);
         assert_eq!(at("apt-get install openssh-server").1, "openssh-server");
+        let f = nist(&[("Dockerfile", "FROM scratch\nRUN apk add openssh-server\n")]);
+        assert_eq!(f[0].rule, "stack-openssh");
+        assert_eq!(f[0].observers, [crate::model::Observer::SshProbe]);
     }
 
     #[test]

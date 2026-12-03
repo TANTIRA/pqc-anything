@@ -15,6 +15,9 @@
 #                arg: {key: algorithm, equals_any: [rsa]}  keyword argument
 # A selection rule fires when argument `selector_arg` is not a string literal (and, with
 # `selector_module`, argument 0 names that module); without selector_arg it needs key_size: unknown.
+#   observers  what can observe the use after a change. A call to a crypto library outside TLS is
+#              seen only by a `command` witness (custom protocols, stored data, signatures outside
+#              TLS); a hash has no dimension, so its rules name none.
 #
 # Example (not active):
 #   - id: example-go-rsa
@@ -36,17 +39,18 @@ rules:
     symbols: [crypto/rsa.GenerateKey]
     key_size: {arg: 1}
     long_lived: true
-  - {id: go-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: go, symbols: ["crypto/rsa.*"], imports: [crypto/rsa]}
-  - {id: go-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: go, symbols: ["crypto/ecdsa.*"], imports: [crypto/ecdsa]}
-  - {id: go-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: go, symbols: ["crypto/ecdh.*"], imports: [crypto/ecdh]}
-  - {id: go-ecdh-x25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: go, symbols: [crypto/ecdh.X25519]}
-  - {id: go-dsa, kind: legacy-use, algorithm: DSA, primitive: signature, lang: go, symbols: ["crypto/dsa.*"], imports: [crypto/dsa]}
-  - {id: go-ed25519, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: go, symbols: ["crypto/ed25519.*"], imports: [crypto/ed25519]}
+    observers: [command]
+  - {id: go-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: go, symbols: ["crypto/rsa.*"], imports: [crypto/rsa], observers: [command]}
+  - {id: go-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: go, symbols: ["crypto/ecdsa.*"], imports: [crypto/ecdsa], observers: [command]}
+  - {id: go-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: go, symbols: ["crypto/ecdh.*"], imports: [crypto/ecdh], observers: [command]}
+  - {id: go-ecdh-x25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: go, symbols: [crypto/ecdh.X25519], observers: [command]}
+  - {id: go-dsa, kind: legacy-use, algorithm: DSA, primitive: signature, lang: go, symbols: ["crypto/dsa.*"], imports: [crypto/dsa], observers: [command]}
+  - {id: go-ed25519, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: go, symbols: ["crypto/ed25519.*"], imports: [crypto/ed25519], observers: [command]}
   # crypto/elliptic serves ECDSA and ECDH alike; the curve is the algorithm. P224 has no ontology entry.
-  - {id: go-elliptic, kind: legacy-use, primitive: key-establishment, lang: go, symbols: ["crypto/elliptic.*"], imports: [crypto/elliptic]}
-  - {id: go-elliptic-p256, kind: legacy-use, algorithm: P-256, primitive: key-establishment, lang: go, symbols: [crypto/elliptic.P256]}
-  - {id: go-elliptic-p384, kind: legacy-use, algorithm: P-384, primitive: key-establishment, lang: go, symbols: [crypto/elliptic.P384]}
-  - {id: go-elliptic-p521, kind: legacy-use, algorithm: P-521, primitive: key-establishment, lang: go, symbols: [crypto/elliptic.P521]}
+  - {id: go-elliptic, kind: legacy-use, primitive: key-establishment, lang: go, symbols: ["crypto/elliptic.*"], imports: [crypto/elliptic], observers: [command]}
+  - {id: go-elliptic-p256, kind: legacy-use, algorithm: P-256, primitive: key-establishment, lang: go, symbols: [crypto/elliptic.P256], observers: [command]}
+  - {id: go-elliptic-p384, kind: legacy-use, algorithm: P-384, primitive: key-establishment, lang: go, symbols: [crypto/elliptic.P384], observers: [command]}
+  - {id: go-elliptic-p521, kind: legacy-use, algorithm: P-521, primitive: key-establishment, lang: go, symbols: [crypto/elliptic.P521], observers: [command]}
   - id: go-md5
     kind: legacy-use
     algorithm: MD5
@@ -55,27 +59,29 @@ rules:
     symbols: ["crypto/md5.*"]
     imports: [crypto/md5]
   - {id: go-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: go, symbols: ["crypto/sha1.*"], imports: [crypto/sha1]}
-  - {id: go-des, kind: legacy-use, algorithm: DES, primitive: symmetric-cipher, lang: go, symbols: ["crypto/des.*"], imports: [crypto/des]}
-  - {id: go-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: go, symbols: [crypto/des.NewTripleDESCipher]}
-  - {id: go-rc4, kind: legacy-use, algorithm: RC4, primitive: symmetric-cipher, lang: go, symbols: ["crypto/rc4.*"], imports: [crypto/rc4]}
-  - {id: go-x-curve25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: go, symbols: ["golang.org/x/crypto/curve25519.*"], imports: [golang.org/x/crypto/curve25519]}
+  - {id: go-des, kind: legacy-use, algorithm: DES, primitive: symmetric-cipher, lang: go, symbols: ["crypto/des.*"], imports: [crypto/des], observers: [command]}
+  - {id: go-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: go, symbols: [crypto/des.NewTripleDESCipher], observers: [command]}
+  - {id: go-rc4, kind: legacy-use, algorithm: RC4, primitive: symmetric-cipher, lang: go, symbols: ["crypto/rc4.*"], imports: [crypto/rc4], observers: [command]}
+  - {id: go-x-curve25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: go, symbols: ["golang.org/x/crypto/curve25519.*"], imports: [golang.org/x/crypto/curve25519], observers: [command]}
   - id: go-mlkem-768
     kind: pqc-use
     algorithm: ML-KEM-768
     primitive: key-establishment
     lang: go
     symbols: [crypto/mlkem.GenerateKey768, crypto/mlkem.NewDecapsulationKey768, crypto/mlkem.NewEncapsulationKey768, crypto/mlkem.DecapsulationKey768, crypto/mlkem.EncapsulationKey768]
+    observers: [command]
   - id: go-mlkem-1024
     kind: pqc-use
     algorithm: ML-KEM-1024
     primitive: key-establishment
     lang: go
     symbols: [crypto/mlkem.GenerateKey1024, crypto/mlkem.NewDecapsulationKey1024, crypto/mlkem.NewEncapsulationKey1024, crypto/mlkem.DecapsulationKey1024, crypto/mlkem.EncapsulationKey1024]
-  - {id: go-mlkem, kind: pqc-use, primitive: key-establishment, lang: go, imports: [crypto/mlkem]}
+    observers: [command]
+  - {id: go-mlkem, kind: pqc-use, primitive: key-establishment, lang: go, imports: [crypto/mlkem], observers: [command]}
   # The parameter set is chosen by mldsa.MLDSA44() and its siblings, passed to GenerateKey.
-  - {id: go-mldsa-44, kind: pqc-use, algorithm: ML-DSA-44, primitive: signature, lang: go, symbols: [crypto/mldsa.MLDSA44]}
-  - {id: go-mldsa-65, kind: pqc-use, algorithm: ML-DSA-65, primitive: signature, lang: go, symbols: [crypto/mldsa.MLDSA65]}
-  - {id: go-mldsa-87, kind: pqc-use, algorithm: ML-DSA-87, primitive: signature, lang: go, symbols: [crypto/mldsa.MLDSA87]}
-  - {id: go-mldsa, kind: pqc-use, primitive: signature, lang: go, imports: [crypto/mldsa]}
+  - {id: go-mldsa-44, kind: pqc-use, algorithm: ML-DSA-44, primitive: signature, lang: go, symbols: [crypto/mldsa.MLDSA44], observers: [command]}
+  - {id: go-mldsa-65, kind: pqc-use, algorithm: ML-DSA-65, primitive: signature, lang: go, symbols: [crypto/mldsa.MLDSA65], observers: [command]}
+  - {id: go-mldsa-87, kind: pqc-use, algorithm: ML-DSA-87, primitive: signature, lang: go, symbols: [crypto/mldsa.MLDSA87], observers: [command]}
+  - {id: go-mldsa, kind: pqc-use, primitive: signature, lang: go, imports: [crypto/mldsa], observers: [command]}
   # The key length (16, 24 or 32 bytes) picks AES-128, -192 or -256 and is not readable here.
-  - {id: go-aes-new-cipher, kind: selection, algorithm: AES, primitive: symmetric-cipher, lang: go, symbols: [crypto/aes.NewCipher], key_size: unknown}
+  - {id: go-aes-new-cipher, kind: selection, algorithm: AES, primitive: symmetric-cipher, lang: go, symbols: [crypto/aes.NewCipher], key_size: unknown, observers: [command]}

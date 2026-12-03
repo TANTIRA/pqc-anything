@@ -227,6 +227,7 @@ mod tests {
         assert_eq!(f.evidence, Evidence::Source);
         assert_eq!((f.line, f.function.as_deref()), (3, Some("f")));
         assert!(f.long_lived);
+        assert_eq!(f.observers, [crate::model::Observer::Command]);
     }
 
     #[test]

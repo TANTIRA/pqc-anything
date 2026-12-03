@@ -344,6 +344,28 @@ mod tests {
     }
 
     #[test]
+    fn real_findings_an_nginx_list_is_observable_an_sshd_list_is_not() {
+        use crate::ontology::Ontology;
+        use crate::scan::config_packs::{nginx_findings, sshd_findings};
+        let o = Ontology::embedded();
+        let nist = o.policy("nist").unwrap();
+        let (mut web, mut ssh) = (asset("web"), asset("ssh"));
+        web.paths = vec!["web/**".into()];
+        ssh.paths = vec!["ssh/**".into()];
+        let mut c = Control::defaults();
+        c.assets = vec![web.clone(), ssh.clone()];
+        let conf = "server {\n  ssl_ecdh_curve X25519;\n}\n";
+        let kex = "KexAlgorithms curve25519-sha256\n";
+        let mut all = nginx_findings("web/nginx.conf", conf, &o, nist, 1);
+        all.extend(sshd_findings("ssh/sshd_config", kex, &o, nist, 1));
+        all.iter_mut().for_each(|f| classify(f, &c, "2026-12-03"));
+        let kx = Dimension::KeyExchange;
+        assert!(in_scope(&web, kx.clone(), &all) && in_scope(&ssh, kx.clone(), &all));
+        assert!(observable(&web, kx.clone(), &all, RELEASE_OBSERVERS));
+        assert!(!observable(&ssh, kx, &all, RELEASE_OBSERVERS));
+    }
+
+    #[test]
     fn transitional() {
         let mut c = Control::defaults();
         let mut a = asset("a");

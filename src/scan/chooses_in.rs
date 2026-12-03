@@ -131,6 +131,7 @@ mod tests {
             (f[0].rule.as_str(), f[0].matched.as_str()),
             ("chooses-in", "AES-128")
         );
+        assert!(f[0].observers.is_empty()); // the design names no observer for a chosen name
         assert!(run("c.yml", "cipher: aes-256-gcm").is_empty());
         let f = run(".env.production", "# x\nexport CIPHER=\"AES-128-CBC\"\n");
         assert_eq!(f[0].algorithm.as_deref(), Some("AES-128"));

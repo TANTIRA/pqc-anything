@@ -1,7 +1,7 @@
 //! The nginx and sshd configuration packs. Neither follows `include`.
 use crate::model::{CapabilityValue, Evidence, Finding, Primitive};
 use crate::ontology::{Ontology, Policy};
-use crate::scan::groups::{At, capability, list_findings};
+use crate::scan::groups::{At, SSH_SERVER, TLS_LISTENER, capability, list_findings};
 use crate::scan::screen::Words;
 
 /// shortcut: blocks nested deeper than this stop the nginx read (findings so far are kept);
@@ -137,6 +137,7 @@ pub fn nginx_findings(
                 None => "server".to_string(),
             }),
             evidence: Evidence::Config,
+            observers: TLS_LISTENER,
         };
         let w: Vec<&str> = d.words.iter().map(String::as_str).collect();
         let (matched, list) = match w.as_slice() {
@@ -203,6 +204,7 @@ pub fn sshd_findings(
             line: n as u32 + 1,
             function: None,
             evidence: Evidence::Config,
+            observers: SSH_SERVER,
         };
         // `+`, `-` and `^` edit the built-in default set, which the file does not show.
         let edits_default = value.starts_with(['+', '-', '^']);
@@ -225,6 +227,7 @@ pub fn sshd_findings(
             out.extend(hits.into_iter().map(|f| match signature {
                 true => Finding {
                     primitive: Primitive::Signature,
+                    observers: SSH_SERVER.to_vec(),
                     ..config_use(f, "ssh-signature")
                 },
                 false => config_use(f, "ssh-config"),
@@ -237,7 +240,7 @@ pub fn sshd_findings(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{CapabilityValue, Evidence, Kind, Primitive};
+    use crate::model::{CapabilityValue, Evidence, Kind, Observer, Primitive};
 
     fn nginx(text: &str) -> Vec<Finding> {
         let o = Ontology::embedded();
@@ -260,6 +263,10 @@ mod tests {
         assert_eq!(c[0].capability, Some(CapabilityValue::PqOn));
         assert_eq!(c[0].rule, "tls-groups");
         assert_eq!(c[0].matched, "ssl_ecdh_curve");
+        assert!(
+            f.iter()
+                .all(|x| x.observers == [Observer::Handshake, Observer::TlsProbe])
+        );
         assert_eq!(c[0].function.as_deref(), Some("server a"));
         assert_eq!(
             c[0].capability_source.as_deref(),
@@ -330,6 +337,7 @@ mod tests {
             ("ssh-kex", "KexAlgorithms", 2)
         );
         assert_eq!(f[1].kind, Kind::PqcUse);
+        assert!(f.iter().all(|x| x.observers == [Observer::SshProbe]));
         let f = ssh("KexAlgorithms sntrup761x25519-sha512,curve25519-sha256");
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly)); // not in either policy
@@ -341,6 +349,7 @@ mod tests {
             (f[0].primitive.clone(), f[0].evidence.clone()),
             (Primitive::Signature, Evidence::Config)
         );
+        assert_eq!(f[0].observers, [Observer::SshProbe]);
         // A list that edits the default set cannot be read without the default.
         let f = ssh("KexAlgorithms -mlkem768x25519-sha256");
         assert_eq!(f.len(), 1, "{f:?}");

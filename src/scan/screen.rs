@@ -270,6 +270,7 @@ mod tests {
         assert_eq!((f[0].line, &f[0].kind), (1, &Kind::LegacyUse));
         assert_eq!(f[0].evidence, Evidence::Screened);
         assert_eq!(f[0].rule, "screen-AES-128");
+        assert!(f[0].observers.is_empty()); // the design names no observer for a screened hit
         assert!(screen("cipher: aes-256-gcm").is_empty());
         assert!(screen("aes").is_empty()); // no size: the screen invents none
         for t in ["hash: sha256", "hash: sha3-256", "sha384"] {
