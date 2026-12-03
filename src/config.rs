@@ -232,7 +232,7 @@ fn glob_set(file: &str, field: &str, patterns: &[String]) -> Result<GlobSet, Con
 }
 
 /// A real calendar date written `YYYY-MM-DD`.
-fn is_date(s: &str) -> bool {
+pub fn is_date(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
         return false;
