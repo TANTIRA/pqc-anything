@@ -8,6 +8,7 @@ pub mod k8s;
 pub mod screen;
 pub mod source;
 pub mod stack;
+pub mod terraform;
 
 use crate::classify::{RELEASE_OBSERVERS, classify};
 use crate::config::{Control, Counterparty, Exposure, matches_any};
@@ -333,6 +334,17 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
                 );
             }
             findings.extend(out.findings);
+        } else if p.ends_with(".tf") {
+            let out = terraform::terraform_findings(p, &text, ont);
+            for u in out.unreadable {
+                note(
+                    &mut na,
+                    format!("Terraform file: {u}"),
+                    p,
+                    "a string literal with a value the AWS documentation lists",
+                );
+            }
+            findings.extend(out.findings);
         } else if config_packs::is_nginx(p) || config_packs::is_sshd(p) {
             let (pack, out) = if config_packs::is_nginx(p) {
                 let out = config_packs::nginx_findings(p, &text, ont, policy, in_asset_min);
@@ -655,10 +667,6 @@ mod tests {
     fn a_file_type_with_no_rules_is_not_assessed() {
         let files = [
             ("lib/a.dart", "final k = RSAKeyGenerator();\n"),
-            (
-                "infra/main.tf",
-                "ssl_policy = \"ELBSecurityPolicy-2016-08\"\n",
-            ),
             ("run.sh", "openssl genrsa 2048\n"),
         ];
         let r = scan_files(&files);

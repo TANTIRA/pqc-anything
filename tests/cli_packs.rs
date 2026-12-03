@@ -1,4 +1,4 @@
-//! Configuration packs for Kubernetes manifests, read through the CLI on small fixtures.
+//! Configuration packs for Kubernetes manifests and Terraform, read through the CLI on small fixtures.
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
@@ -149,4 +149,49 @@ fn a_workflow_file_is_screened() {
         [".github/workflows/ci.yml"],
         "{v:#}"
     );
+}
+
+#[test]
+fn terraform_positive_and_negative() {
+    let v = scan_json(fixture("terraform/positive").path());
+    assert_eq!(
+        found(&v),
+        expect(&[
+            ("screen-RSA", 1, "RSA"),
+            ("terraform-tls-policy", 6, "classical-only"),
+            ("terraform-tls-policy", 19, "unknown"),
+            ("terraform-config", 23, "RSA"),
+            ("terraform-kms-key-spec", 25, "RSA"),
+            ("terraform-kms-key-spec", 30, "ECDSA"),
+        ]),
+        "{v:#}"
+    );
+    assert!(v["screened_only"].as_array().unwrap().is_empty(), "{v:#}");
+    let notes: Vec<&str> = v["not_assessed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        notes,
+        ["Terraform file: resource aws_lb_listener.api: ssl_policy not a string literal"],
+        "{v:#}"
+    );
+
+    let v = scan_json(fixture("terraform/negative").path());
+    assert_eq!(
+        found(&v),
+        expect(&[
+            ("terraform-tls-policy", 5, "pq-on"),
+            ("terraform-kms-key-spec", 22, "ML-DSA-65"),
+        ]),
+        "{v:#}"
+    );
+    for f in v["findings"].as_array().unwrap() {
+        assert_ne!(f["kind"], "legacy-use", "{f:#}");
+        assert_ne!(f["capability"], "classical-only", "{f:#}");
+    }
+    assert!(v["not_assessed"].as_array().unwrap().is_empty(), "{v:#}");
+    assert!(v["screened_only"].as_array().unwrap().is_empty(), "{v:#}");
 }
