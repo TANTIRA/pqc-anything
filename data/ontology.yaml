@@ -1,0 +1,93 @@
+algorithms:
+  - {name: 'ML-KEM-512', primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 1}
+  - {name: 'ML-KEM-768', primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 3}
+  - {name: 'ML-KEM-1024', primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 5}
+  - {name: 'ML-DSA-44', primitive: signature, standard: 'FIPS 204', quantum_vulnerable: false, category: 2}
+  - {name: 'ML-DSA-65', primitive: signature, standard: 'FIPS 204', quantum_vulnerable: false, category: 3}
+  - {name: 'ML-DSA-87', primitive: signature, standard: 'FIPS 204', quantum_vulnerable: false, category: 5}
+  - {name: 'SLH-DSA-SHA2-128s', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 1}
+  - {name: 'SLH-DSA-SHA2-128f', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 1}
+  - {name: 'SLH-DSA-SHA2-192s', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 3}
+  - {name: 'SLH-DSA-SHA2-192f', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 3}
+  - {name: 'SLH-DSA-SHA2-256s', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 5}
+  - {name: 'SLH-DSA-SHA2-256f', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 5}
+  - {name: 'SLH-DSA-SHAKE-128s', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 1}
+  - {name: 'SLH-DSA-SHAKE-128f', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 1}
+  - {name: 'SLH-DSA-SHAKE-192s', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 3}
+  - {name: 'SLH-DSA-SHAKE-192f', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 3}
+  - {name: 'SLH-DSA-SHAKE-256s', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 5}
+  - {name: 'SLH-DSA-SHAKE-256f', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 5}
+  - {name: 'LMS', primitive: signature, standard: 'NIST SP 800-208', quantum_vulnerable: false}
+  - {name: 'XMSS', primitive: signature, standard: 'NIST SP 800-208', quantum_vulnerable: false}
+  - {name: 'HSS', primitive: signature, standard: 'NIST SP 800-208', quantum_vulnerable: false}
+  - {name: 'XMSS^MT', primitive: signature, standard: 'NIST SP 800-208', quantum_vulnerable: false}
+  - {name: 'HashML-DSA-87', primitive: signature, standard: 'FIPS 204', quantum_vulnerable: false, category: 5}
+  - {name: 'X25519MLKEM768', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 3, hybrid: true}
+  - {name: 'SecP256r1MLKEM768', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 3, hybrid: true}
+  - {name: 'SecP384r1MLKEM1024', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 5, hybrid: true}
+  - {name: 'mlkem768x25519-sha256', primitive: key-establishment, standard: 'SSH hybrid key exchange', quantum_vulnerable: false, category: 3, hybrid: true}
+  - {name: 'Kyber512', primitive: key-establishment, quantum_vulnerable: false, pre_standard: true}
+  - {name: 'Kyber768', primitive: key-establishment, quantum_vulnerable: false, pre_standard: true}
+  - {name: 'Kyber1024', primitive: key-establishment, quantum_vulnerable: false, pre_standard: true}
+  - {name: 'Dilithium2', primitive: signature, quantum_vulnerable: false, pre_standard: true}
+  - {name: 'Dilithium3', primitive: signature, quantum_vulnerable: false, pre_standard: true}
+  - {name: 'Dilithium5', primitive: signature, quantum_vulnerable: false, pre_standard: true}
+  - {name: 'SPHINCS+', primitive: signature, quantum_vulnerable: false, pre_standard: true}
+  - {name: 'RSA', primitive: public-key-encryption, aliases: ['rsa-sha2-256', 'rsa-sha2-512', 'ssh-rsa'], quantum_vulnerable: true}
+  - {name: 'DSA', primitive: signature, aliases: ['ssh-dss'], quantum_vulnerable: true}
+  - {name: 'DH', primitive: key-establishment, aliases: ['diffie-hellman'], quantum_vulnerable: true}
+  - {name: 'ECDH', primitive: key-establishment, quantum_vulnerable: true}
+  - {name: 'ECDSA', primitive: signature, quantum_vulnerable: true}
+  - {name: 'Ed25519', primitive: signature, aliases: ['ssh-ed25519'], quantum_vulnerable: true}
+  - {name: 'Ed448', primitive: signature, quantum_vulnerable: true}
+  - {name: 'X25519', primitive: key-establishment, aliases: ['curve25519', 'curve25519-sha256'], quantum_vulnerable: true}
+  - {name: 'X448', primitive: key-establishment, quantum_vulnerable: true}
+  - {name: 'P-256', primitive: key-establishment, aliases: ['prime256v1', 'secp256r1', 'NIST P-256'], quantum_vulnerable: true}
+  - {name: 'P-384', primitive: key-establishment, aliases: ['secp384r1', 'NIST P-384'], quantum_vulnerable: true}
+  - {name: 'P-521', primitive: key-establishment, aliases: ['secp521r1', 'NIST P-521'], quantum_vulnerable: true}
+  - {name: 'MD5', primitive: hash, quantum_vulnerable: false}
+  - {name: 'SHA-1', primitive: hash, quantum_vulnerable: false}
+  - {name: 'SHA-256', primitive: hash, quantum_vulnerable: false}
+  - {name: 'SHA-384', primitive: hash, quantum_vulnerable: false}
+  - {name: 'SHA-512', primitive: hash, quantum_vulnerable: false}
+  - {name: 'SHA3-256', primitive: hash, quantum_vulnerable: false}
+  - {name: 'AES-128', primitive: symmetric-cipher, quantum_vulnerable: false}
+  - {name: 'AES-192', primitive: symmetric-cipher, quantum_vulnerable: false}
+  - {name: 'AES-256', primitive: symmetric-cipher, quantum_vulnerable: false}
+  - {name: '3DES', primitive: symmetric-cipher, quantum_vulnerable: false}
+  - {name: 'RC4', primitive: symmetric-cipher, quantum_vulnerable: false}
+
+policies:
+  - name: nist
+    min_category: 1
+    hybrid: allow
+    deadline: '2035-12-31'
+    deprecated_after: '2030-12-31'
+    allowed: [ML-KEM-512, ML-KEM-768, ML-KEM-1024, ML-DSA-44, ML-DSA-65, ML-DSA-87,
+      SLH-DSA-SHA2-128s, SLH-DSA-SHA2-128f, SLH-DSA-SHA2-192s, SLH-DSA-SHA2-192f,
+      SLH-DSA-SHA2-256s, SLH-DSA-SHA2-256f, SLH-DSA-SHAKE-128s, SLH-DSA-SHAKE-128f,
+      SLH-DSA-SHAKE-192s, SLH-DSA-SHAKE-192f, SLH-DSA-SHAKE-256s, SLH-DSA-SHAKE-256f,
+      LMS, XMSS, AES-128, AES-192, AES-256, SHA-256, SHA-384, SHA-512, SHA3-256]
+  - name: cnsa-2.0
+    min_category: 5
+    hybrid: ask
+    deadline: '2031-12-31'
+    allowed: [AES-256, ML-KEM-1024, ML-DSA-87, SHA-384, SHA-512, LMS, XMSS]
+
+# Each source was read at the URL given. Left out: aws-lc-rs (its page names no ML-KEM or ML-DSA),
+# crypto/mldsa and the C libraries (not confirmed).
+libraries:
+  - {ecosystem: crates, package: libcrux-ml-kem, provides: [ML-KEM-512, ML-KEM-768, ML-KEM-1024], source: 'https://docs.rs/libcrux-ml-kem/latest/libcrux_ml_kem/'}
+  - {ecosystem: crates, package: libcrux-ml-dsa, provides: [ML-DSA-44, ML-DSA-65, ML-DSA-87], source: 'https://docs.rs/libcrux-ml-dsa/latest/libcrux_ml_dsa/'}
+  - {ecosystem: go, package: crypto/mlkem, provides: [ML-KEM-768, ML-KEM-1024], source: 'https://pkg.go.dev/crypto/mlkem'}
+  - {ecosystem: pypi, package: cryptography, provides: [ML-KEM-512, ML-KEM-768, ML-KEM-1024, ML-DSA-44, ML-DSA-65, ML-DSA-87], source: 'https://cryptography.io/en/latest/changelog/'}
+
+# Libraries that bring legacy key establishment or signatures without naming an algorithm.
+legacy_bearing:
+  - {ecosystem: npm, package: jsonwebtoken, source: 'https://github.com/auth0/node-jsonwebtoken'}
+  - {ecosystem: npm, package: ssh2, source: 'https://github.com/mscdex/ssh2'}
+  - {ecosystem: pypi, package: paramiko, source: 'https://github.com/paramiko/paramiko'}
+  - {ecosystem: pypi, package: PyJWT, source: 'https://pyjwt.readthedocs.io/en/stable/'}
+  - {ecosystem: go, package: golang.org/x/crypto/ssh, source: 'https://pkg.go.dev/golang.org/x/crypto/ssh'}
+  - {ecosystem: crates, package: ssh2, source: 'https://docs.rs/ssh2/latest/ssh2/'}
+  - {ecosystem: crates, package: jsonwebtoken, source: 'https://docs.rs/jsonwebtoken/latest/jsonwebtoken/'}

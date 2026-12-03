@@ -167,7 +167,13 @@ pub struct Finding {
 
 /// First 12 hex digits of SHA-256 over the fields joined by NUL.
 /// The function field is tagged so that `None` and `Some("")` differ.
-pub fn finding_id(rule: &str, path: &str, function: Option<&str>, matched: &str, ordinal: u32) -> String {
+pub fn finding_id(
+    rule: &str,
+    path: &str,
+    function: Option<&str>,
+    matched: &str,
+    ordinal: u32,
+) -> String {
     let mut h = Sha256::new();
     for part in [rule, path] {
         h.update(part.as_bytes());
@@ -184,7 +190,11 @@ pub fn finding_id(rule: &str, path: &str, function: Option<&str>, matched: &str,
     h.update(matched.as_bytes());
     h.update([0]);
     h.update(ordinal.to_string().as_bytes());
-    h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
+    h.finalize()
+        .iter()
+        .take(6)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -193,10 +203,25 @@ mod tests {
 
     #[test]
     fn id_is_stable_and_twelve_hex() {
-        let a = finding_id("go-rsa-keygen", "src/a.go", Some("NewKey"), "rsa.GenerateKey", 0);
+        let a = finding_id(
+            "go-rsa-keygen",
+            "src/a.go",
+            Some("NewKey"),
+            "rsa.GenerateKey",
+            0,
+        );
         assert_eq!(a.len(), 12);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_eq!(a, finding_id("go-rsa-keygen", "src/a.go", Some("NewKey"), "rsa.GenerateKey", 0));
+        assert_eq!(
+            a,
+            finding_id(
+                "go-rsa-keygen",
+                "src/a.go",
+                Some("NewKey"),
+                "rsa.GenerateKey",
+                0
+            )
+        );
     }
 
     #[test]
@@ -212,8 +237,14 @@ mod tests {
         ] {
             assert_ne!(base, other);
         }
-        assert_ne!(finding_id("ab", "c", None, "m", 0), finding_id("a", "bc", None, "m", 0));
-        assert_ne!(finding_id("r", "p", None, "m", 0), finding_id("r", "p", Some(""), "m", 0));
+        assert_ne!(
+            finding_id("ab", "c", None, "m", 0),
+            finding_id("a", "bc", None, "m", 0)
+        );
+        assert_ne!(
+            finding_id("r", "p", None, "m", 0),
+            finding_id("r", "p", Some(""), "m", 0)
+        );
     }
 
     #[test]
@@ -227,15 +258,42 @@ mod tests {
 
     #[test]
     fn spelling_follows_the_spec() {
-        assert_eq!(serde_json::to_string(&Posture::PqPreferred).unwrap(), "\"pq-preferred\"");
-        assert_eq!(serde_json::to_string(&Dimension::KeyExchange).unwrap(), "\"key_exchange\"");
-        assert_eq!(serde_json::to_string(&Kind::LegacyUse).unwrap(), "\"legacy-use\"");
-        assert_eq!(serde_json::to_string(&Kind::TrustStore).unwrap(), "\"trust-store\"");
-        assert_eq!(serde_json::to_string(&CapabilityValue::ClassicalOnly).unwrap(), "\"classical-only\"");
-        assert_eq!(serde_json::to_string(&PathClass::Product).unwrap(), "\"product\"");
-        assert_eq!(serde_json::to_string(&KeySize::Unknown).unwrap(), "\"unknown\"");
+        assert_eq!(
+            serde_json::to_string(&Posture::PqPreferred).unwrap(),
+            "\"pq-preferred\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Dimension::KeyExchange).unwrap(),
+            "\"key_exchange\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Kind::LegacyUse).unwrap(),
+            "\"legacy-use\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Kind::TrustStore).unwrap(),
+            "\"trust-store\""
+        );
+        assert_eq!(
+            serde_json::to_string(&CapabilityValue::ClassicalOnly).unwrap(),
+            "\"classical-only\""
+        );
+        assert_eq!(
+            serde_json::to_string(&PathClass::Product).unwrap(),
+            "\"product\""
+        );
+        assert_eq!(
+            serde_json::to_string(&KeySize::Unknown).unwrap(),
+            "\"unknown\""
+        );
         assert_eq!(serde_json::to_string(&KeySize::Bits(2048)).unwrap(), "2048");
-        assert_eq!(serde_json::from_str::<KeySize>("\"unknown\"").unwrap(), KeySize::Unknown);
-        assert_eq!(serde_json::from_str::<KeySize>("2048").unwrap(), KeySize::Bits(2048));
+        assert_eq!(
+            serde_json::from_str::<KeySize>("\"unknown\"").unwrap(),
+            KeySize::Unknown
+        );
+        assert_eq!(
+            serde_json::from_str::<KeySize>("2048").unwrap(),
+            KeySize::Bits(2048)
+        );
     }
 }
