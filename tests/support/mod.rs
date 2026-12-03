@@ -59,6 +59,10 @@ pub struct ServerOpts {
     /// With `client_auth`: judge the client's certificate only this many ms after the
     /// client finished its handshake, so the refusal alert comes late.
     pub refuse_after_ms: Option<u64>,
+    /// Send no TLS 1.3 session tickets, as a server with tickets turned off does.
+    pub no_tickets: bool,
+    /// With `refuse_after_ms`: write the refusal alert in two pieces, 200 ms apart.
+    pub split_refusal: bool,
     /// Put a proxy in front that never answers a first TLS record longer than this many bytes.
     pub drop_hello_over: Option<usize>,
     /// A stock rustls server: it takes the first group in the client's list that it supports.
@@ -106,6 +110,9 @@ pub fn tls_server(
             .with_single_cert(pki.chain.clone(), pki.key.clone_key())
             .unwrap();
         config.ignore_client_order = true;
+        if opts.no_tickets {
+            config.send_tls13_tickets = 0;
+        }
         Arc::new(config)
     };
     // Empty for a client-order server: every connection then uses the stock config below.
@@ -119,7 +126,9 @@ pub fn tls_server(
     // Used when the client names none of the server's groups: rustls then refuses with an alert.
     let fallback = config(groups);
 
-    let late = opts.refuse_after_ms.map(std::time::Duration::from_millis);
+    let late = opts
+        .refuse_after_ms
+        .map(|ms| (std::time::Duration::from_millis(ms), opts.split_refusal));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     thread::spawn(move || {
@@ -138,7 +147,7 @@ fn serve_tls(
     mut stream: TcpStream,
     per_group: &[(&'static dyn SupportedKxGroup, Arc<ServerConfig>)],
     fallback: Arc<ServerConfig>,
-    late: Option<std::time::Duration>,
+    late: Option<(std::time::Duration, bool)>,
 ) {
     let mut acceptor = Acceptor::default();
     let accepted = loop {
@@ -179,7 +188,7 @@ fn serve_tls(
         }
     };
     let (mut conn, mut stream) = (conn, stream);
-    if let Some(delay) = late {
+    if let Some((delay, split)) = late {
         // Send the server's flight, read the client's answer, and judge it only after `delay`.
         while conn.wants_write() {
             if conn.write_tls(&mut stream).is_err() {
@@ -191,10 +200,20 @@ fn serve_tls(
         }
         thread::sleep(delay);
         let _ = conn.process_new_packets();
+        let mut out = Vec::new();
         while conn.wants_write() {
-            if conn.write_tls(&mut stream).is_err() {
+            if conn.write_tls(&mut out).is_err() {
                 return;
             }
+        }
+        if split && out.len() > 3 {
+            let _ = stream.set_nodelay(true);
+            let _ = stream.write_all(&out[..3]);
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(200));
+            let _ = stream.write_all(&out[3..]);
+        } else {
+            let _ = stream.write_all(&out);
         }
     }
     let mut tls = StreamOwned::new(conn, stream);
