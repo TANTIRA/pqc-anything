@@ -2,6 +2,7 @@
 use super::screen::use_kind;
 use crate::model::{Evidence, Finding, KeySize, Kind, PathClass, Primitive};
 use crate::ontology::{Algorithm, Ontology};
+use x509_parser::der_parser::oid::Oid;
 use x509_parser::oid_registry::OidRegistry;
 use x509_parser::pem::Pem;
 use x509_parser::prelude::*;
@@ -29,13 +30,11 @@ pub fn is_key_store(path: &str) -> bool {
     ext_in(path, STORE_EXT)
 }
 
-pub enum CertOutcome {
-    Findings(Vec<Finding>),
-    Unreadable(String),
-}
-
-fn unreadable(why: &str) -> CertOutcome {
-    CertOutcome::Unreadable(why.to_string())
+/// What was read from one file: a finding for each certificate or key that was understood,
+/// and one short fixed text for each block that was not. N is the 1-based block position.
+pub struct CertOutcome {
+    pub findings: Vec<Finding>,
+    pub unreadable: Vec<String>,
 }
 
 /// What one certificate or key says, before it becomes a finding.
@@ -49,68 +48,120 @@ struct Facts<'a> {
     ca: bool,
 }
 
-pub fn cert_findings(path: &str, bytes: &[u8], ont: &Ontology) -> CertOutcome {
-    if bytes.starts_with(b"ssh-") || bytes.starts_with(b"ecdsa-sha2-") {
-        return ssh_finding(path, bytes, ont);
-    }
-    let mut facts = vec![];
-    if bytes.windows(10).any(|w| w == b"-----BEGIN") {
-        for pem in Pem::iter_from_buffer(bytes).take(MAX_CERTS) {
-            let Ok(pem) = pem else {
-                return unreadable("PEM block is damaged");
-            };
-            if pem.label.contains("PRIVATE KEY") {
-                return unreadable("private key, not read");
-            }
-            let f = match pem.label.as_str() {
-                "CERTIFICATE" | "TRUSTED CERTIFICATE" => cert_facts(&pem.contents, ont),
-                "PUBLIC KEY" => spki_facts(&pem.contents, ont),
-                _ => continue,
-            };
-            match f {
-                Ok(f) => facts.extend(f),
-                Err(why) => return unreadable(why),
-            }
-        }
-    } else {
-        match cert_facts(bytes, ont) {
-            Ok(f) => facts.extend(f),
-            Err(why) => return unreadable(why),
-        }
-    }
-    CertOutcome::Findings(findings(path, &facts))
+/// `Err` holds the reason an algorithm was not understood.
+type Read<'a> = Result<Facts<'a>, String>;
+
+fn missing(oid: &Oid) -> String {
+    format!("algorithm not in the ontology ({})", oid.to_id_string())
 }
 
-/// `Ok(None)`: parsed, but an algorithm is not in the ontology, so there is no finding.
-fn cert_facts<'a>(der: &[u8], ont: &'a Ontology) -> Result<Option<Facts<'a>>, &'static str> {
-    let (_, cert) = parse_x509_certificate(der).map_err(|_| "not a certificate")?;
-    let sig_oid = &cert.signature_algorithm.algorithm;
-    let Some(sig) = ont.algorithm_by_oid(&sig_oid.to_id_string()) else {
-        return Ok(None);
+#[derive(Default)]
+struct Acc<'a> {
+    facts: Vec<Facts<'a>>,
+    /// CA certificates seen, also those whose algorithm is not known: they count for a store.
+    cas: usize,
+    unreadable: Vec<String>,
+}
+
+impl<'a> Acc<'a> {
+    fn add(&mut self, n: usize, what: &str, read: Option<(bool, Read<'a>)>) {
+        match read {
+            None => self.unreadable.push(format!("{what} {n}: not parsed")),
+            Some((ca, r)) => {
+                self.cas += usize::from(ca);
+                match r {
+                    Ok(f) => self.facts.push(f),
+                    Err(why) => self.unreadable.push(format!("{what} {n}: {why}")),
+                }
+            }
+        }
+    }
+}
+
+pub fn cert_findings(path: &str, bytes: &[u8], ont: &Ontology) -> CertOutcome {
+    let mut out = if bytes.starts_with(b"ssh-") || bytes.starts_with(b"ecdsa-sha2-") {
+        ssh_finding(path, bytes, ont)
+    } else {
+        let mut acc = Acc::default();
+        if bytes.windows(10).any(|w| w == b"-----BEGIN") {
+            pem_blocks(bytes, ont, &mut acc);
+        } else {
+            acc.add(1, "certificate", cert_read(bytes, ont));
+        }
+        CertOutcome {
+            findings: findings(path, &acc),
+            unreadable: acc.unreadable,
+        }
     };
-    let sig_name = OidRegistry::default()
-        .with_all_crypto()
-        .get(sig_oid)
-        .map_or_else(|| sig.name.clone(), |e| e.sn().to_string());
+    if out.findings.is_empty() && out.unreadable.is_empty() {
+        out.unreadable
+            .push("file: no certificate or key found".into());
+    }
+    out
+}
+
+fn pem_blocks<'a>(bytes: &[u8], ont: &'a Ontology, acc: &mut Acc<'a>) {
+    let mut blocks = Pem::iter_from_buffer(bytes);
+    for n in 1.. {
+        let Some(pem) = blocks.next() else { return };
+        if n > MAX_CERTS {
+            acc.unreadable
+                .push("file: too many blocks, the rest not read".into());
+            return;
+        }
+        let Ok(pem) = pem else {
+            acc.unreadable.push(format!("block {n}: not parsed"));
+            continue;
+        };
+        match pem.label.as_str() {
+            l if l.contains("PRIVATE KEY") => acc
+                .unreadable
+                .push(format!("block {n}: private key, not read")),
+            "CERTIFICATE" | "TRUSTED CERTIFICATE" => {
+                acc.add(n, "certificate", cert_read(&pem.contents, ont));
+            }
+            "PUBLIC KEY" => {
+                let r = SubjectPublicKeyInfo::from_der(&pem.contents)
+                    .ok()
+                    .map(|(_, spki)| (false, key_facts(&spki, ont)));
+                acc.add(n, "block", r);
+            }
+            _ => acc.unreadable.push(format!("block {n}: type not read")),
+        }
+    }
+}
+
+/// `None` when the bytes are not a certificate.
+fn cert_read<'a>(der: &[u8], ont: &'a Ontology) -> Option<(bool, Read<'a>)> {
+    let (_, cert) = parse_x509_certificate(der).ok()?;
     let ca = cert
         .basic_constraints()
         .ok()
         .flatten()
         .is_some_and(|b| b.value.ca);
-    Ok(key_facts(cert.public_key(), ont).map(|f| Facts {
-        sig: Some((sig, sig_name)),
-        ca,
-        ..f
-    }))
+    let sig_oid = &cert.signature_algorithm.algorithm;
+    let facts = match ont.algorithm_by_oid(&sig_oid.to_id_string()) {
+        None => Err(missing(sig_oid)),
+        Some(sig) => {
+            let name = OidRegistry::default()
+                .with_all_crypto()
+                .get(sig_oid)
+                .map_or_else(|| sig.name.clone(), |e| e.sn().to_string());
+            key_facts(cert.public_key(), ont).map(|f| Facts {
+                sig: Some((sig, name)),
+                ca,
+                ..f
+            })
+        }
+    };
+    Some((ca, facts))
 }
 
-fn spki_facts<'a>(der: &[u8], ont: &'a Ontology) -> Result<Option<Facts<'a>>, &'static str> {
-    let (_, spki) = SubjectPublicKeyInfo::from_der(der).map_err(|_| "not a public key")?;
-    Ok(key_facts(&spki, ont))
-}
-
-fn key_facts<'a>(spki: &SubjectPublicKeyInfo, ont: &'a Ontology) -> Option<Facts<'a>> {
-    let key = ont.algorithm_by_oid(&spki.algorithm.algorithm.to_id_string())?;
+fn key_facts<'a>(spki: &SubjectPublicKeyInfo, ont: &'a Ontology) -> Read<'a> {
+    let oid = &spki.algorithm.algorithm;
+    let key = ont
+        .algorithm_by_oid(&oid.to_id_string())
+        .ok_or_else(|| missing(oid))?;
     let mut key_name = key.name.clone();
     let mut bits = match spki.parsed() {
         Ok(PublicKey::RSA(r)) => r.key_size(),
@@ -132,7 +183,7 @@ fn key_facts<'a>(spki: &SubjectPublicKeyInfo, ont: &'a Ontology) -> Option<Facts
             .and_then(|n| n.parse().ok())
             .unwrap_or(0);
     }
-    Some(Facts {
+    Ok(Facts {
         key,
         key_name,
         key_size: (bits > 0).then_some(KeySize::Bits(bits as u32)),
@@ -153,7 +204,10 @@ fn ssh_finding(path: &str, bytes: &[u8], ont: &Ontology) -> CertOutcome {
             .flatten()
     });
     let Some(a) = algorithm else {
-        return unreadable("key type not known");
+        return CertOutcome {
+            findings: vec![],
+            unreadable: vec!["key 1: type not known".into()],
+        };
     };
     let f = Facts {
         key: a,
@@ -162,11 +216,15 @@ fn ssh_finding(path: &str, bytes: &[u8], ont: &Ontology) -> CertOutcome {
         sig: None,
         ca: false,
     };
-    CertOutcome::Findings(one(path, "ssh-key", &f).into_iter().collect())
+    CertOutcome {
+        findings: one(path, "ssh-key", &f).into_iter().collect(),
+        unreadable: vec![],
+    }
 }
 
-fn findings(path: &str, facts: &[Facts]) -> Vec<Finding> {
-    if facts.iter().filter(|f| f.ca).count() >= TRUST_STORE_MIN {
+fn findings(path: &str, acc: &Acc) -> Vec<Finding> {
+    let facts = &acc.facts;
+    if acc.cas >= TRUST_STORE_MIN {
         let mut names: Vec<String> = facts
             .iter()
             .flat_map(|f| std::iter::once(f.key).chain(f.sig.iter().map(|s| s.0)))
@@ -256,8 +314,8 @@ mod tests {
     }
     fn findings(name: &str) -> Vec<Finding> {
         match run(name) {
-            CertOutcome::Findings(f) => f,
-            CertOutcome::Unreadable(r) => panic!("{name}: {r}"),
+            o if o.unreadable.is_empty() => o.findings,
+            o => panic!("{name}: {:?}", o.unreadable),
         }
     }
     fn one(name: &str) -> Finding {
@@ -328,7 +386,9 @@ mod tests {
 
     #[test]
     fn garbage_is_unreadable_not_a_panic() {
-        assert!(matches!(run("garbage.pem"), CertOutcome::Unreadable(_)));
+        let o = run("garbage.pem");
+        assert!(o.findings.is_empty());
+        assert_eq!(o.unreadable, ["certificate 1: not parsed"]);
         let ont = Ontology::embedded();
         for b in [
             &b""[..],
@@ -340,12 +400,73 @@ mod tests {
         }
     }
 
+    fn fixture(name: &str) -> Vec<u8> {
+        let p = format!("{}/tests/fixtures/certs/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(p).unwrap()
+    }
+    fn on(bytes: &[u8]) -> CertOutcome {
+        cert_findings("x.pem", bytes, &Ontology::embedded())
+    }
+
     #[test]
     fn private_keys_are_not_read() {
         let pem = b"-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY-----\n";
-        match cert_findings("a.key", pem, &Ontology::embedded()) {
-            CertOutcome::Unreadable(r) => assert_eq!(r, "private key, not read"),
-            _ => panic!(),
+        let o = on(pem);
+        assert!(o.findings.is_empty());
+        assert_eq!(o.unreadable, ["block 1: private key, not read"]);
+    }
+
+    #[test]
+    fn a_private_key_beside_a_certificate_leaves_the_certificate_read() {
+        let mut b = fixture("rsa2048-leaf.crt");
+        b.extend(b"-----BEGIN PRIVATE KEY-----\nbm90IGEga2V5\n-----END PRIVATE KEY-----\n");
+        let o = on(&b);
+        assert_eq!(o.findings.len(), 1);
+        assert_eq!(o.unreadable, ["block 2: private key, not read"]);
+    }
+
+    #[test]
+    fn one_broken_block_does_not_hide_the_others() {
+        let mut b = fixture("rsa2048-leaf.crt");
+        b.extend(fixture("garbage.pem"));
+        b.extend(fixture("ec-p256-leaf.crt"));
+        let o = on(&b);
+        assert_eq!(o.findings.len(), 2);
+        assert_eq!(o.unreadable, ["certificate 2: not parsed"]);
+    }
+
+    #[test]
+    fn an_unknown_algorithm_is_reported_not_dropped() {
+        let o = run("ec-sha3-leaf.crt");
+        assert!(o.findings.is_empty());
+        assert_eq!(
+            o.unreadable,
+            ["certificate 1: algorithm not in the ontology (2.16.840.1.101.3.4.3.10)"]
+        );
+    }
+
+    #[test]
+    fn other_block_types_and_empty_files_are_reported() {
+        let o = on(b"-----BEGIN X509 CRL-----\nQUJD\n-----END X509 CRL-----\n");
+        assert!(o.findings.is_empty());
+        assert_eq!(o.unreadable, ["block 1: type not read"]);
+        assert_eq!(on(b"").unreadable, ["certificate 1: not parsed"]);
+        let o = on(b"-----BEGIN nothing here");
+        assert_eq!(o.unreadable, ["block 1: not parsed"]);
+        assert_eq!(on(b"just text").unreadable, ["certificate 1: not parsed"]);
+    }
+
+    #[test]
+    fn oids_of_older_quantum_vulnerable_algorithms_resolve() {
+        let ont = Ontology::embedded();
+        for (oid, name) in [
+            ("1.2.840.113549.1.1.10", "RSA"),
+            ("1.2.840.113549.1.1.14", "RSA"),
+            ("1.2.840.10040.4.1", "DSA"),
+            ("1.2.840.10045.4.1", "ECDSA"),
+            ("1.2.840.10045.4.3.1", "ECDSA"),
+        ] {
+            assert_eq!(ont.algorithm_by_oid(oid).unwrap().name, name, "{oid}");
         }
     }
 

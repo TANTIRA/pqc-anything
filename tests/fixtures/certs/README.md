@@ -39,3 +39,10 @@ ssh-keygen -q -t rsa -b 2048 -N '' -C example -f id_rsa
 # garbage.pem: a certificate block around text that is not a certificate
 printf -- '-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n' "$(printf 'not a certificate' | base64)" > garbage.pem
 ```
+
+An EC certificate signed with SHA3-256, whose signature OID is not in the ontology:
+
+```sh
+# ec-sha3-leaf.crt
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -keyout k.key -out ec-sha3-leaf.crt -subj "/CN=sha3.example.com" -days 36500 -sha3-256 -addext basicConstraints=critical,CA:FALSE
+```
