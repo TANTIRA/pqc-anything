@@ -37,11 +37,18 @@ pub fn read_posture(
                 Posture::PqOffered
             }
         }
+        // A failure below TLS is unknown, not a refusal: never read the higher posture.
+        (true, false) if classical == Seen::Failed => {
+            notes.push("the classical offer failed below TLS".to_string());
+            if both == Seen::Pqc {
+                Posture::PqPreferred
+            } else {
+                Posture::PqOffered
+            }
+        }
         (true, false) => {
-            match classical {
-                Seen::NoReply => notes.push("no reply to the classical hello".to_string()),
-                Seen::Failed => notes.push("the classical offer failed below TLS".to_string()),
-                _ => {}
+            if classical == Seen::NoReply {
+                notes.push("no reply to the classical hello".to_string());
             }
             Posture::PqRequired
         }
@@ -111,6 +118,27 @@ mod tests {
             (
                 Posture::PqRequired,
                 vec!["no reply to the classical hello".to_string()]
+            )
+        );
+    }
+
+    #[test]
+    fn a_classical_offer_failing_below_tls_is_unknown_not_refused() {
+        let note = vec!["the classical offer failed below TLS".to_string()];
+        assert_eq!(
+            read(Pqc, Failed, Classical),
+            (Posture::PqOffered, note.clone())
+        );
+        assert_eq!(read(Pqc, Failed, Failed), (Posture::PqOffered, note));
+    }
+
+    #[test]
+    fn a_classical_offer_failing_below_tls_reads_pq_preferred_when_both_chose_pqc() {
+        assert_eq!(
+            read(Pqc, Failed, Pqc),
+            (
+                Posture::PqPreferred,
+                vec!["the classical offer failed below TLS".to_string()]
             )
         );
     }
