@@ -98,6 +98,9 @@ const PRIMITIVES: [Primitive; 6] = [
     Primitive::Protocol,
 ];
 
+/// The not-assessed text of a binary file that was not read; the gate keys rule A9 on it.
+pub const BINARY_NOT_READ: &str = "binary file: not read";
+
 const BY_HAND: &str = "a review by hand, or a witness or probe that observes the running service";
 
 /// The global usings of every `.cs` and `.csproj` file in the tree, first seen first.
@@ -338,7 +341,7 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
             } else {
                 BY_HAND
             };
-            note_unreadable(&mut na, kind("binary file: not read"), p, close);
+            note_unreadable(&mut na, kind(BINARY_NOT_READ), p, close);
             continue;
         };
         let name = p.rsplit('/').next().unwrap_or(p);

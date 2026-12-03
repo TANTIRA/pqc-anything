@@ -10,8 +10,8 @@ use crate::model::{
 };
 use crate::ontology::HybridSetting;
 use crate::rules::RuleSet;
-use crate::scan::ScanResult;
 use crate::scan::cert::is_key_store;
+use crate::scan::{BINARY_NOT_READ, ScanResult};
 use crate::tree::{EntryKind, Tree};
 use crate::witness::WitnessResult;
 use serde::Serialize;
@@ -189,14 +189,24 @@ fn paths(p: &Pair) -> Vec<String> {
     v
 }
 
-/// The head finding of a `new` pair.
-fn added(p: &Pair) -> Option<&Finding> {
-    p.head.as_ref().filter(|_| p.state == State::New)
+/// A matched PQC use that is not the same: judged as its base removed plus its head added.
+fn replaced(p: &Pair) -> bool {
+    !matches!(p.state, State::Same | State::New | State::Gone)
+        && p.base.iter().chain(&p.head).any(|f| f.kind == Kind::PqcUse)
 }
 
-/// The base finding of a `gone` pair.
+/// The head finding of a `new` pair, or of a replaced PQC use.
+fn added(p: &Pair) -> Option<&Finding> {
+    p.head
+        .as_ref()
+        .filter(|_| p.state == State::New || replaced(p))
+}
+
+/// The base finding of a `gone` pair, or of a replaced PQC use.
 fn removed(p: &Pair) -> Option<&Finding> {
-    p.base.as_ref().filter(|_| p.state == State::Gone)
+    p.base
+        .as_ref()
+        .filter(|_| p.state == State::Gone || replaced(p))
 }
 
 fn at(f: &Finding) -> String {
@@ -333,7 +343,7 @@ fn unread_binary(f: &Facts, path: &str) -> bool {
     f.head_scan
         .not_assessed
         .iter()
-        .any(|n| n.what.ends_with("binary file: not read") && n.paths.iter().any(|p| p == path))
+        .any(|n| n.what.ends_with(BINARY_NOT_READ) && n.paths.iter().any(|p| p == path))
 }
 
 fn e4(f: &Facts) -> Vec<Reason> {
@@ -872,7 +882,8 @@ fn notes(f: &Facts, ps: &Pairs) -> Vec<String> {
         let Some(k) = key(p).filter(|k| legacy(k)) else {
             continue;
         };
-        let side_ok = p.base.iter().chain(&p.head).all(test_or_vendor) && !p.reclassified;
+        // Test, vendor and doc paths; no rule asks about a `doc` path, so the note shows it.
+        let side_ok = !p.base.iter().chain(&p.head).any(product) && !p.reclassified;
         match p.state {
             State::Gone if tier5(k) => out.push(format!("tier 5 use gone: {} {}", alg(k), at(k))),
             State::Gone | State::Moved | State::Changed if side_ok => out.push(format!(
@@ -882,7 +893,7 @@ fn notes(f: &Facts, ps: &Pairs) -> Vec<String> {
                 word(&k.path_class),
                 at(k)
             )),
-            State::New if side_ok && !debt(k) => out.push(format!(
+            State::New if side_ok && !(debt(k) && test_or_vendor(k)) => out.push(format!(
                 "new {} use of tier {} in a {} path: {}",
                 alg(k),
                 opt(k.tier),
@@ -1424,7 +1435,7 @@ mod tests {
         )];
         row("A9 unreadable file of a ruled kind", c, Ask, &[A9], any);
         let mut c = case().changing("api/lib.so");
-        c.scan.not_assessed = vec![unread("binary file: not read", "api/lib.so")];
+        c.scan.not_assessed = vec![unread(BINARY_NOT_READ, "api/lib.so")];
         row("A9 binary in an asset", c, Ask, &[A9], any);
         row(
             "A9 jks anywhere",
@@ -1493,6 +1504,80 @@ mod tests {
             d.notices.is_empty()
         });
 
+        // A changed PQC use: its base is a removal (A3), its head an addition (D3, A5, A13).
+        let pqc_changed = |from: (&str, u8), to: (&str, u8), path: &str| {
+            let b = pqc("p", from.0, from.1, path);
+            let mut h = pqc("p", to.0, to.1, path);
+            h.line = 2;
+            pair(State::Changed, Some(b), Some(h))
+        };
+        row(
+            "changed PQC use, head accepted",
+            case().with(vec![pqc_changed(
+                ("ML-KEM-768", 3),
+                ("ML-KEM-1024", 5),
+                "src/a.go",
+            )]),
+            Ask,
+            &[A3],
+            |d| texts(d).contains("PQC use ML-KEM-768 removed"),
+        );
+        let mut c = case();
+        c.control.min_category = 5;
+        row(
+            "changed PQC use, head below the minimum",
+            c.with(vec![pqc_changed(
+                ("ML-KEM-1024", 5),
+                ("ML-KEM-768", 3),
+                "src/a.go",
+            )]),
+            Deny,
+            &[D3, A3],
+            |d| texts(d).contains("new PQC use ML-KEM-768"),
+        );
+        let mut c = case();
+        c.control.min_category = 5;
+        row(
+            "changed PQC use in a test path, head below the minimum",
+            c.with(vec![pqc_changed(
+                ("ML-KEM-1024", 5),
+                ("ML-KEM-768", 3),
+                "tests/a.go",
+            )]),
+            Ask,
+            &[A3, A5],
+            any,
+        );
+        let mut c = case();
+        c.control.policy.hybrid = HybridSetting::Ask;
+        row(
+            "changed PQC use, head a hybrid under ask",
+            c.with(vec![pqc_changed(
+                ("ML-KEM-768", 3),
+                ("X25519MLKEM768", 3),
+                "src/nginx.conf",
+            )]),
+            Ask,
+            &[A3, A13],
+            any,
+        );
+        let mut doc = rsa("a", "docs/a.md");
+        doc.path_class = PathClass::Doc;
+        row(
+            "new legacy use in a doc path",
+            case().with(vec![new(doc.clone())]),
+            Allow,
+            &[],
+            |d| d.notes.iter().any(|n| n.contains("doc path")),
+        );
+        row(
+            "legacy use gone from a doc path",
+            case().with(vec![gone(doc)]),
+            Allow,
+            &[],
+            |d| d.notes.iter().any(|n| n.contains("doc path")),
+        );
+
         // Contrasts that stay allow.
         let mut e = pqc("p", "ML-KEM-768", 3, "src/a.go");
         e.rule = case()
@@ -1537,7 +1622,7 @@ mod tests {
 
         // Notes: allow with a note.
         let mut c = case().changing("bin/tool");
-        c.scan.not_assessed = vec![unread("binary file: not read", "bin/tool")];
+        c.scan.not_assessed = vec![unread(BINARY_NOT_READ, "bin/tool")];
         row("binary outside every asset", c, Allow, &[], noted);
         let mut c = case().changing("lib/X.java");
         c.scan.screened_only = vec!["lib/X.java".into()];
@@ -1578,7 +1663,7 @@ mod tests {
             noted,
         );
         let mut c = case().changing("api/logo.png");
-        c.scan.not_assessed = vec![unread("binary file: not read", "api/logo.png")];
+        c.scan.not_assessed = vec![unread(BINARY_NOT_READ, "api/logo.png")];
         row("png inside an asset", c, Allow, &[], noted);
 
         // Notice.
@@ -1663,6 +1748,144 @@ mod tests {
 
     fn pqc_low(id: &str, path: &str) -> Pair {
         new(pqc(id, "ML-KEM-768", 3, path))
+    }
+
+    /// What `decide` gives for one pair of each state and kind, alone, in a product path (trust
+    /// stores are always `vendor`). `None`: matching never makes that pair. The match has no
+    /// wildcard arm, so a new `State` or `Kind` does not compile until it is placed here.
+    fn expected(s: State, k: &Kind) -> Option<(Verdict, Vec<Code>)> {
+        let v = |v: Verdict, c: &[Code]| Some((v, c.to_vec()));
+        match (s, k) {
+            // Nothing changed. Reclassification, changed files and changed lines have own rows.
+            (State::Same, _) => v(Allow, &[]),
+            (State::New, Kind::LegacyUse) => v(Deny, &[D1]),
+            (State::New, Kind::PqcUse) => v(Allow, &[]), // accepted by the policy
+            (State::New, Kind::Capability) => v(Allow, &[]), // pq-on, the only one in its file
+            (State::New, Kind::Selection) => v(Ask, &[A7]),
+            (State::New, Kind::Dependency) => v(Ask, &[A10]),
+            (State::New, Kind::TrustStore) => v(Ask, &[A2]),
+            (State::Gone, Kind::LegacyUse) => v(Ask, &[A1]),
+            (State::Gone, Kind::PqcUse) => v(Ask, &[A3]),
+            (State::Gone, Kind::Capability) => v(Ask, &[A4]),
+            // What replaces a run-time choice is a fixed use with its own finding.
+            (State::Gone, Kind::Selection) => v(Allow, &[]),
+            // A dependency is not a use: the uses it brought are judged by their own findings.
+            (State::Gone, Kind::Dependency) => v(Allow, &[]),
+            (State::Gone, Kind::TrustStore) => v(Ask, &[A2]),
+            (State::Moved, Kind::LegacyUse) => v(Ask, &[A2]),
+            // Pass 3 of matching pairs legacy uses only.
+            (
+                State::Moved,
+                Kind::PqcUse
+                | Kind::Capability
+                | Kind::Selection
+                | Kind::Dependency
+                | Kind::TrustStore,
+            ) => None,
+            (State::Changed, Kind::LegacyUse) => v(Ask, &[A2]),
+            (State::Changed, Kind::PqcUse) => v(Ask, &[A3]), // the head is accepted
+            (State::Changed, Kind::Selection) => v(Ask, &[A7]),
+            (State::Changed, Kind::TrustStore) => v(Ask, &[A2]),
+            // Same id: same rule, manifest and package, so the same library is brought.
+            (State::Changed, Kind::Dependency) => v(Allow, &[]),
+            // A capability is compared by value: raised, lowered or other, never changed.
+            (State::Changed, Kind::Capability) => None,
+            (State::Raised, Kind::Capability) => v(Allow, &[]),
+            (State::Lowered | State::Other, Kind::Capability) => v(Ask, &[A4]),
+            (
+                State::Raised | State::Lowered | State::Other,
+                Kind::LegacyUse
+                | Kind::PqcUse
+                | Kind::Selection
+                | Kind::Dependency
+                | Kind::TrustStore,
+            ) => None,
+        }
+    }
+
+    #[test]
+    fn every_state_and_kind_is_judged() {
+        let sample = |k: &Kind| match k {
+            Kind::LegacyUse => rsa("x", "src/a.go"),
+            Kind::PqcUse => pqc("x", "ML-KEM-768", 3, "src/a.go"),
+            Kind::Capability => cap("x", CapabilityValue::PqOn, "nginx.conf"),
+            Kind::Selection => fd("x", Kind::Selection, SymmetricCipher, "AES", "src/a.go"),
+            Kind::Dependency => {
+                let mut d = fd("x", Kind::Dependency, Protocol, "x", "package.json");
+                d.rule = "dep-legacy-bearing".into();
+                d.evidence = Evidence::Manifest;
+                d
+            }
+            Kind::TrustStore => {
+                let mut t = fd("x", Kind::TrustStore, Signature, "x", "vendor/ca.pem");
+                t.algorithms = vec!["ML-DSA-65".into()];
+                t
+            }
+        };
+        // The base and head of a paired state.
+        let two = |s: State, k: &Kind| {
+            let (mut b, mut h) = (sample(k), sample(k));
+            match (s, k) {
+                (State::Moved, _) => {
+                    b.function = Some("old".into());
+                    h.function = Some("new".into());
+                }
+                (State::Changed, Kind::LegacyUse) => h.key_size = Some(KeySize::Bits(4096)),
+                (State::Changed, Kind::PqcUse) => {
+                    h.algorithm = Some("ML-KEM-1024".into());
+                    h.category = Some(5);
+                }
+                (State::Changed, Kind::TrustStore) => h.algorithms.push("RSA".into()),
+                (State::Changed, _) => h.algorithm = Some("AES-128".into()),
+                (State::Raised, _) => b.capability = Some(CapabilityValue::PqAvailable),
+                (State::Lowered, _) => h.capability = Some(CapabilityValue::PqAvailable),
+                (State::Other, _) => h.capability = Some(CapabilityValue::Unknown),
+                _ => {}
+            }
+            (b, h)
+        };
+        let states = [
+            State::Same,
+            State::New,
+            State::Gone,
+            State::Moved,
+            State::Changed,
+            State::Raised,
+            State::Lowered,
+            State::Other,
+        ];
+        let kinds = [
+            Kind::LegacyUse,
+            Kind::PqcUse,
+            Kind::Capability,
+            Kind::Selection,
+            Kind::Dependency,
+            Kind::TrustStore,
+        ];
+        let mut judged = 0;
+        for s in states {
+            for k in &kinds {
+                let Some((verdict, want)) = expected(s, k) else {
+                    continue;
+                };
+                let p = match s {
+                    State::New => new(sample(k)),
+                    State::Gone => gone(sample(k)),
+                    _ => {
+                        let (b, h) = two(s, k);
+                        pair(s, Some(b), Some(h))
+                    }
+                };
+                let d = case().with(vec![p]).run();
+                assert_eq!(
+                    (d.verdict, codes(&d)),
+                    (verdict, want),
+                    "{s:?} {k:?}: {d:#?}"
+                );
+                judged += 1;
+            }
+        }
+        assert_eq!(judged, 27);
     }
 
     #[test]
