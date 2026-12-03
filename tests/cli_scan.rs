@@ -356,6 +356,41 @@ fn a_plain_directory_with_a_config_elsewhere() {
 }
 
 #[test]
+fn caller_git_variables_do_not_redirect_the_scan() {
+    let t = tempfile::tempdir().unwrap();
+    let scanme = t.path().join("scanme");
+    copy_dir(Path::new(ETC), &scanme);
+    git(&scanme, &["init", "-q"]);
+    git(&scanme, &["add", "-A"]);
+    git(&scanme, &["commit", "-qm", "etc"]);
+    let other = t.path().join("other");
+    write(&other, "o.txt", "nothing here\n");
+    git(&other, &["init", "-q"]);
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "other"]);
+    let out = bin()
+        .arg("scan")
+        .arg(&scanme)
+        .args(["--commit", "HEAD", "--as-of", "2026-12-03", "--json"])
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_WORK_TREE", &other)
+        .env("GIT_INDEX_FILE", other.join(".git/index"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        findings(&v).iter().any(|x| at(x, "nginx.conf")),
+        "the scan read another repository: {v:#}"
+    );
+}
+
+#[test]
 fn errors_exit_3() {
     let t = fixture();
     let cfg = t.path().join(".pqc-anything/config.yaml");
