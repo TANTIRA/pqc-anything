@@ -43,7 +43,6 @@ fn config_use(f: Finding, rule: &str) -> Finding {
 
 /// One directive: its words, the byte span of each word (a quoted word's span holds its quotes),
 /// its line, and the index of the server block it sits in.
-#[allow(dead_code)] // `spans` is read by the codemods (Task 4)
 pub(crate) struct Directive {
     pub words: Vec<String>,
     pub spans: Vec<std::ops::Range<usize>>,
@@ -224,7 +223,6 @@ pub fn nginx_findings(
 }
 
 /// One `key value` line of an sshd file; `span` is the value as `sshd_findings` trims it.
-#[allow(dead_code)] // `span` is read by the codemods (Task 4)
 pub(crate) struct SshdEntry {
     pub line: u32,
     pub key: String,
