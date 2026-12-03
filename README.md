@@ -100,6 +100,21 @@ cargo install --path .
 To start the server yourself, run `pqc-anything mcp` in the repository to
 scan. It reads requests on stdin and writes replies on stdout.
 
+## Scan a repository
+
+`scan [PATH]` inventories the cryptography in a directory or, with
+`--commit REV`, in one commit. It prints text, or JSON with `--json`.
+
+- `--cbom <file>` also writes a CycloneDX 1.7 CBOM.
+- `--sarif <file>` also writes a SARIF 2.1.0 log, which GitHub code
+  scanning accepts. It has one result for each finding. A legacy use in a
+  product path is a `warning`, and an overdue finding is an `error`. Every
+  other finding is a `note`. What the scan could not assess appears as a
+  tool notification.
+
+Both files must lie outside the scanned directory, because the tool never
+writes into the directory it reads. `--as-of YYYY-MM-DD` sets the date.
+
 ## Probe endpoints
 
 `probe` connects to TLS or SSH endpoints and reports what they really

@@ -7,7 +7,7 @@ use pqc_anything::record::today;
 use pqc_anything::report::cbom::{
     cbom, check_output_target, check_pcap_output_target, pcap_cbom, probe_cbom,
 };
-use pqc_anything::report::{json, text};
+use pqc_anything::report::{json, sarif::sarif, text};
 use pqc_anything::scan::{load_checked_control, scan};
 use pqc_anything::targets::{add_not_assessed, check_targets};
 use pqc_anything::tree::{open_commit, open_dir, open_on_demand};
@@ -44,6 +44,9 @@ enum Cmd {
         /// Also write a CycloneDX 1.7 CBOM to FILE, which must lie outside the scanned tree.
         #[arg(long, value_name = "FILE")]
         cbom: Option<PathBuf>,
+        /// Also write a SARIF 2.1.0 log to FILE, which must lie outside the scanned tree.
+        #[arg(long, value_name = "FILE")]
+        sarif: Option<PathBuf>,
         /// Exit 1 when a target date has passed and its target is missed.
         #[arg(long)]
         check_targets: bool,
@@ -248,6 +251,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         as_of,
         json: as_json,
         cbom: cbom_file,
+        sarif: sarif_file,
         check_targets: check,
     } = cli.command
     else {
@@ -261,10 +265,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if let Some(file) = &cbom_file {
         check_output_target(&path, file, "--cbom")?;
     }
+    if let Some(file) = &sarif_file {
+        check_output_target(&path, file, "--sarif")?;
+    }
     let control = load_checked_control(tree.as_ref(), config.as_deref())?;
     let mut r = scan(tree.as_ref(), &control, &as_of);
     if let Some(file) = &cbom_file {
         let text = serde_json::to_string_pretty(&cbom(&r, &control.ontology))? + "\n";
+        std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))?;
+    }
+    if let Some(file) = &sarif_file {
+        let text = serde_json::to_string_pretty(&sarif(&r))? + "\n";
         std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))?;
     }
     if !check {
