@@ -216,7 +216,7 @@ pub fn probe_ssh(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn s(v: &[&str]) -> Vec<String> {
@@ -224,7 +224,7 @@ mod tests {
     }
 
     /// A KEXINIT payload with these first two name-lists; the other eight hold "none".
-    fn payload(kex: &[&str], host_key: &[&str]) -> Vec<u8> {
+    pub(crate) fn payload(kex: &[&str], host_key: &[&str]) -> Vec<u8> {
         let mut p = vec![20u8];
         p.extend([7u8; 16]);
         for list in [kex, host_key].into_iter().chain([&["none"][..]; 8]) {
@@ -237,7 +237,7 @@ mod tests {
     }
 
     /// A binary packet around `payload`, with `padding` padding bytes.
-    fn packet(payload: &[u8], padding: u8) -> Vec<u8> {
+    pub(crate) fn packet(payload: &[u8], padding: u8) -> Vec<u8> {
         let len = (1 + payload.len() + padding as usize) as u32;
         let mut b = len.to_be_bytes().to_vec();
         b.push(padding);
