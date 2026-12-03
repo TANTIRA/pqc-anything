@@ -608,6 +608,18 @@ mod tests {
                 ["c-oqs-ml-kem-768", "c-oqs-kem-selection"]
             );
         }
+        // C#: a parameter-set constant written at the call (as written, in full or through an
+        // alias) beats the selection by file order; a variable is a selection.
+        let cs = "using System.Security.Cryptography;\nusing A = System.Security.Cryptography.MLDsaAlgorithm;\nclass K { void f(MLKemAlgorithm v) { MLKem.GenerateKey(MLKemAlgorithm.MLKem768); System.Security.Cryptography.MLKem.GenerateKey(System.Security.Cryptography.MLKemAlgorithm.MLKem1024); MLDsa.GenerateKey(A.MLDsa65); MLKem.GenerateKey(v); } }\n";
+        assert_eq!(
+            rules_of(Lang::CSharp, cs),
+            [
+                "csharp-ml-kem-768",
+                "csharp-ml-kem-1024",
+                "csharp-ml-dsa-65",
+                "csharp-ml-kem-selection"
+            ]
+        );
     }
 }
 

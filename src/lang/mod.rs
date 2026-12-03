@@ -4,6 +4,7 @@ use crate::rules::Lang;
 use tree_sitter::{Language, Node, Parser, Tree};
 
 pub mod c;
+pub mod csharp;
 pub mod go;
 pub mod java;
 pub mod javascript;
@@ -124,6 +125,7 @@ pub fn lang_of(path: &str) -> Option<Lang> {
         "java" => Lang::Java,
         "c" | "h" => Lang::C,
         "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Lang::Cpp,
+        "cs" => Lang::CSharp,
         _ => return None,
     })
 }
@@ -136,10 +138,6 @@ pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
         Lang::Rust => rust::extract(source),
         Lang::Java => java::extract(source),
         Lang::C | Lang::Cpp => c::extract(lang, source),
-        // Not returned by `lang_of` yet: C# comes with Task 3.
-        Lang::CSharp => SourceFacts {
-            partial: true,
-            ..Default::default()
-        },
+        Lang::CSharp => csharp::extract(source),
     }
 }

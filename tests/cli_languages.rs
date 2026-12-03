@@ -147,3 +147,28 @@ fn cpp_positive_and_negative() {
     );
     assert_clean("cpp/negative", "C++", ".cpp");
 }
+
+#[test]
+fn csharp_positive_and_negative() {
+    let t = fixture("csharp/positive");
+    assert_eq!(
+        rules_found(t.path()),
+        found(&[
+            ("csharp-rsa-create", 10),
+            ("csharp-ecdsa-create", 11),
+            ("csharp-md5", 12),
+            ("csharp-3des", 13),
+            ("csharp-ml-kem-768", 14),
+            ("csharp-ml-kem-selection", 15),
+            ("csharp-aes-selection", 16),
+            ("csharp-rsa-provider", 17),
+        ])
+    );
+    let v = scan_json(t.path());
+    let rsa = findings(&v)
+        .iter()
+        .find(|f| f["rule"] == "csharp-rsa-create")
+        .unwrap();
+    assert_eq!(rsa["key_size"], 2048, "{rsa:#}");
+    assert_clean("csharp/negative", "C#", ".cs");
+}

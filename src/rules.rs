@@ -137,7 +137,7 @@ struct RuleFile {
     rules: Vec<Rule>,
 }
 
-const EMBEDDED: [(&str, &str); 6] = [
+const EMBEDDED: [(&str, &str); 7] = [
     ("data/rules/go.yaml", include_str!("../data/rules/go.yaml")),
     (
         "data/rules/python.yaml",
@@ -156,6 +156,10 @@ const EMBEDDED: [(&str, &str); 6] = [
         include_str!("../data/rules/java.yaml"),
     ),
     ("data/rules/c.yaml", include_str!("../data/rules/c.yaml")),
+    (
+        "data/rules/csharp.yaml",
+        include_str!("../data/rules/csharp.yaml"),
+    ),
 ];
 
 /// Loads the embedded rules, then the user's `(path, text)` rule files.
@@ -260,6 +264,8 @@ mod tests {
         "java-message-digest-selection",
         "c-md5",
         "c-sha1",
+        "csharp-md5",
+        "csharp-sha1",
     ];
 
     #[test]

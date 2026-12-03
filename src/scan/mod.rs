@@ -76,7 +76,6 @@ pub struct ScanResult {
 /// Languages with no syntax rules, by file extension: their files are only screened.
 const SCREENED_LANGS: &[(&str, &str)] = &[
     ("kt", "Kotlin"),
-    ("cs", "C#"),
     ("rb", "Ruby"),
     ("php", "PHP"),
     ("swift", "Swift"),
