@@ -41,7 +41,7 @@ pub fn today() -> String {
 }
 
 /// A finding of `asset` that puts it in scope of `dim`: in a `product` path, not waived.
-fn holds(asset: &Asset, dim: &Dimension, f: &Finding) -> bool {
+pub(crate) fn holds(asset: &Asset, dim: &Dimension, f: &Finding) -> bool {
     f.asset.as_deref() == Some(asset.name.as_str())
         && f.path_class == PathClass::Product
         && !f.labels.contains(&Label::Waived)

@@ -5,6 +5,7 @@ use pqc_anything::record::today;
 use pqc_anything::report::{cbom::cbom, json, text};
 use pqc_anything::rules::load_rules;
 use pqc_anything::scan::scan;
+use pqc_anything::targets::{add_not_assessed, check_targets};
 use pqc_anything::tree::{open_commit, open_dir};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -38,6 +39,9 @@ enum Cmd {
         /// Also write a CycloneDX 1.7 CBOM to FILE, which must lie outside the scanned tree.
         #[arg(long, value_name = "FILE")]
         cbom: Option<PathBuf>,
+        /// Exit 1 when a target date has passed and its target is missed.
+        #[arg(long)]
+        check_targets: bool,
     },
 }
 
@@ -78,6 +82,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         as_of,
         json: as_json,
         cbom: cbom_file,
+        check_targets: check,
     } = cli.command;
     let as_of = match as_of {
         Some(d) if is_date(&d) => d,
@@ -94,20 +99,39 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let control = load_control(tree.as_ref(), config.as_deref())?;
     // A rule file that does not load is an error here, before any output.
     load_rules(&control.user_rules_yaml, &control.ontology)?;
-    let r = scan(tree.as_ref(), &control, &as_of);
+    let mut r = scan(tree.as_ref(), &control, &as_of);
     if let Some(file) = &cbom_file {
         let text = serde_json::to_string_pretty(&cbom(&r))? + "\n";
         std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))?;
     }
-    print!(
-        "{}",
-        if as_json {
-            json::render(&r)
-        } else {
-            text::render(&r)
-        }
-    );
-    Ok(ExitCode::SUCCESS)
+    if !check {
+        print!(
+            "{}",
+            if as_json {
+                json::render(&r)
+            } else {
+                text::render(&r)
+            }
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Written after the CBOM, so that the flag changes only what is printed.
+    let checked = check_targets(&r, &control, &as_of);
+    add_not_assessed(&mut r, &control, &checked);
+    if as_json {
+        print!("{}", json::render_with_targets(&r, &checked));
+    } else {
+        print!(
+            "{}{}",
+            text::render(&r),
+            text::render_targets(&control, &checked)
+        );
+    }
+    Ok(if checked.iter().any(|c| !c.missed.is_empty()) {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 fn main() -> ExitCode {

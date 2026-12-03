@@ -7,4 +7,5 @@ pub mod record;
 pub mod report;
 pub mod rules;
 pub mod scan;
+pub mod targets;
 pub mod tree;

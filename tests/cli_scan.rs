@@ -627,3 +627,56 @@ fn cbom_inside_the_scanned_tree_is_refused() {
     assert_eq!(out.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&out.stderr).contains("does not exist"));
 }
+
+fn lower_endpoint_to_classical(dir: &Path) {
+    let cfg = dir.join(".pqc-anything/config.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let from = "expect: { key_exchange: pq-preferred }   # endpoint expectation";
+    assert!(text.contains(from));
+    std::fs::write(
+        &cfg,
+        text.replace(from, "expect: { key_exchange: classical }"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn check_targets_exit_codes() {
+    let t = fixture();
+    let code = |args: &[&str]| run(t.path(), args).status.code();
+    // the target date, 2028-01-01, is still ahead
+    assert_eq!(code(&["--check-targets", "--as-of", "2026-12-03"]), Some(0));
+    // the date has passed and the record, live at pq-preferred, meets it
+    assert_eq!(code(&["--check-targets", "--as-of", "2028-06-01"]), Some(0));
+
+    lower_endpoint_to_classical(t.path());
+    let out = run(t.path(), &["--check-targets", "--as-of", "2028-06-01"]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stdout).unwrap();
+    let section = text.split("\nTargets\n").nth(1).expect(&text);
+    assert!(section.contains("api-tls"), "{text}");
+    // without the flag a missed target changes nothing: no section, exit 0
+    let out = run(t.path(), &["--as-of", "2028-06-01"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!String::from_utf8(out.stdout).unwrap().contains("Targets"));
+
+    // JSON: the `targets` key only with the flag, after the other keys
+    let out = run(
+        t.path(),
+        &["--check-targets", "--as-of", "2028-06-01", "--json"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+    assert_eq!(keys.last().map(|k| k.as_str()), Some("targets"), "{keys:?}");
+    assert_eq!(v["targets"][0]["due"], true);
+    assert!(
+        v["targets"][0]["missed"][0]
+            .as_str()
+            .unwrap()
+            .contains("api-tls")
+    );
+    let out = run(t.path(), &["--as-of", "2028-06-01", "--json"]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v.get("targets").is_none());
+}

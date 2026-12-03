@@ -1,11 +1,13 @@
+use crate::config::Control;
 use crate::model::{Finding, KeySize, Kind};
 use crate::record::RecordState;
 use crate::scan::{AssetState, ScanResult};
+use crate::targets::{TargetResult, wanted};
 use serde::Serialize;
 use std::fmt::Write;
 
 /// The spec's spelling of an enumerated value.
-fn word<T: Serialize>(x: &T) -> String {
+pub(crate) fn word<T: Serialize>(x: &T) -> String {
     serde_json::to_value(x)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
@@ -129,6 +131,42 @@ pub fn render(r: &ScanResult) -> String {
             put(format!("    {p}"));
         }
         put(format!("    closes with: {}", n.closes_with));
+    }
+    s
+}
+
+/// The section for `--check-targets`, to follow `render`.
+pub fn render_targets(control: &Control, checked: &[TargetResult]) -> String {
+    let mut s = String::from("\nTargets\n");
+    if checked.is_empty() {
+        s += "  none\n";
+    }
+    for c in checked {
+        let t = &control.targets[c.target];
+        let want = word(&wanted(t));
+        let of = t
+            .asset
+            .as_ref()
+            .map_or(String::new(), |a| format!(" of {a}"));
+        let status = match (c.due, c.missed.is_empty()) {
+            (false, _) => "not due",
+            (true, true) => "met",
+            (true, false) => "missed",
+        };
+        s += &format!(
+            "  {}{of} by {}, {want}: {status}\n",
+            word(&t.dimension),
+            t.date
+        );
+        for m in &c.missed {
+            s += &format!("    {m}\n");
+        }
+        for a in &c.capable_only {
+            s += &format!("    {a}: capable, not observed live\n");
+        }
+        for a in &c.left_out {
+            s += &format!("    {a}: left out, not observable in this release\n");
+        }
     }
     s
 }
