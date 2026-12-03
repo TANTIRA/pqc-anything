@@ -16,6 +16,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+pub mod pcap;
+
 pub struct Pki {
     pub ca_pem: String,
     /// The leaf first, then the CA certificate.
