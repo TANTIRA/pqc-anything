@@ -3,7 +3,7 @@
 use crate::model::{Kind, Observer, Primitive};
 use crate::ontology::Ontology;
 use anyhow::{Result, anyhow, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -124,6 +124,9 @@ pub struct Rule {
     /// Set by the loader, never read from YAML.
     #[serde(skip)]
     pub embedded: bool,
+    /// The file the rule came from (`data/rules/go.yaml`, a user rule file). Set by the loader.
+    #[serde(skip)]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -197,10 +200,166 @@ pub fn load_rules(user_rules_yaml: &[(String, String)], ontology: &Ontology) -> 
                 bail!("{path}: rule {id}: a selection needs selector_arg or key_size: unknown");
             }
             rule.embedded = embedded;
+            rule.source = path.to_string();
             rules.push(rule);
         }
     }
     Ok(RuleSet { rules })
+}
+
+/// Rules set in code, not in a rule file: `(id, kind, what it reads)`. An id with `<...>` is a
+/// family (`screen-<algorithm>` is `screen-RSA`, `screen-AES-128`, ...). The kind is that of the
+/// findings the rule gives; `/` separates kinds a rule chooses between.
+pub const BUILT_IN: &[(&str, &str, &str)] = &[
+    (
+        "tls-groups",
+        "capability",
+        "TLS group lists: Go, JavaScript and C source, nginx ssl_ecdh_curve, ingress-nginx ssl-ecdh-curve",
+    ),
+    (
+        "tls-protocols",
+        "capability",
+        "TLS version caps: Go and JavaScript source, nginx ssl_protocols, ingress-nginx ssl-protocols",
+    ),
+    (
+        "nginx-config",
+        "legacy-use/pqc-use",
+        "algorithm names in nginx configuration",
+    ),
+    ("ssh-kex", "capability", "sshd_config KexAlgorithms"),
+    (
+        "ssh-signature",
+        "legacy-use/pqc-use",
+        "sshd_config keywords ending in Algorithms, other than KexAlgorithms",
+    ),
+    (
+        "ssh-config",
+        "legacy-use/pqc-use",
+        "algorithm names in other sshd_config keywords",
+    ),
+    ("cert", "legacy-use/pqc-use", "X.509 certificates"),
+    ("public-key", "legacy-use/pqc-use", "public key files"),
+    ("ssh-key", "legacy-use/pqc-use", "OpenSSH public keys"),
+    (
+        "trust-store",
+        "trust-store",
+        "certificate bundles of many CAs",
+    ),
+    (
+        "chooses-in",
+        "legacy-use/pqc-use",
+        "algorithm names in YAML, JSON, TOML and .env values",
+    ),
+    (
+        "stack-go",
+        "capability",
+        "the Go version in go.mod or go.work, and GODEBUG settings",
+    ),
+    (
+        "stack-rustls",
+        "capability",
+        "the rustls version in Cargo.toml",
+    ),
+    (
+        "stack-node",
+        "capability",
+        "the Node.js version in .nvmrc, package.json engines or a Dockerfile image",
+    ),
+    (
+        "stack-openssl",
+        "capability",
+        "the OpenSSL of a Dockerfile's runtime image",
+    ),
+    (
+        "stack-openssh",
+        "capability",
+        "the openssh package a Dockerfile RUN line pins",
+    ),
+    (
+        "dep-pqc-library",
+        "dependency",
+        "manifests: a dependency that provides PQC",
+    ),
+    (
+        "dep-legacy-bearing",
+        "dependency",
+        "manifests: a dependency that carries legacy algorithms",
+    ),
+    (
+        "screen-<algorithm>",
+        "legacy-use/pqc-use",
+        "algorithm names in any other text file",
+    ),
+    (
+        "cert-manager-key",
+        "legacy-use",
+        "cert-manager Certificate private key algorithm and size",
+    ),
+    (
+        "ingress-config",
+        "legacy-use/pqc-use",
+        "algorithm names in Kubernetes Ingress annotations",
+    ),
+    (
+        "terraform-tls-policy",
+        "capability",
+        "Terraform load-balancer ssl_policy",
+    ),
+    (
+        "terraform-kms-key-spec",
+        "legacy-use/pqc-use",
+        "Terraform aws_kms_key customer_master_key_spec",
+    ),
+    (
+        "terraform-config",
+        "legacy-use/pqc-use",
+        "algorithm names in other Terraform string values",
+    ),
+];
+
+/// One line of `scan --list-rules`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleRow {
+    pub id: String,
+    /// The rule file, or `built-in`.
+    pub source: String,
+    pub kind: String,
+    pub algorithm: Option<String>,
+}
+
+/// Every rule of the set and every built-in rule, sorted by source then id.
+pub fn list(set: &RuleSet) -> Vec<RuleRow> {
+    let yaml = set.rules.iter().map(|r| RuleRow {
+        id: r.id.clone(),
+        source: r.source.clone(),
+        kind: serde_json::to_value(&r.kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default(),
+        algorithm: r.algorithm.clone(),
+    });
+    let built_in = BUILT_IN.iter().map(|(id, kind, _)| RuleRow {
+        id: id.to_string(),
+        source: "built-in".to_string(),
+        kind: kind.to_string(),
+        algorithm: None,
+    });
+    let mut rows: Vec<RuleRow> = yaml.chain(built_in).collect();
+    rows.sort_by(|a, b| (&a.source, &a.id).cmp(&(&b.source, &b.id)));
+    rows
+}
+
+/// The rows as text, one line each with the fields separated by two spaces, or as a JSON array.
+pub fn render_list(rows: &[RuleRow], json: bool) -> String {
+    if json {
+        return serde_json::to_string_pretty(rows).expect("rows serialize") + "\n";
+    }
+    rows.iter()
+        .map(|r| {
+            let alg = r.algorithm.as_deref().unwrap_or("-");
+            format!("{}  {}  {}  {alg}\n", r.id, r.source, r.kind)
+        })
+        .collect()
 }
 
 /// A pattern equals the symbol, or ends in `*` and matches every symbol that starts with the rest.
@@ -228,6 +387,23 @@ mod tests {
 
     fn user(yaml: &str) -> Vec<(String, String)> {
         vec![(".pqc-anything/rules/mine.yaml".into(), yaml.into())]
+    }
+
+    #[test]
+    fn built_in_ids_are_unique_and_not_yaml_ids() {
+        let set = load_rules(&[], &Ontology::embedded()).unwrap();
+        let mut seen = HashSet::new();
+        for (id, kind, reads) in BUILT_IN {
+            assert!(seen.insert(*id), "{id} twice");
+            assert!(!kind.is_empty() && !reads.is_empty(), "{id}");
+            assert!(
+                set.rules.iter().all(|r| r.id != *id),
+                "{id} is also a YAML rule"
+            );
+        }
+        for r in &set.rules {
+            assert!(EMBEDDED.iter().any(|(p, _)| *p == r.source), "{}", r.id);
+        }
     }
 
     #[test]

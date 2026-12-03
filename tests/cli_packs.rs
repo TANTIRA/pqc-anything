@@ -195,3 +195,135 @@ fn terraform_positive_and_negative() {
     assert!(v["not_assessed"].as_array().unwrap().is_empty(), "{v:#}");
     assert!(v["screened_only"].as_array().unwrap().is_empty(), "{v:#}");
 }
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+
+/// Copies a fixture tree, all but a `make.sh`, as `tests/cli_scan.rs` does.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&src, &dst);
+        } else if e.file_name() != "make.sh" {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}
+
+/// A copy of `tests/fixtures/<name>`; the mixed fixture is completed by its make.sh.
+fn tree(name: &str) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let from = Path::new(FIXTURES).join(name);
+    copy_dir(&from, t.path());
+    if from.join("make.sh").exists() {
+        let made = Command::new("sh")
+            .arg(from.join("make.sh"))
+            .arg(t.path())
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+    t
+}
+
+fn list_rules(dir: &Path, json: bool) -> String {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_pqc-anything"));
+    c.arg("scan").arg(dir).arg("--list-rules");
+    if json {
+        c.arg("--json");
+    }
+    let out = c.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn list_rules_prints_every_rule() {
+    let t = tree("mixed");
+    let user = "rules:\n  - {id: mine-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: go, symbols: [example.com/x.Sum]}\n";
+    std::fs::create_dir_all(t.path().join(".pqc-anything/rules")).unwrap();
+    std::fs::write(t.path().join(".pqc-anything/rules/mine.yaml"), user).unwrap();
+
+    let rows: Vec<Value> = serde_json::from_str(&list_rules(t.path(), true)).unwrap();
+    let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    let count = |id: &str| ids.iter().filter(|i| **i == id).count();
+    let o = pqc_anything::ontology::Ontology::embedded();
+    let embedded = pqc_anything::rules::load_rules(&[], &o).unwrap();
+    for r in &embedded.rules {
+        assert_eq!(count(&r.id), 1, "{}", r.id);
+    }
+    for (id, _, _) in pqc_anything::rules::BUILT_IN {
+        assert_eq!(count(id), 1, "{id}");
+    }
+    assert_eq!(count("mine-sha1"), 1);
+    assert_eq!(
+        rows.len(),
+        embedded.rules.len() + pqc_anything::rules::BUILT_IN.len() + 1
+    );
+    let mine = rows.iter().find(|r| r["id"] == "mine-sha1").unwrap();
+    assert_eq!(mine["source"], ".pqc-anything/rules/mine.yaml", "{mine:#}");
+    assert_eq!(
+        (&mine["kind"], &mine["algorithm"]),
+        (&"legacy-use".into(), &"SHA-1".into())
+    );
+    let java = rows.iter().find(|r| r["id"] == "java-md5").unwrap();
+    assert_eq!(java["source"], "data/rules/java.yaml", "{java:#}");
+    let groups = rows.iter().find(|r| r["id"] == "tls-groups").unwrap();
+    assert_eq!(
+        (&groups["source"], &groups["algorithm"]),
+        (&"built-in".into(), &Value::Null)
+    );
+    for r in &rows {
+        let keys: Vec<&String> = r.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["id", "source", "kind", "algorithm"], "{r:#}");
+    }
+    // Sorted by source, then id.
+    let order: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|r| (r["source"].as_str().unwrap(), r["id"].as_str().unwrap()))
+        .collect();
+    let mut sorted = order.clone();
+    sorted.sort();
+    assert_eq!(order, sorted);
+
+    // Text: one line per rule, four fields separated by two spaces.
+    let text = list_rules(t.path(), false);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), rows.len(), "{text}");
+    for (line, r) in lines.iter().zip(&rows) {
+        let alg = r["algorithm"].as_str().unwrap_or("-");
+        let want = format!(
+            "{}  {}  {}  {alg}",
+            r["id"].as_str().unwrap(),
+            r["source"].as_str().unwrap(),
+            r["kind"].as_str().unwrap()
+        );
+        assert_eq!(*line, want);
+    }
+
+    // Every finding's rule is listed; a row such as `screen-<algorithm>` matches by prefix.
+    let listed = |rule: &str| {
+        ids.iter().any(|id| match id.split_once('<') {
+            Some((prefix, _)) => rule.starts_with(prefix),
+            None => *id == rule,
+        })
+    };
+    let mut trees = vec![t];
+    for name in ["lang", "packs", "corpus", "etc"] {
+        trees.push(tree(name));
+    }
+    for t in &trees {
+        let v = scan_json(t.path());
+        for f in v["findings"].as_array().unwrap() {
+            let rule = f["rule"].as_str().unwrap();
+            assert!(listed(rule), "{rule} is not listed: {f:#}");
+        }
+    }
+}
