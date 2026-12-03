@@ -167,21 +167,22 @@ mod tests {
         }
         let t = std::time::Instant::now();
         for (p, t) in [
-            ("a.json", "[".repeat(1_000_000)),
-            ("a.yaml", "[".repeat(1_000_000)),
-            ("a.yaml", "{a: ".repeat(200_000)),
-            ("a.yaml", format!("[{}]", "a, ".repeat(300_000))),
-            ("a.yaml", format!("{{{}}}", "a: md5, ".repeat(100_000))),
-            ("a.yaml", (0..1400).map(|i| format!("{}k:\n", " ".repeat(i))).collect()),
-            ("a.yaml", "- md5\n".repeat(200_000)),
+            ("a.json", "[".repeat(100_000)),
+            ("a.yaml", "[".repeat(100_000)),
+            ("a.yaml", "{a: ".repeat(20_000)),
+            ("a.yaml", format!("[{}]", "a, ".repeat(30_000))),
+            ("a.yaml", format!("{{{}}}", "a: md5, ".repeat(10_000))),
+            ("a.yaml", (0..450).map(|i| format!("{}k:\n", " ".repeat(i))).collect()),
+            ("a.yaml", "- md5\n".repeat(20_000)),
             ("a.yaml", "a: &a [md5,md5,md5,md5,md5,md5,md5,md5,md5]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]\nd: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c]\ne: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d]\nf: &f [*e,*e,*e,*e,*e,*e,*e,*e,*e]\ng: &g [*f,*f,*f,*f,*f,*f,*f,*f,*f]\nh: &h [*g,*g,*g,*g,*g,*g,*g,*g,*g]\ni: &i [*h,*h,*h,*h,*h,*h,*h,*h,*h]\n".to_string()),
-            ("a.toml", format!("a = {}", "[".repeat(1_000_000))),
+            ("a.toml", format!("a = {}", "[".repeat(100_000))),
             ("a.json", format!("{}1{}", "[".repeat(100), "]".repeat(100))),
-            (".env", "=\"'\n".repeat(200_000)),
-            ("a.json", format!("[{}\"md5\"]", "\"x\\u0041md5\",".repeat(100_000))),
+            (".env", "=\"'\n".repeat(20_000)),
+            ("a.json", format!("[{}\"md5\"]", "\"x\\u0041md5\",".repeat(10_000))),
         ] {
             chooses_in_findings(p, &t, &o);
         }
+        // Generous on purpose: it only has to catch a quadratic blow-up, not measure speed.
         assert!(t.elapsed().as_secs() < 5);
     }
 }

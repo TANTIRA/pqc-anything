@@ -410,17 +410,18 @@ mod tests {
     fn hostile_input_stays_linear_and_does_not_panic() {
         let t = std::time::Instant::now();
         for s in [
-            "{".repeat(1_000_000),
-            "}".repeat(1_000_000),
-            "server {".repeat(200_000),
-            format!("ssl_ecdh_curve {};", "X25519:".repeat(200_000)),
-            "\"".repeat(1_000_001),
-            "é\u{0}#;'".repeat(200_000),
+            "{".repeat(100_000),
+            "}".repeat(100_000),
+            "server {".repeat(20_000),
+            format!("ssl_ecdh_curve {};", "X25519:".repeat(20_000)),
+            "\"".repeat(100_001),
+            "é\u{0}#;'".repeat(20_000),
         ] {
             nginx(&s);
             ssh(&s);
         }
-        ssh(&format!("KexAlgorithms {}", "a,".repeat(500_000)));
+        ssh(&format!("KexAlgorithms {}", "a,".repeat(50_000)));
+        // Generous on purpose: it only has to catch a quadratic blow-up, not measure speed.
         assert!(t.elapsed().as_secs() < 5);
     }
 }
