@@ -333,6 +333,11 @@ The exit codes are:
 - A posture is protected from the moment it is recorded, not before.
 - `pcap` reads only what is in the capture. It cannot read encrypted
   handshakes, such as TLS 1.3 certificates and QUIC.
+- `pcap` reads a capture of one direction only badly when it has more than
+  about 4 000 connections. It keeps up to 64 KiB for each open direction,
+  and a direction that never answers stays open to the end of the file. Past
+  the 256 MiB buffer limit, later sessions are not read. Each one is counted
+  and shown as refused by the buffer limit, never as a plain failure.
 
 ## Not affiliated
 

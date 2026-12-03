@@ -379,6 +379,28 @@ fn a_capped_stream_adds_the_capped_reason() {
 }
 
 #[test]
+fn refused_streams_are_counted_in_text_and_json() {
+    let mut a = run(&packets(&[hybrid_conn(
+        "10.0.0.1:40000",
+        "10.0.0.2:443",
+        1400,
+    )]));
+    let quiet = pqc_anything::report::text::render_pcap("x.pcap", &a);
+    assert!(!quiet.contains("buffer limit"), "{quiet}");
+    a.counts.streams_refused = 3;
+    let text = pqc_anything::report::text::render_pcap("x.pcap", &a);
+    assert!(
+        text.contains(
+            "3 streams were refused: the capture has more open connections than the 256 MiB buffer limit holds"
+        ),
+        "{text}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&pqc_anything::report::json::render_pcap("x.pcap", &a)).unwrap();
+    assert_eq!(json["counts"]["streams_refused"], 3);
+}
+
+#[test]
 fn one_session_is_singular() {
     let a = run(&packets(&[hybrid_conn(
         "10.0.0.1:40000",

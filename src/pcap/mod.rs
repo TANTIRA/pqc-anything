@@ -53,6 +53,8 @@ pub struct Counts {
     pub connections_dropped: u64,
     pub bytes_dropped: u64,
     pub streams_capped: u64,
+    /// Streams the buffer limit refused: the capture has more open connections than it holds.
+    pub streams_refused: u64,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -125,7 +127,7 @@ fn keep(c: Connection, ont: &Ontology, sessions: &mut Vec<Session>, counts: &mut
     let Some((a_is_client, h)) = read(&c) else {
         // Bytes that were not kept say nothing about the protocol.
         let looks = |d: &[u8]| d.starts_with(&[0x16, 0x03]) || d.starts_with(b"SSH-");
-        if c.gap || c.cut || c.capped || looks(&c.a_to_b) || looks(&c.b_to_a) {
+        if c.gap || c.cut || c.capped || c.refused || looks(&c.a_to_b) || looks(&c.b_to_a) {
             counts.unreadable += 1;
         } else {
             counts.not_a_handshake += 1;
@@ -177,16 +179,22 @@ fn keep(c: Connection, ont: &Ontology, sessions: &mut Vec<Session>, counts: &mut
             "the handshake is longer than the {} KiB kept per direction",
             flow::STREAM_CAP / 1024
         );
+        let refused = format!(
+            "the capture has more open connections than the {} MiB buffer limit holds",
+            flow::MAX_BUFFERED / (1024 * 1024)
+        );
         for (hit, reason) in [
             (c.gap, "gap in the capture"),
             (c.cut, "packet cut by the capture's snapshot length"),
             (c.capped, capped.as_str()),
+            (c.refused, refused.as_str()),
         ] {
             if hit {
                 s.not_assessed.push(reason.to_string());
             }
         }
         counts.streams_capped += u64::from(c.capped);
+        counts.streams_refused += u64::from(c.refused);
     }
     sessions.push(s);
 }
@@ -248,5 +256,77 @@ pub fn analyze(r: impl std::io::Read, ont: &Ontology) -> Analysis {
         sessions,
         counts,
         error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::pki_types::ServerName;
+    use rustls::{ClientConfig, ClientConnection, RootCertStore};
+    use std::sync::Arc;
+
+    /// The client's first flight: a real ClientHello record.
+    fn client_hello() -> Vec<u8> {
+        let config = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
+        let name = ServerName::try_from("example.test").unwrap();
+        let mut conn = ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut out = Vec::new();
+        conn.write_tls(&mut out).unwrap();
+        out
+    }
+
+    fn connection(refused: bool, capped: bool) -> Connection {
+        Connection {
+            first_packet: 1,
+            a: "10.0.0.1:40000".parse().unwrap(),
+            b: "10.0.0.2:443".parse().unwrap(),
+            syn_from_a: Some(true),
+            a_to_b: client_hello(),
+            b_to_a: Vec::new(),
+            gap: false,
+            capped,
+            refused,
+            cut: false,
+        }
+    }
+
+    fn kept(c: Connection) -> (Vec<Session>, Counts) {
+        let (mut sessions, mut counts) = (Vec::new(), Counts::default());
+        keep(c, &Ontology::embedded(), &mut sessions, &mut counts);
+        (sessions, counts)
+    }
+
+    #[test]
+    fn a_refused_stream_names_the_buffer_limit() {
+        let (sessions, counts) = kept(connection(true, false));
+        assert_eq!(sessions.len(), 1);
+        let why = &sessions[0].not_assessed;
+        assert!(
+            why.iter().any(|r| r
+                == "the capture has more open connections than the 256 MiB buffer limit holds"),
+            "{why:?}"
+        );
+        assert!(!why.iter().any(|r| r.contains("longer than")), "{why:?}");
+        assert_eq!((counts.streams_refused, counts.streams_capped), (1, 0));
+    }
+
+    #[test]
+    fn a_stream_over_64_kib_keeps_the_old_reason() {
+        let (sessions, counts) = kept(connection(false, true));
+        let why = &sessions[0].not_assessed;
+        assert!(
+            why.iter()
+                .any(|r| r == "the handshake is longer than the 64 KiB kept per direction"),
+            "{why:?}"
+        );
+        assert!(!why.iter().any(|r| r.contains("buffer limit")), "{why:?}");
+        assert_eq!((counts.streams_refused, counts.streams_capped), (0, 1));
     }
 }
