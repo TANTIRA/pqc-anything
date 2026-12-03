@@ -1,16 +1,69 @@
-# Syntax rules for Rust. See go.yaml for the spelling of key_size and arg.
+# Syntax rules for Rust. See go.yaml for the spelling of symbols, imports, key_size, arg and selections.
+# Confirmed at docs.rs on 2026-12-03 (rsa 0.9 and latest, p256, p384, k256, ecdsa, ed25519-dalek,
+# x25519-dalek, dsa, md-5, md5, sha1, aes, ring, aws-lc-rs, libcrux-ml-kem, libcrux-ml-dsa,
+# pqcrypto-kyber, pqcrypto-dilithium).
+# A constant such as ML_KEM_768 is a reference only when a `use` brings its path in; a fully
+# written path inside an argument is seen through the call alone.
 rules:
   - id: rust-rsa-private-key-new
     kind: legacy-use
     algorithm: RSA
     primitive: public-key-encryption
     lang: rust
-    symbols: [rsa::RsaPrivateKey::new]
+    # RsaPrivateKey up to 0.9; PrivateKey after the rename.
+    symbols: [rsa::RsaPrivateKey::new, rsa::PrivateKey::new]
     key_size: {arg: 1}
     long_lived: true
-  - id: rust-md5-compute
-    kind: legacy-use
-    algorithm: MD5
-    primitive: hash
-    lang: rust
-    symbols: [md5::compute]
+  - {id: rust-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: rust, symbols: ["rsa::*"], imports: [rsa, "rsa::*"]}
+  - {id: rust-p256-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: rust, symbols: ["p256::ecdsa::*"]}
+  - {id: rust-p256-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: rust, symbols: ["p256::ecdh::*"]}
+  - {id: rust-p256, kind: legacy-use, algorithm: P-256, primitive: key-establishment, lang: rust, symbols: ["p256::*"], imports: [p256, "p256::*"]}
+  - {id: rust-p384-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: rust, symbols: ["p384::ecdsa::*"]}
+  - {id: rust-p384-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: rust, symbols: ["p384::ecdh::*"]}
+  - {id: rust-p384, kind: legacy-use, algorithm: P-384, primitive: key-establishment, lang: rust, symbols: ["p384::*"], imports: [p384, "p384::*"]}
+  - {id: rust-k256-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: rust, symbols: ["k256::ecdsa::*"]}
+  - {id: rust-k256-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: rust, symbols: ["k256::ecdh::*"]}
+  # secp256k1 and its Schnorr signatures have no ontology entry.
+  - {id: rust-k256, kind: legacy-use, primitive: signature, lang: rust, symbols: ["k256::*"], imports: [k256, "k256::*"]}
+  - {id: rust-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: rust, symbols: ["ecdsa::*"], imports: [ecdsa, "ecdsa::*"]}
+  - {id: rust-ed25519-dalek, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: rust, symbols: ["ed25519_dalek::*"], imports: [ed25519_dalek, "ed25519_dalek::*"]}
+  - {id: rust-x25519-dalek, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: rust, symbols: ["x25519_dalek::*"], imports: [x25519_dalek, "x25519_dalek::*"]}
+  - {id: rust-dsa, kind: legacy-use, algorithm: DSA, primitive: signature, lang: rust, symbols: ["dsa::*"], imports: [dsa, "dsa::*"]}
+  # Both the md-5 crate and the md5 crate are written `md5` in code.
+  - {id: rust-md5, kind: legacy-use, algorithm: MD5, primitive: hash, lang: rust, symbols: ["md5::*"], imports: [md5, "md5::*"]}
+  - {id: rust-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: rust, symbols: ["sha1::*"], imports: [sha1, "sha1::*"]}
+  # The aes type names the size: Aes128 and Aes192 are legacy, Aes256 is nothing.
+  - {id: rust-aes-128, kind: legacy-use, algorithm: AES-128, primitive: symmetric-cipher, lang: rust, symbols: ["aes::Aes128*"], imports: ["aes::Aes128*"], key_size: {fixed: 128}}
+  - {id: rust-aes-192, kind: legacy-use, algorithm: AES-192, primitive: symmetric-cipher, lang: rust, symbols: ["aes::Aes192*"], imports: ["aes::Aes192*"], key_size: {fixed: 192}}
+  # ring: every signature and agreement algorithm is classical.
+  - {id: rust-ring-signature-rsa, kind: legacy-use, algorithm: RSA, primitive: signature, lang: rust, symbols: ["ring::signature::RsaKeyPair*", "ring::signature::RSA_*"]}
+  - {id: rust-ring-signature-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: rust, symbols: ["ring::signature::EcdsaKeyPair*", "ring::signature::ECDSA_*"]}
+  - {id: rust-ring-signature-ed25519, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: rust, symbols: ["ring::signature::Ed25519KeyPair*", ring::signature::ED25519]}
+  - {id: rust-ring-signature, kind: legacy-use, primitive: signature, lang: rust, symbols: ["ring::signature::*"], imports: [ring::signature, "ring::signature::*"]}
+  - {id: rust-ring-agreement-x25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: rust, symbols: [ring::agreement::X25519]}
+  - {id: rust-ring-agreement-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: rust, symbols: [ring::agreement::ECDH_P256, ring::agreement::ECDH_P384]}
+  - {id: rust-ring-agreement, kind: legacy-use, primitive: key-establishment, lang: rust, symbols: ["ring::agreement::*"], imports: [ring::agreement, "ring::agreement::*"]}
+  # aws-lc-rs.
+  - {id: rust-aws-lc-ml-kem-512, kind: pqc-use, algorithm: ML-KEM-512, primitive: key-establishment, lang: rust, symbols: [aws_lc_rs::kem::ML_KEM_512]}
+  - {id: rust-aws-lc-ml-kem-768, kind: pqc-use, algorithm: ML-KEM-768, primitive: key-establishment, lang: rust, symbols: [aws_lc_rs::kem::ML_KEM_768]}
+  - {id: rust-aws-lc-ml-kem-1024, kind: pqc-use, algorithm: ML-KEM-1024, primitive: key-establishment, lang: rust, symbols: [aws_lc_rs::kem::ML_KEM_1024]}
+  - {id: rust-aws-lc-kem, kind: pqc-use, primitive: key-establishment, lang: rust, imports: [aws_lc_rs::kem, "aws_lc_rs::kem::*"]}
+  # ML_DSA_44 verifies and ML_DSA_44_SIGNING signs; unstable::signature (deprecated) also has MLDSA_44.
+  - {id: rust-aws-lc-ml-dsa-44, kind: pqc-use, algorithm: ML-DSA-44, primitive: signature, lang: rust, symbols: ["aws_lc_rs::signature::ML_DSA_44*", "aws_lc_rs::unstable::signature::ML_DSA_44*", "aws_lc_rs::unstable::signature::MLDSA_44*"]}
+  - {id: rust-aws-lc-ml-dsa-65, kind: pqc-use, algorithm: ML-DSA-65, primitive: signature, lang: rust, symbols: ["aws_lc_rs::signature::ML_DSA_65*", "aws_lc_rs::unstable::signature::ML_DSA_65*", "aws_lc_rs::unstable::signature::MLDSA_65*"]}
+  - {id: rust-aws-lc-ml-dsa-87, kind: pqc-use, algorithm: ML-DSA-87, primitive: signature, lang: rust, symbols: ["aws_lc_rs::signature::ML_DSA_87*", "aws_lc_rs::unstable::signature::ML_DSA_87*", "aws_lc_rs::unstable::signature::MLDSA_87*"]}
+  - {id: rust-aws-lc-unstable-signature, kind: pqc-use, primitive: signature, lang: rust, imports: [aws_lc_rs::unstable::signature, "aws_lc_rs::unstable::signature::*"]}
+  # libcrux.
+  - {id: rust-libcrux-ml-kem-512, kind: pqc-use, algorithm: ML-KEM-512, primitive: key-establishment, lang: rust, symbols: ["libcrux_ml_kem::mlkem512::*"], imports: [libcrux_ml_kem::mlkem512, "libcrux_ml_kem::mlkem512::*"]}
+  - {id: rust-libcrux-ml-kem-768, kind: pqc-use, algorithm: ML-KEM-768, primitive: key-establishment, lang: rust, symbols: ["libcrux_ml_kem::mlkem768::*"], imports: [libcrux_ml_kem::mlkem768, "libcrux_ml_kem::mlkem768::*"]}
+  - {id: rust-libcrux-ml-kem-1024, kind: pqc-use, algorithm: ML-KEM-1024, primitive: key-establishment, lang: rust, symbols: ["libcrux_ml_kem::mlkem1024::*"], imports: [libcrux_ml_kem::mlkem1024, "libcrux_ml_kem::mlkem1024::*"]}
+  - {id: rust-libcrux-ml-dsa-44, kind: pqc-use, algorithm: ML-DSA-44, primitive: signature, lang: rust, symbols: ["libcrux_ml_dsa::ml_dsa_44::*"], imports: [libcrux_ml_dsa::ml_dsa_44, "libcrux_ml_dsa::ml_dsa_44::*"]}
+  - {id: rust-libcrux-ml-dsa-65, kind: pqc-use, algorithm: ML-DSA-65, primitive: signature, lang: rust, symbols: ["libcrux_ml_dsa::ml_dsa_65::*"], imports: [libcrux_ml_dsa::ml_dsa_65, "libcrux_ml_dsa::ml_dsa_65::*"]}
+  - {id: rust-libcrux-ml-dsa-87, kind: pqc-use, algorithm: ML-DSA-87, primitive: signature, lang: rust, symbols: ["libcrux_ml_dsa::ml_dsa_87::*"], imports: [libcrux_ml_dsa::ml_dsa_87, "libcrux_ml_dsa::ml_dsa_87::*"]}
+  # Pre-standard PQClean bindings.
+  - {id: rust-pqcrypto-kyber512, kind: pqc-use, algorithm: Kyber512, primitive: key-establishment, lang: rust, symbols: ["pqcrypto_kyber::kyber512::*"], imports: [pqcrypto_kyber::kyber512, "pqcrypto_kyber::kyber512::*"]}
+  - {id: rust-pqcrypto-kyber768, kind: pqc-use, algorithm: Kyber768, primitive: key-establishment, lang: rust, symbols: ["pqcrypto_kyber::kyber768::*"], imports: [pqcrypto_kyber::kyber768, "pqcrypto_kyber::kyber768::*"]}
+  - {id: rust-pqcrypto-kyber1024, kind: pqc-use, algorithm: Kyber1024, primitive: key-establishment, lang: rust, symbols: ["pqcrypto_kyber::kyber1024::*"], imports: [pqcrypto_kyber::kyber1024, "pqcrypto_kyber::kyber1024::*"]}
+  - {id: rust-pqcrypto-dilithium2, kind: pqc-use, algorithm: Dilithium2, primitive: signature, lang: rust, symbols: ["pqcrypto_dilithium::dilithium2::*"], imports: [pqcrypto_dilithium::dilithium2, "pqcrypto_dilithium::dilithium2::*"]}
+  - {id: rust-pqcrypto-dilithium3, kind: pqc-use, algorithm: Dilithium3, primitive: signature, lang: rust, symbols: ["pqcrypto_dilithium::dilithium3::*"], imports: [pqcrypto_dilithium::dilithium3, "pqcrypto_dilithium::dilithium3::*"]}
+  - {id: rust-pqcrypto-dilithium5, kind: pqc-use, algorithm: Dilithium5, primitive: signature, lang: rust, symbols: ["pqcrypto_dilithium::dilithium5::*"], imports: [pqcrypto_dilithium::dilithium5, "pqcrypto_dilithium::dilithium5::*"]}

@@ -16,7 +16,9 @@ pub enum Lang {
     Rust,
 }
 
-/// The call counts only when the argument at `index` (or named `key`) equals one of the values, ignoring case.
+/// The call counts only when the argument at `index` (or keyword argument `key`) equals one of the
+/// values, ignoring case. A value ending in `*` matches every argument that starts with the rest.
+/// The argument is a string literal or a resolved name.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArgMatch {
@@ -170,6 +172,16 @@ pub fn load_rules(user_rules_yaml: &[(String, String)], ontology: &Ontology) -> 
             if !ids.insert(rule.id.clone()) {
                 bail!("{path}: rule {id}: duplicate rule id");
             }
+            if rule.symbols.is_empty() && rule.imports.is_empty() {
+                bail!("{path}: rule {id}: needs symbols or imports");
+            }
+            // A selection fires on an unreadable argument, or it is a use whose key size is unknown.
+            if rule.kind == Kind::Selection
+                && rule.selector_arg.is_none()
+                && rule.key_size != Some(KeySizeFrom::Unknown)
+            {
+                bail!("{path}: rule {id}: a selection needs selector_arg or key_size: unknown");
+            }
             rule.embedded = embedded;
             rules.push(rule);
         }
@@ -220,7 +232,7 @@ mod tests {
     fn embedded_rules_are_sound() {
         let o = Ontology::embedded();
         let set = load_rules(&[], &o).unwrap();
-        assert_eq!(set.rules.len(), 8);
+        assert!(!set.rules.is_empty());
         let ids: HashSet<_> = set.rules.iter().map(|r| &r.id).collect();
         assert_eq!(ids.len(), set.rules.len());
         for r in &set.rules {
@@ -251,14 +263,16 @@ mod tests {
                 key: "modulusLength".into()
             })
         );
-        assert_eq!(js.arg.as_ref().unwrap().equals_any, ["rsa"]);
+        assert_eq!(js.arg.as_ref().unwrap().equals_any, ["rsa", "rsa-pss"]);
     }
 
     #[test]
     fn key_size_spellings() {
-        let y = "rules:\n  - {id: a, kind: legacy-use, primitive: hash, lang: go, key_size: unknown}\n  - {id: b, kind: legacy-use, primitive: hash, lang: go, key_size: {fixed: 2048}}\n  - {id: c, kind: legacy-use, primitive: hash, lang: go, key_size: {kwarg: bits}}\n";
-        let set = load_rules(&user(y), &Ontology::embedded()).unwrap();
-        let k: Vec<_> = set.rules[8..]
+        let y = "rules:\n  - {id: a, kind: legacy-use, primitive: hash, lang: go, symbols: [x.A], key_size: unknown}\n  - {id: b, kind: legacy-use, primitive: hash, lang: go, symbols: [x.B], key_size: {fixed: 2048}}\n  - {id: c, kind: legacy-use, primitive: hash, lang: go, symbols: [x.C], key_size: {kwarg: bits}}\n";
+        let o = Ontology::embedded();
+        let embedded = load_rules(&[], &o).unwrap().rules.len();
+        let set = load_rules(&user(y), &o).unwrap();
+        let k: Vec<_> = set.rules[embedded..]
             .iter()
             .map(|r| r.key_size.clone().unwrap())
             .collect();
@@ -275,7 +289,13 @@ mod tests {
     #[test]
     fn for_lang_includes_javascript_rules_for_typescript() {
         let set = load_rules(&[], &Ontology::embedded()).unwrap();
-        assert!(set.for_lang(Lang::TypeScript).count() == 2);
+        let js = set
+            .rules
+            .iter()
+            .filter(|r| r.lang == Lang::JavaScript)
+            .count();
+        assert!(js > 0);
+        assert_eq!(set.for_lang(Lang::TypeScript).count(), js);
         assert!(
             set.for_lang(Lang::TypeScript)
                 .all(|r| r.lang == Lang::JavaScript)
@@ -285,7 +305,7 @@ mod tests {
 
     #[test]
     fn a_user_rule_cannot_reuse_an_embedded_id() {
-        let y = "rules:\n  - {id: go-md5, kind: legacy-use, primitive: hash, lang: go}\n";
+        let y = "rules:\n  - {id: go-md5, kind: legacy-use, primitive: hash, lang: go, symbols: [x.Y]}\n";
         let e = load_rules(&user(y), &Ontology::embedded())
             .unwrap_err()
             .to_string();
@@ -328,5 +348,31 @@ mod tests {
         let y = "rules:\n  - {id: k, kind: capability, primitive: hash, lang: go}\n";
         let e = load_rules(&user(y), &o).unwrap_err().to_string();
         assert!(e.contains("rule k") && e.contains("mine.yaml"), "{e}");
+    }
+
+    #[test]
+    fn a_rule_must_name_symbols_or_imports() {
+        let y = "rules:\n  - {id: empty, kind: legacy-use, algorithm: MD5, primitive: hash, lang: go}\n";
+        let e = load_rules(&user(y), &Ontology::embedded())
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("rule empty") && e.contains("symbols"), "{e}");
+        let y = "rules:\n  - {id: imp, kind: legacy-use, algorithm: MD5, primitive: hash, lang: go, imports: [x]}\n";
+        assert!(load_rules(&user(y), &Ontology::embedded()).is_ok());
+    }
+
+    #[test]
+    fn a_selection_must_say_what_is_unreadable() {
+        let o = Ontology::embedded();
+        let y =
+            "rules:\n  - {id: sel, kind: selection, primitive: hash, lang: go, symbols: [x.Y]}\n";
+        let e = load_rules(&user(y), &o).unwrap_err().to_string();
+        assert!(e.contains("rule sel") && e.contains("selector_arg"), "{e}");
+        for ok in ["selector_arg: 0", "key_size: unknown"] {
+            let y = format!(
+                "rules:\n  - {{id: sel, kind: selection, primitive: hash, lang: go, symbols: [x.Y], {ok}}}\n"
+            );
+            assert!(load_rules(&user(&y), &o).is_ok(), "{ok}");
+        }
     }
 }

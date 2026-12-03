@@ -1,4 +1,6 @@
-# Syntax rules for JavaScript; they also apply to TypeScript. See go.yaml for the spelling of key_size and arg.
+# Syntax rules for JavaScript; they also apply to TypeScript. See go.yaml for the spelling of
+# symbols, imports, key_size, arg and selections.
+# Confirmed at nodejs.org/api/crypto.html on 2026-12-03. Cipher and digest names come from OpenSSL.
 rules:
   - id: js-node-rsa-generate-key-pair
     kind: legacy-use
@@ -6,9 +8,42 @@ rules:
     primitive: public-key-encryption
     lang: javascript
     symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair]
-    arg: {index: 0, equals_any: [rsa]}
+    arg: {index: 0, equals_any: [rsa, rsa-pss]}
     key_size: {object_key: {arg: 1, key: modulusLength}}
     long_lived: true
+  - {id: js-node-dsa-generate-key-pair, kind: legacy-use, algorithm: DSA, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [dsa]}, key_size: {object_key: {arg: 1, key: modulusLength}}, long_lived: true}
+  # An 'ec' key serves ECDSA and ECDH; it is read as ECDSA.
+  - {id: js-node-ec-generate-key-pair, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [ec]}, long_lived: true}
+  - {id: js-node-ed25519-generate-key-pair, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [ed25519]}, long_lived: true}
+  - {id: js-node-ed448-generate-key-pair, kind: legacy-use, algorithm: Ed448, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [ed448]}, long_lived: true}
+  - {id: js-node-x25519-generate-key-pair, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [x25519]}}
+  - {id: js-node-x448-generate-key-pair, kind: legacy-use, algorithm: X448, primitive: key-establishment, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [x448]}}
+  - {id: js-node-dh-generate-key-pair, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [dh]}}
+  - {id: js-node-ml-dsa-44, kind: pqc-use, algorithm: ML-DSA-44, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [ml-dsa-44]}}
+  - {id: js-node-ml-dsa-65, kind: pqc-use, algorithm: ML-DSA-65, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [ml-dsa-65]}}
+  - {id: js-node-ml-dsa-87, kind: pqc-use, algorithm: ML-DSA-87, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [ml-dsa-87]}}
+  - {id: js-node-ml-kem-512, kind: pqc-use, algorithm: ML-KEM-512, primitive: key-establishment, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [ml-kem-512]}}
+  - {id: js-node-ml-kem-768, kind: pqc-use, algorithm: ML-KEM-768, primitive: key-establishment, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [ml-kem-768]}}
+  - {id: js-node-ml-kem-1024, kind: pqc-use, algorithm: ML-KEM-1024, primitive: key-establishment, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [ml-kem-1024]}}
+  - {id: js-node-slh-dsa-sha2-128s, kind: pqc-use, algorithm: SLH-DSA-SHA2-128s, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-sha2-128s]}}
+  - {id: js-node-slh-dsa-sha2-128f, kind: pqc-use, algorithm: SLH-DSA-SHA2-128f, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-sha2-128f]}}
+  - {id: js-node-slh-dsa-sha2-192s, kind: pqc-use, algorithm: SLH-DSA-SHA2-192s, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-sha2-192s]}}
+  - {id: js-node-slh-dsa-sha2-192f, kind: pqc-use, algorithm: SLH-DSA-SHA2-192f, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-sha2-192f]}}
+  - {id: js-node-slh-dsa-sha2-256s, kind: pqc-use, algorithm: SLH-DSA-SHA2-256s, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-sha2-256s]}}
+  - {id: js-node-slh-dsa-sha2-256f, kind: pqc-use, algorithm: SLH-DSA-SHA2-256f, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-sha2-256f]}}
+  - {id: js-node-slh-dsa-shake-128s, kind: pqc-use, algorithm: SLH-DSA-SHAKE-128s, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-shake-128s]}}
+  - {id: js-node-slh-dsa-shake-128f, kind: pqc-use, algorithm: SLH-DSA-SHAKE-128f, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-shake-128f]}}
+  - {id: js-node-slh-dsa-shake-192s, kind: pqc-use, algorithm: SLH-DSA-SHAKE-192s, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-shake-192s]}}
+  - {id: js-node-slh-dsa-shake-192f, kind: pqc-use, algorithm: SLH-DSA-SHAKE-192f, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-shake-192f]}}
+  - {id: js-node-slh-dsa-shake-256s, kind: pqc-use, algorithm: SLH-DSA-SHAKE-256s, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-shake-256s]}}
+  - {id: js-node-slh-dsa-shake-256f, kind: pqc-use, algorithm: SLH-DSA-SHAKE-256f, primitive: signature, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], arg: {index: 0, equals_any: [slh-dsa-shake-256f]}}
+  # The key type decides the algorithm; it is not readable when argument 0 is not a literal.
+  - {id: js-node-generate-key-pair-selection, kind: selection, primitive: public-key-encryption, lang: javascript, symbols: [crypto.generateKeyPairSync, crypto.generateKeyPair], selector_arg: 0}
+  # crypto.encapsulate takes rsa, ec, x25519 and x448 keys as well as ML-KEM ones, so the key decides.
+  - {id: js-node-encapsulate, kind: selection, primitive: key-establishment, lang: javascript, symbols: [crypto.encapsulate, crypto.decapsulate], selector_arg: 0}
+  - {id: js-node-create-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: javascript, symbols: [crypto.createECDH]}
+  - {id: js-node-create-diffie-hellman, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: javascript, symbols: [crypto.createDiffieHellman], key_size: {arg: 0}}
+  - {id: js-node-create-diffie-hellman-group, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: javascript, symbols: [crypto.createDiffieHellmanGroup, crypto.getDiffieHellman]}
   - id: js-node-create-hash-md5
     kind: legacy-use
     algorithm: MD5
@@ -16,3 +51,15 @@ rules:
     lang: javascript
     symbols: [crypto.createHash]
     arg: {index: 0, equals_any: [md5]}
+  - {id: js-node-create-hash-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: javascript, symbols: [crypto.createHash], arg: {index: 0, equals_any: [sha1]}}
+  - {id: js-node-create-hash-selection, kind: selection, primitive: hash, lang: javascript, symbols: [crypto.createHash], selector_arg: 0}
+  - {id: js-node-cipher-aes-128, kind: legacy-use, algorithm: AES-128, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], arg: {index: 0, equals_any: ["aes-128-*"]}, key_size: {fixed: 128}}
+  - {id: js-node-cipher-aes-192, kind: legacy-use, algorithm: AES-192, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], arg: {index: 0, equals_any: ["aes-192-*"]}, key_size: {fixed: 192}}
+  # shortcut: the ontology has no single-DES entry, so des-cbc and des-ecb are reported as 3DES; split when it gets DES.
+  - {id: js-node-cipher-des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], arg: {index: 0, equals_any: ["des-*", des3]}}
+  - {id: js-node-cipher-rc4, kind: legacy-use, algorithm: RC4, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], arg: {index: 0, equals_any: ["rc4*"]}}
+  - {id: js-node-cipher-selection, kind: selection, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], selector_arg: 0}
+  # A signature algorithm name names the key type; a digest name alone ('sha256') does not.
+  - {id: js-node-sign-rsa, kind: legacy-use, algorithm: RSA, primitive: signature, lang: javascript, symbols: [crypto.createSign, crypto.createVerify], arg: {index: 0, equals_any: ["rsa-*"]}}
+  - {id: js-node-sign-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: javascript, symbols: [crypto.createSign, crypto.createVerify], arg: {index: 0, equals_any: ["ecdsa-*"]}}
+  - {id: js-node-sign-selection, kind: selection, primitive: signature, lang: javascript, symbols: [crypto.createSign, crypto.createVerify], selector_arg: 0}

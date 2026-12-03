@@ -51,6 +51,7 @@ algorithms:
   - {name: 'SHA-384', primitive: hash, quantum_vulnerable: false}
   - {name: 'SHA-512', primitive: hash, quantum_vulnerable: false}
   - {name: 'SHA3-256', primitive: hash, quantum_vulnerable: false}
+  - {name: 'AES', primitive: symmetric-cipher, quantum_vulnerable: false}
   - {name: 'AES-128', primitive: symmetric-cipher, quantum_vulnerable: false}
   - {name: 'AES-192', primitive: symmetric-cipher, quantum_vulnerable: false}
   - {name: 'AES-256', primitive: symmetric-cipher, quantum_vulnerable: false}

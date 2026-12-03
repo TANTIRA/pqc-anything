@@ -244,7 +244,7 @@ impl<'a> Ex<'a> {
             "comment" => return,
             _ if is_import(n) => {
                 for (_, _, sym) in self.import_entries(n) {
-                    self.push_use(UseKind::Import, sym.clone(), sym, n, func);
+                    self.push_use(UseKind::Import, sym.clone(), canon(&sym), n, func);
                 }
                 return;
             }

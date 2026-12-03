@@ -1,4 +1,6 @@
-# Syntax rules for Python. See go.yaml for the spelling of key_size and arg.
+# Syntax rules for Python. See go.yaml for the spelling of symbols, imports, key_size, arg and selections.
+# Confirmed on 2026-12-03 at cryptography.io/en/48.0.0, pycryptodome.org, stuvel.eu/python-rsa-doc
+# and docs.python.org/3/library/hashlib.html.
 rules:
   - id: python-rsa-generate-private-key
     kind: legacy-use
@@ -8,9 +10,43 @@ rules:
     symbols: [cryptography.hazmat.primitives.asymmetric.rsa.generate_private_key]
     key_size: {kwarg: key_size}
     long_lived: true
+  - {id: python-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: python, symbols: ["cryptography.hazmat.primitives.asymmetric.rsa.*"], imports: [cryptography.hazmat.primitives.asymmetric.rsa]}
+  # The ec module serves ECDSA and ECDH; a key or curve alone is read as ECDSA.
+  - {id: python-ec, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: python, symbols: ["cryptography.hazmat.primitives.asymmetric.ec.*"], imports: [cryptography.hazmat.primitives.asymmetric.ec]}
+  - {id: python-ec-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: python, symbols: [cryptography.hazmat.primitives.asymmetric.ec.ECDH]}
+  - {id: python-dsa, kind: legacy-use, algorithm: DSA, primitive: signature, lang: python, symbols: ["cryptography.hazmat.primitives.asymmetric.dsa.*"], imports: [cryptography.hazmat.primitives.asymmetric.dsa]}
+  - {id: python-dh, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: python, symbols: ["cryptography.hazmat.primitives.asymmetric.dh.*"], imports: [cryptography.hazmat.primitives.asymmetric.dh]}
+  - {id: python-ed25519, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: python, symbols: ["cryptography.hazmat.primitives.asymmetric.ed25519.*"], imports: [cryptography.hazmat.primitives.asymmetric.ed25519]}
+  - {id: python-x25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: python, symbols: ["cryptography.hazmat.primitives.asymmetric.x25519.*"], imports: [cryptography.hazmat.primitives.asymmetric.x25519]}
+  # cryptography 48.0.0 offers ML-KEM-768 and ML-KEM-1024 only.
+  - {id: python-mlkem-768, kind: pqc-use, algorithm: ML-KEM-768, primitive: key-establishment, lang: python, symbols: ["cryptography.hazmat.primitives.asymmetric.mlkem.MLKEM768*"]}
+  - {id: python-mlkem-1024, kind: pqc-use, algorithm: ML-KEM-1024, primitive: key-establishment, lang: python, symbols: ["cryptography.hazmat.primitives.asymmetric.mlkem.MLKEM1024*"]}
+  - {id: python-mlkem, kind: pqc-use, primitive: key-establishment, lang: python, imports: [cryptography.hazmat.primitives.asymmetric.mlkem]}
+  - {id: python-mldsa-44, kind: pqc-use, algorithm: ML-DSA-44, primitive: signature, lang: python, symbols: ["cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA44*"]}
+  - {id: python-mldsa-65, kind: pqc-use, algorithm: ML-DSA-65, primitive: signature, lang: python, symbols: ["cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA65*"]}
+  - {id: python-mldsa-87, kind: pqc-use, algorithm: ML-DSA-87, primitive: signature, lang: python, symbols: ["cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA87*"]}
+  - {id: python-mldsa, kind: pqc-use, primitive: signature, lang: python, imports: [cryptography.hazmat.primitives.asymmetric.mldsa]}
+  - {id: python-aes, kind: selection, algorithm: AES, primitive: symmetric-cipher, lang: python, symbols: [cryptography.hazmat.primitives.ciphers.algorithms.AES], key_size: unknown}
+  - {id: python-aes128, kind: legacy-use, algorithm: AES-128, primitive: symmetric-cipher, lang: python, symbols: [cryptography.hazmat.primitives.ciphers.algorithms.AES128], key_size: {fixed: 128}}
+  # PyCryptodome.
+  - {id: python-pycryptodome-rsa-generate, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: python, symbols: [Crypto.PublicKey.RSA.generate], key_size: {arg: 0}, long_lived: true}
+  - {id: python-pycryptodome-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: python, symbols: ["Crypto.PublicKey.RSA.*"], imports: [Crypto.PublicKey.RSA]}
+  - {id: python-pycryptodome-ecc, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: python, symbols: ["Crypto.PublicKey.ECC.*"], imports: [Crypto.PublicKey.ECC]}
+  - {id: python-pycryptodome-dsa, kind: legacy-use, algorithm: DSA, primitive: signature, lang: python, symbols: ["Crypto.PublicKey.DSA.*"], imports: [Crypto.PublicKey.DSA]}
+  # The pure-Python `rsa` package.
+  - {id: python-rsa-lib-newkeys, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: python, symbols: [rsa.newkeys], key_size: {arg: 0}, long_lived: true}
+  - {id: python-rsa-lib, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: python, symbols: ["rsa.*"], imports: [rsa]}
   - id: python-hashlib-md5
     kind: legacy-use
     algorithm: MD5
     primitive: hash
     lang: python
     symbols: [hashlib.md5]
+  - {id: python-hashlib-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: python, symbols: [hashlib.sha1]}
+  - {id: python-hashlib-new, kind: selection, primitive: hash, lang: python, symbols: [hashlib.new], selector_arg: 0}
+  # getattr(module, name) with a computed name. One rule per module, so that the primitive is right.
+  - {id: python-getattr-hashes, kind: selection, primitive: hash, lang: python, symbols: [getattr], selector_arg: 1, selector_module: cryptography.hazmat.primitives.hashes}
+  - {id: python-getattr-hashlib, kind: selection, primitive: hash, lang: python, symbols: [getattr], selector_arg: 1, selector_module: hashlib}
+  - {id: python-getattr-ciphers, kind: selection, primitive: symmetric-cipher, lang: python, symbols: [getattr], selector_arg: 1, selector_module: "cryptography.hazmat.primitives.ciphers*"}
+  # The asymmetric modules serve signatures and key establishment; key-establishment is a guess.
+  - {id: python-getattr-asymmetric, kind: selection, primitive: key-establishment, lang: python, symbols: [getattr], selector_arg: 1, selector_module: "cryptography.hazmat.primitives.asymmetric*"}
