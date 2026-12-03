@@ -4,7 +4,7 @@
 
 use super::{Arg, MAX_DEPTH, SourceFacts, StrLit, UseKind, line, named, push_use};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 pub fn extract(source: &[u8]) -> SourceFacts {
@@ -18,6 +18,8 @@ pub fn extract(source: &[u8]) -> SourceFacts {
     let mut ex = Ex {
         src: source,
         imports: HashMap::new(),
+        statics: HashSet::new(),
+        consts: HashMap::new(),
         wildcards: vec![],
         cls: None,
         too_deep: Cell::new(false),
@@ -41,11 +43,20 @@ pub fn extract(source: &[u8]) -> SourceFacts {
                 }
             }
             Some((_, last)) => {
+                if is_static {
+                    ex.statics.insert(last.to_string());
+                }
                 ex.imports.insert(last.to_string(), path.clone());
             }
             None => {}
         }
     }
+    let mut consts = HashMap::new();
+    ex.constants(root, &mut consts, 0);
+    ex.consts = consts
+        .into_iter()
+        .filter_map(|(k, v)| Some((k, v?)))
+        .collect();
     ex.walk(root, &None, None, 0);
     ex.facts.partial |= ex.too_deep.get();
     ex.facts
@@ -55,6 +66,10 @@ struct Ex<'a> {
     src: &'a [u8],
     /// Simple name (a type, or a member of a static import) to its full name.
     imports: HashMap<String, String>,
+    /// Simple names brought by `import static a.b.C.NAME;`.
+    statics: HashSet<String>,
+    /// `static final String` fields of the file whose value is a literal (or literals joined by `+`).
+    consts: HashMap<String, String>,
     /// Packages of `import a.b.*;`, in file order.
     wildcards: Vec<String>,
     /// The class whose body is being walked.
@@ -205,16 +220,104 @@ impl<'a> Ex<'a> {
                     _ => Arg::Other,
                 }
             }
-            "identifier" => self
-                .imports
-                .get(&self.text(n))
-                .map_or(Arg::Other, |s| Arg::Name(s.clone())),
+            "identifier" => {
+                let t = self.text(n);
+                match (self.consts.get(&t), self.imports.get(&t)) {
+                    (Some(v), _) => Arg::Str(v.clone()),
+                    (None, Some(s)) => Arg::Name(s.clone()),
+                    _ => Arg::Other,
+                }
+            }
+            "binary_expression" => self.joined(n, d).map_or(Arg::Other, Arg::Str),
             "field_access" => self
                 .dotted(n, d)
                 .and_then(|w| self.resolve(&w))
                 .map_or(Arg::Other, |(s, _)| Arg::Name(s)),
             _ => Arg::Other,
         }
+    }
+
+    /// `a + b` where each side is a string literal or a file constant: the joined text.
+    fn joined(&self, n: Node, d: u32) -> Option<String> {
+        if n.kind() != "binary_expression"
+            || n.child_by_field_name("operator").map(|o| o.kind()) != Some("+")
+        {
+            return None;
+        }
+        let mut out = String::new();
+        for side in ["left", "right"] {
+            match self.arg(n.child_by_field_name(side)?, d + 1) {
+                Arg::Str(s) => out.push_str(&s),
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    /// Every `static final String NAME = <literal>;` field; a name declared twice maps to `None`.
+    fn constants(&self, n: Node, out: &mut HashMap<String, Option<String>>, d: u32) {
+        if d > MAX_DEPTH {
+            self.too_deep.set(true);
+            return;
+        }
+        if n.kind() == "field_declaration" {
+            let mods = named(n)
+                .into_iter()
+                .find(|c| c.kind() == "modifiers")
+                .map(|m| self.text(m))
+                .unwrap_or_default();
+            let words: Vec<&str> = mods.split_whitespace().collect();
+            let is_string = n
+                .child_by_field_name("type")
+                .is_some_and(|t| self.text(t) == "String");
+            if is_string && words.contains(&"static") && words.contains(&"final") {
+                for v in named(n)
+                    .into_iter()
+                    .filter(|c| c.kind() == "variable_declarator")
+                {
+                    let (Some(name), Some(value)) = (
+                        v.child_by_field_name("name"),
+                        v.child_by_field_name("value"),
+                    ) else {
+                        continue;
+                    };
+                    let value = unwrap(value);
+                    let s = if is_plain_string(value) {
+                        Some(self.str_value(value))
+                    } else {
+                        // Literals only: a constant built from another constant is not read here.
+                        self.joined_literals(value, d + 1)
+                    };
+                    let name = self.text(name);
+                    let dup = out.contains_key(&name);
+                    out.insert(name, if dup { None } else { s });
+                }
+            }
+            return;
+        }
+        for c in named(n) {
+            self.constants(c, out, d + 1);
+        }
+    }
+
+    /// `"a" + "b"` of plain literals only, before the constants are known.
+    fn joined_literals(&self, n: Node, d: u32) -> Option<String> {
+        if d > MAX_DEPTH {
+            self.too_deep.set(true);
+            return None;
+        }
+        let n = unwrap(n);
+        if is_plain_string(n) {
+            return Some(self.str_value(n));
+        }
+        if n.kind() != "binary_expression"
+            || n.child_by_field_name("operator").map(|o| o.kind()) != Some("+")
+        {
+            return None;
+        }
+        let l = self.joined_literals(n.child_by_field_name("left")?, d + 1)?;
+        let r = self.joined_literals(n.child_by_field_name("right")?, d + 1)?;
+        Some(l + &r)
     }
 
     fn walk(&mut self, n: Node, func: &Option<String>, in_use: Option<usize>, d: u32) {
@@ -278,11 +381,20 @@ impl<'a> Ex<'a> {
                     return;
                 }
             }
+            // A member brought by `import static`, written alone: `initialize(ML_KEM_768)`.
+            "identifier" if self.statics.contains(&self.text(n)) => {
+                let sym = self.imports[&self.text(n)].clone();
+                let c = tail(&sym, 2);
+                push_use(&mut self.facts, UseKind::Ref, sym, c, n, func);
+                return;
+            }
             "method_invocation" | "object_creation_expression" => return self.call(n, func, d),
             _ => {}
         }
+        // The literals of a joined argument belong to the call, as a plain literal does.
+        let keep = in_use.filter(|_| n.kind() == "binary_expression");
         for c in named(n) {
-            self.walk(c, func, None, d + 1);
+            self.walk(c, func, keep, d + 1);
         }
     }
 
@@ -350,7 +462,8 @@ impl<'a> Ex<'a> {
         }
         for a in args {
             let v = unwrap(a);
-            let iu = is_plain_string(v).then_some(idx);
+            let joined = matches!(self.arg(v, d + 1), Arg::Str(_));
+            let iu = (is_plain_string(v) || joined).then_some(idx);
             self.walk(v, func, iu, d + 1);
         }
         // An anonymous class body.
@@ -448,6 +561,82 @@ class Keys {
         );
         assert_eq!(call(&f, "a.b.Box").args, [Arg::Int(1)]);
         assert_eq!(call(&f, "Thing").also, ["java.util.Thing"]);
+    }
+
+    #[test]
+    fn a_static_import_written_alone_is_a_reference() {
+        let f = extract(
+            Lang::Java,
+            b"import static java.security.spec.NamedParameterSpec.ML_KEM_1024;\nclass A { void f(Object g) { g.initialize(ML_KEM_1024); int ML = 1; } }\n",
+        );
+        let r: Vec<_> = f.uses.iter().filter(|u| u.kind == UseKind::Ref).collect();
+        assert_eq!(r.len(), 1, "{:#?}", f.uses);
+        assert_eq!(
+            r[0].symbol,
+            "java.security.spec.NamedParameterSpec.ML_KEM_1024"
+        );
+        assert_eq!(r[0].line, 2);
+    }
+
+    #[test]
+    fn file_constants_and_joined_literals_are_read() {
+        let src = r#"import javax.crypto.Cipher;
+class A {
+    private static final String ALG = "RSA";
+    static final String MODE = "/CBC" + "/PKCS5Padding";
+    private final String notStatic = "DES";
+    static String notFinal = "DES";
+    void f(String v) throws Exception {
+        Cipher.getInstance(ALG);
+        Cipher.getInstance("AES" + MODE);
+        Cipher.getInstance("SHA256with" + "ECDSA");
+        Cipher.getInstance(notStatic);
+        Cipher.getInstance(notFinal);
+        Cipher.getInstance("AES" + v);
+    }
+}
+"#;
+        let f = extract(Lang::Java, src.as_bytes());
+        let args: Vec<Arg> = f
+            .uses
+            .iter()
+            .filter(|u| u.symbol == "javax.crypto.Cipher.getInstance")
+            .map(|u| u.args[0].clone())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                Arg::Str("RSA".into()),
+                Arg::Str("AES/CBC/PKCS5Padding".into()),
+                Arg::Str("SHA256withECDSA".into()),
+                Arg::Other,
+                Arg::Other,
+                Arg::Other,
+            ]
+        );
+        // The literals of a joined argument belong to its call, so the screen skips them.
+        let ecdsa = f.strings.iter().find(|s| s.value == "ECDSA").unwrap();
+        assert!(ecdsa.in_use.is_some());
+        let v = f.strings.iter().filter(|s| s.line == 13).count();
+        assert_eq!(v, 1);
+        assert!(
+            f.strings
+                .iter()
+                .find(|s| s.line == 13)
+                .unwrap()
+                .in_use
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_constant_declared_twice_is_not_read() {
+        let src = "class A { static final String X = \"RSA\"; void f() { g(X); } }\nclass B { static final String X = \"DES\"; }\n";
+        let f = extract(Lang::Java, src.as_bytes());
+        assert_eq!(
+            f.uses.iter().find(|u| u.symbol == "g").unwrap().args,
+            [Arg::Other]
+        );
     }
 
     #[test]

@@ -181,7 +181,11 @@ fn labels(dir: &Path, base: &Path, out: &mut Vec<(String, u32, String)>) {
             labels(&p, base, out);
             continue;
         }
-        let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+        let rel = p
+            .strip_prefix(base)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
         for (i, l) in std::fs::read_to_string(&p).unwrap().lines().enumerate() {
             if let Some((_, rule)) = l.split_once("// expect: ") {
                 out.push((rel.clone(), i as u32 + 1, rule.trim().to_string()));
