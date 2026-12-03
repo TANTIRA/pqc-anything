@@ -374,6 +374,35 @@ mod tests {
         }
     }
 
+    fn algorithms(f: &[Finding]) -> Vec<Option<&str>> {
+        f.iter().map(|f| f.algorithm.as_deref()).collect()
+    }
+
+    #[test]
+    fn single_des_is_des() {
+        let f = go("package k\nimport \"crypto/des\"\nfunc f(k []byte) { des.NewCipher(k) }");
+        assert_eq!(algorithms(&f), [Some("DES")]);
+        for name in ["des-cbc", "des-ecb", "des"] {
+            let f = js(&format!(
+                "const crypto = require('crypto');\ncrypto.createCipheriv('{name}', k, iv);"
+            ));
+            assert_eq!(algorithms(&f), [Some("DES")], "{name}");
+        }
+    }
+
+    #[test]
+    fn triple_des_is_3des() {
+        let f =
+            go("package k\nimport \"crypto/des\"\nfunc f(k []byte) { des.NewTripleDESCipher(k) }");
+        assert_eq!(algorithms(&f), [Some("3DES")]);
+        for name in ["des-ede3-cbc", "des-ede", "des3"] {
+            let f = js(&format!(
+                "const crypto = require('crypto');\ncrypto.createCipheriv('{name}', k, iv);"
+            ));
+            assert_eq!(algorithms(&f), [Some("3DES")], "{name}");
+        }
+    }
+
     #[test]
     fn rust_aes_type_names_the_size() {
         let f = rs("use aes::{Aes128, Aes256};\nfn f() { Aes128::new(&k); Aes256::new(&k); }");

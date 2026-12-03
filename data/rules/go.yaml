@@ -55,8 +55,8 @@ rules:
     symbols: ["crypto/md5.*"]
     imports: [crypto/md5]
   - {id: go-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: go, symbols: ["crypto/sha1.*"], imports: [crypto/sha1]}
-  # shortcut: the ontology has no single-DES entry, so des.NewCipher is reported as 3DES; split it when the ontology gets DES.
-  - {id: go-des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: go, symbols: ["crypto/des.*"], imports: [crypto/des]}
+  - {id: go-des, kind: legacy-use, algorithm: DES, primitive: symmetric-cipher, lang: go, symbols: ["crypto/des.*"], imports: [crypto/des]}
+  - {id: go-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: go, symbols: [crypto/des.NewTripleDESCipher]}
   - {id: go-rc4, kind: legacy-use, algorithm: RC4, primitive: symmetric-cipher, lang: go, symbols: ["crypto/rc4.*"], imports: [crypto/rc4]}
   - {id: go-x-curve25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: go, symbols: ["golang.org/x/crypto/curve25519.*"], imports: [golang.org/x/crypto/curve25519]}
   - id: go-mlkem-768

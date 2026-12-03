@@ -55,8 +55,9 @@ rules:
   - {id: js-node-create-hash-selection, kind: selection, primitive: hash, lang: javascript, symbols: [crypto.createHash], selector_arg: 0}
   - {id: js-node-cipher-aes-128, kind: legacy-use, algorithm: AES-128, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], arg: {index: 0, equals_any: ["aes-128-*"]}, key_size: {fixed: 128}}
   - {id: js-node-cipher-aes-192, kind: legacy-use, algorithm: AES-192, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], arg: {index: 0, equals_any: ["aes-192-*"]}, key_size: {fixed: 192}}
-  # shortcut: the ontology has no single-DES entry, so des-cbc and des-ecb are reported as 3DES; split when it gets DES.
-  - {id: js-node-cipher-des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], arg: {index: 0, equals_any: ["des-*", des3]}}
+  # OpenSSL names (docs.openssl.org openssl-enc): des-ede* and des3 are triple DES, the rest single DES; desx is neither.
+  - {id: js-node-cipher-des, kind: legacy-use, algorithm: DES, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], arg: {index: 0, equals_any: [des, des-cbc, "des-cfb*", des-ofb, des-ecb]}}
+  - {id: js-node-cipher-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], arg: {index: 0, equals_any: ["des-ede*", des3]}}
   - {id: js-node-cipher-rc4, kind: legacy-use, algorithm: RC4, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], arg: {index: 0, equals_any: ["rc4*"]}}
   - {id: js-node-cipher-selection, kind: selection, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], selector_arg: 0}
   # A signature algorithm name names the key type; a digest name alone ('sha256') does not.

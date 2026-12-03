@@ -55,6 +55,7 @@ algorithms:
   - {name: 'AES-128', primitive: symmetric-cipher, quantum_vulnerable: false}
   - {name: 'AES-192', primitive: symmetric-cipher, quantum_vulnerable: false}
   - {name: 'AES-256', primitive: symmetric-cipher, quantum_vulnerable: false}
+  - {name: 'DES', primitive: symmetric-cipher, quantum_vulnerable: false}  # FIPS 46-3; https://pkg.go.dev/crypto/des
   - {name: '3DES', primitive: symmetric-cipher, quantum_vulnerable: false}
   - {name: 'RC4', primitive: symmetric-cipher, quantum_vulnerable: false}
 
