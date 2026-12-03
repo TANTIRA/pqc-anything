@@ -2,7 +2,7 @@
   "mcpServers": {
     "pqc-anything": {
       "command": "pqc-anything",
-      "args": ["mcp"]
+      "args": ["mcp", "--root", "${CLAUDE_PROJECT_DIR}"]
     }
   }
 }

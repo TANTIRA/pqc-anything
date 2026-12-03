@@ -16,8 +16,17 @@ fn fixture() -> tempfile::TempDir {
 /// Starts `pqc-anything mcp` in `dir`, writes `lines`, closes stdin, and returns the stdout lines
 /// parsed as JSON, the raw stdout lines, and the exit status.
 fn session(dir: &Path, lines: &[String]) -> (Vec<Value>, Vec<String>, ExitStatus) {
+    session_with(dir, &["mcp"], lines)
+}
+
+/// The same, with `args` in place of `mcp`.
+fn session_with(
+    dir: &Path,
+    args: &[&str],
+    lines: &[String],
+) -> (Vec<Value>, Vec<String>, ExitStatus) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_pqc-anything"))
-        .arg("mcp")
+        .args(args)
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -130,6 +139,7 @@ fn legacy_initialize_then_tools_list() {
     assert_eq!(tools[0]["name"], "scan");
     assert_eq!(tools[0]["inputSchema"]["additionalProperties"], false);
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[0]["annotations"]["openWorldHint"], false);
     assert!(out[1]["result"].get("nextCursor").is_none());
 
     // A client that asks for a version the server does not know gets 2025-11-25.
@@ -308,8 +318,18 @@ fn unsupported_modern_version_is_refused() {
     );
     let e = &out[0]["error"];
     assert_eq!(e["code"], -32022);
-    assert_eq!(e["data"]["supported"], json!(["2026-07-28"]));
+    assert_eq!(e["data"]["supported"], json!(["2026-07-28", "2025-11-25"]));
     assert_eq!(e["data"]["requested"], "2099-01-01");
+
+    // A long requested version is cut before it is echoed.
+    let long = "9".repeat(10_000);
+    let (out, _, _) = session(
+        d.path(),
+        &[req(1, "tools/list", json!({"_meta": meta(&long)}))],
+    );
+    let requested = out[0]["error"]["data"]["requested"].as_str().unwrap();
+    assert_eq!(out[0]["error"]["code"], -32022);
+    assert!(requested.len() <= 120, "{}", requested.len());
 
     // A supported modern request gets the modern result fields.
     let (out, _, _) = session(
@@ -349,4 +369,83 @@ fn text_that_looks_like_an_instruction_stays_data() {
             .any(|f| f["path"] == "notes.go")
     );
     assert_eq!(snapshot(d.path()), before);
+}
+
+#[test]
+fn escaping_paths_get_one_message_whether_or_not_they_exist() {
+    let d = fixture();
+    let up = "../".repeat(40);
+    let (out, _, _) = session(
+        d.path(),
+        &[
+            call(1, json!({"path": format!("{up}etc")})),
+            call(
+                2,
+                json!({"path": format!("{up}no-such-dir-pqc-anything-test")}),
+            ),
+        ],
+    );
+    let text = |o: &Value| {
+        let r = &o["result"];
+        assert_eq!(r["isError"], true, "{o}");
+        // Only the reason, after the quoted argument, is compared.
+        let t = r["content"][0]["text"].as_str().unwrap().to_owned();
+        t.rsplit_once(": ").unwrap().1.to_owned()
+    };
+    assert_eq!(text(&out[0]), text(&out[1]));
+}
+
+#[test]
+fn request_ids_must_be_strings_or_integers() {
+    let d = fixture();
+    let with_id = |id: &str| format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+    let bad = ["null", "true", "[1]", "{\"a\":1}", "1.5", "1e29"];
+    let mut lines: Vec<String> = bad.iter().map(|i| with_id(i)).collect();
+    lines.push(with_id("\"s\""));
+    lines.push(with_id("-3"));
+    let (out, _, _) = session(d.path(), &lines);
+    assert_eq!(out.len(), 8, "{out:?}");
+    for (o, id) in out.iter().zip(bad) {
+        assert_eq!(o["error"]["code"], -32600, "id {id}: {o}");
+        assert_eq!(o["id"], Value::Null, "id {id}: {o}");
+    }
+    assert_eq!(out[6]["id"], "s");
+    assert_eq!(out[6]["result"], json!({}));
+    assert_eq!(out[7]["id"], -3);
+    assert_eq!(out[7]["result"], json!({}));
+}
+
+#[test]
+fn root_option_scans_that_directory() {
+    let start = tempfile::tempdir().unwrap();
+    let repo = fixture();
+    let root = repo.path().to_str().unwrap();
+    let (out, _, status) = session_with(
+        start.path(),
+        &["mcp", "--root", root],
+        &[call(1, json!({}))],
+    );
+    assert_eq!(status.code(), Some(0));
+    let findings = &out[0]["result"]["structuredContent"]["scan"]["findings"];
+    assert_eq!(findings.as_array().unwrap().len(), 1, "{out:?}");
+    assert_eq!(findings[0]["path"], "main.go");
+}
+
+#[test]
+fn a_bad_root_is_a_startup_error() {
+    let d = fixture();
+    let file = d.path().join("main.go");
+    let missing = d.path().join("missing");
+    for root in [file.to_str().unwrap(), missing.to_str().unwrap()] {
+        let out = Command::new(env!("CARGO_BIN_EXE_pqc-anything"))
+            .args(["mcp", "--root", root])
+            .current_dir(d.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        // 3 is the tool's error exit; clap's usage error (2) would mean `--root` is unknown.
+        assert_eq!(out.status.code(), Some(3), "{root}");
+        assert!(out.stdout.is_empty(), "{root}");
+        assert!(!out.stderr.is_empty(), "{root}");
+    }
 }

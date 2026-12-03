@@ -3,6 +3,7 @@
 use crate::record::today;
 use crate::scan::{load_checked_control, scan};
 use crate::tree::open_dir;
+use anyhow::{Context, bail};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,7 +23,11 @@ const PANICKED: &str = "The scan stopped on an internal error. Please report it.
 
 /// Serves requests from `input` until it ends. The repository is `root`, fixed for the process.
 pub fn serve(root: &Path, mut input: impl BufRead, mut output: impl Write) -> anyhow::Result<()> {
-    let root = std::fs::canonicalize(root)?;
+    let root = std::fs::canonicalize(root)
+        .with_context(|| format!("--root {}: cannot open", root.display()))?;
+    if !root.is_dir() {
+        bail!("--root {}: is not a directory", root.display());
+    }
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -64,13 +69,15 @@ fn handle(root: &Path, line: &[u8]) -> Option<Value> {
     };
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(Value::as_str);
-    let (Some(method), Some("2.0")) = (method, msg.get("jsonrpc").and_then(Value::as_str)) else {
-        return Some(error(
-            id.unwrap_or(Value::Null),
-            -32600,
-            "Invalid Request",
-            None,
-        ));
+    // A `RequestId` is a string or a number; only integers are taken, so the id comes back exact.
+    let id_ok = id
+        .as_ref()
+        .is_none_or(|i| i.is_string() || i.is_i64() || i.is_u64());
+    let (Some(method), Some("2.0"), true) =
+        (method, msg.get("jsonrpc").and_then(Value::as_str), id_ok)
+    else {
+        let id = id.filter(|_| id_ok).unwrap_or(Value::Null);
+        return Some(error(id, -32600, "Invalid Request", None));
     };
     // A notification gets no reply.
     let id = id?;
@@ -79,7 +86,9 @@ fn handle(root: &Path, line: &[u8]) -> Option<Value> {
         None => method == "server/discover",
         Some(v) if v == MODERN => true,
         Some(v) => {
-            let data = json!({"supported": [MODERN], "requested": v});
+            let requested = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+            let requested: String = requested.chars().take(120).collect();
+            let data = json!({"supported": [MODERN, LEGACY], "requested": requested});
             return Some(error(
                 id,
                 -32022,
@@ -136,7 +145,7 @@ fn tool() -> Value {
             },
             "additionalProperties": false
         },
-        "annotations": {"readOnlyHint": true}
+        "annotations": {"readOnlyHint": true, "openWorldHint": false}
     })
 }
 
@@ -190,20 +199,22 @@ fn run_scan(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
     }
 }
 
-/// `p` as a directory inside `root`, after symbolic links are resolved.
+/// `p` as a directory inside `root`, after symbolic links are resolved. One message for a path
+/// that is missing, outside or not a directory, so the reply tells nothing about the outside.
 fn inside(root: &Path, p: &str) -> Result<PathBuf, String> {
-    let refuse = |why: &str| format!("path {}: {why}", shown(p));
     if Path::new(p).is_absolute() {
-        return Err(refuse("must be relative to the repository root"));
+        return Err(format!(
+            "path {}: must be relative to the repository root",
+            shown(p)
+        ));
     }
-    let dir = std::fs::canonicalize(root.join(p)).map_err(|_| refuse("does not exist"))?;
-    if !dir.starts_with(root) {
-        return Err(refuse("is outside the repository"));
+    match std::fs::canonicalize(root.join(p)) {
+        Ok(dir) if dir.starts_with(root) && dir.is_dir() => Ok(dir),
+        _ => Err(format!(
+            "path {}: is not a directory inside the repository",
+            shown(p)
+        )),
     }
-    if !dir.is_dir() {
-        return Err(refuse("is not a directory"));
-    }
-    Ok(dir)
 }
 
 /// A client-given string, quoted with control characters escaped, and cut to 120 characters so

@@ -42,8 +42,12 @@ enum Cmd {
         #[arg(long)]
         check_targets: bool,
     },
-    /// Serve the scan tool over MCP on stdin and stdout, for the directory it starts in.
-    Mcp,
+    /// Serve the scan tool over MCP on stdin and stdout.
+    Mcp {
+        /// The repository the tool scans (default: the directory the server starts in).
+        #[arg(long, value_name = "DIR", default_value = ".")]
+        root: PathBuf,
+    },
 }
 
 /// The tool writes nothing into the scanned tree: refuse a `--cbom` file that would land in it.
@@ -76,6 +80,10 @@ fn check_cbom_target(root: &Path, file: &Path) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    if let Cmd::Mcp { root } = &cli.command {
+        pqc_anything::mcp::serve(root, std::io::stdin().lock(), std::io::stdout().lock())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let Cmd::Scan {
         path,
         commit,
@@ -86,12 +94,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         check_targets: check,
     } = cli.command
     else {
-        pqc_anything::mcp::serve(
-            Path::new("."),
-            std::io::stdin().lock(),
-            std::io::stdout().lock(),
-        )?;
-        return Ok(ExitCode::SUCCESS);
+        unreachable!("`mcp` returned above")
     };
     let as_of = match as_of {
         Some(d) if is_date(&d) => d,
