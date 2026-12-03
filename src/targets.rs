@@ -115,6 +115,7 @@ pub fn add_not_assessed(result: &mut ScanResult, control: &Control, checked: &[T
                 closes_with: "a witness or probe of a later release that observes this \
                               dimension of the running service"
                     .to_string(),
+                unreadable: false,
             });
         }
     }

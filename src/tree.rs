@@ -226,7 +226,7 @@ impl Tree for OnDemand {
 const NO_GIT: &str = "cannot run git";
 
 /// Runs git without a shell and returns stdout. See `git_run`.
-fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(git_run(dir, args, &[])?.stdout)
 }
 
@@ -234,6 +234,17 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
 /// not run commands, and the caller's `GIT_*` variables must not point git at another repository.
 /// The C locale keeps git's messages in English: `open_dir` matches some of them.
 fn git_run(dir: &Path, args: &[&str], input: &[u8]) -> Result<std::process::Output> {
+    let mut cmd = git_command(dir, args);
+    let out = if input.is_empty() {
+        cmd.output().context(NO_GIT)?
+    } else {
+        git_with_input(cmd, input)?
+    };
+    git_output(out, args)
+}
+
+/// The hardened git command of `git_run`, not yet started.
+pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
@@ -256,29 +267,33 @@ fn git_run(dir: &Path, args: &[&str], input: &[u8]) -> Result<std::process::Outp
     ] {
         cmd.env_remove(v);
     }
-    let out = if input.is_empty() {
-        cmd.output().context(NO_GIT)?
-    } else {
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn().context(NO_GIT)?;
-        let mut stdin = child.stdin.take().context(NO_GIT)?;
-        let input = input.to_vec();
-        // Written from a thread: git answers while it reads, and a full pipe would block both.
-        let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &input));
-        let out = child.wait_with_output().context(NO_GIT)?;
-        let written = writer
-            .join()
-            .map_err(|_| anyhow::anyhow!("git input writer failed"))?;
-        // When git failed, its own message below says why; a broken pipe would not.
-        if out.status.success() {
-            written?;
-        }
-        out
-    };
+    cmd
+}
+
+fn git_with_input(mut cmd: Command, input: &[u8]) -> Result<std::process::Output> {
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().context(NO_GIT)?;
+    let mut stdin = child.stdin.take().context(NO_GIT)?;
+    let input = input.to_vec();
+    // Written from a thread: git answers while it reads, and a full pipe would block both.
+    let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &input));
+    let out = child.wait_with_output().context(NO_GIT)?;
+    let written = writer
+        .join()
+        .map_err(|_| anyhow::anyhow!("git input writer failed"))?;
+    // When git failed, its own message says why; a broken pipe would not.
+    if out.status.success() {
+        written?;
+    }
+    Ok(out)
+}
+
+/// `out` when git succeeded, else an error with git's message: one line, bounded, escaped,
+/// because the message can quote text from the repository.
+pub(crate) fn git_output(out: std::process::Output, args: &[&str]) -> Result<std::process::Output> {
     if !out.status.success() {
-        // git's message can quote text from the repository: one line, bounded, escaped.
         let why = String::from_utf8_lossy(&out.stderr);
         let why: String = crate::report::text::escape(why.trim())
             .chars()
