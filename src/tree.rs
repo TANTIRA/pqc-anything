@@ -128,11 +128,38 @@ impl Tree for Snapshot {
     }
 }
 
-/// Files under a directory, read from disk only when asked. It lists nothing and never runs
-/// git, so it sees git-ignored files and costs nothing in a large directory. `probe` uses it.
+/// Files under a directory, read from disk only when asked. It lists only the control files (the
+/// direct children of `.pqc-anything/` and `.pqc-anything/rules/` that are not directories) and
+/// never runs git, so it sees git-ignored files and costs nothing in a large directory. `probe`
+/// uses it.
 pub struct OnDemand {
     /// Canonical.
     root: PathBuf,
+    entries: Vec<Entry>,
+}
+
+/// The non-directory children of `root/dir`, as entries. A missing directory lists nothing.
+/// Links are listed too, so that `read` refuses one that leaves the root instead of skipping it.
+fn control_children(root: &Path, dir: &str) -> Result<Vec<Entry>> {
+    let rd = match std::fs::read_dir(root.join(dir)) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("cannot list {dir}")),
+    };
+    let mut out = Vec::new();
+    for e in rd {
+        let e = e.with_context(|| format!("cannot list {dir}"))?;
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        out.push(Entry {
+            path: format!("{dir}/{}", e.file_name().to_string_lossy()),
+            kind: EntryKind::File,
+            // Not followed: a link's target is checked by `read`, which also caps the size.
+            size: e.metadata().map_or(0, |m| m.len()),
+        });
+    }
+    Ok(out)
 }
 
 /// An `OnDemand` tree rooted at `root`.
@@ -142,13 +169,16 @@ pub fn open_on_demand(root: &Path) -> Result<Box<dyn Tree>> {
     if !root.is_dir() {
         bail!("{} is not a directory", root.display());
     }
-    Ok(Box::new(OnDemand { root }))
+    let mut entries = control_children(&root, ".pqc-anything")?;
+    entries.extend(control_children(&root, ".pqc-anything/rules")?);
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(Box::new(OnDemand { root, entries }))
 }
 
 impl Tree for OnDemand {
-    /// Always empty: this tree does not list.
+    /// The control files only.
     fn entries(&self) -> &[Entry] {
-        &[]
+        &self.entries
     }
 
     fn is_git(&self) -> bool {
@@ -1149,6 +1179,41 @@ mod tests {
         let abs = outer.path().join("secret.pem");
         assert!(t.read(abs.to_str().unwrap()).is_err());
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn on_demand_lists_only_the_control_files() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        fs::create_dir_all(root.join(".pqc-anything/rules/deeper")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join(".pqc-anything/config.yaml"), "policy: nist\n").unwrap();
+        fs::write(root.join(".pqc-anything/waivers.yaml"), "").unwrap();
+        fs::write(root.join(".pqc-anything/rules/x.yaml"), "rules: []\n").unwrap();
+        fs::write(root.join(".pqc-anything/rules/deeper/y.yaml"), "").unwrap();
+        fs::write(root.join("src/a.rs"), "").unwrap();
+        fs::write(root.join("top.yaml"), "").unwrap();
+        // A link is listed, so that reading it is tried and refused, not skipped.
+        symlink("../../top.yaml", root.join(".pqc-anything/ontology.yaml")).unwrap();
+        let t = open_on_demand(root).unwrap();
+        assert_eq!(
+            paths(t.as_ref()),
+            [
+                ".pqc-anything/config.yaml",
+                ".pqc-anything/ontology.yaml",
+                ".pqc-anything/rules/x.yaml",
+                ".pqc-anything/waivers.yaml",
+            ]
+        );
+        assert_eq!(
+            t.read(".pqc-anything/rules/x.yaml").unwrap(),
+            b"rules: []\n"
+        );
+        // No control directory: nothing is listed.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(open_on_demand(empty.path()).unwrap().entries().is_empty());
     }
 
     #[test]

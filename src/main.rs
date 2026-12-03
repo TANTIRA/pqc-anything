@@ -137,17 +137,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         if let Some(file) = &cbom_file {
             check_cbom_target(Path::new("."), file)?;
         }
-        // This tree lists nothing, so the loader is given the in-tree config file by path.
-        let in_tree = Path::new(".pqc-anything/config.yaml");
-        let config = match config {
-            None if in_tree.symlink_metadata().is_ok() => {
-                // Through the tree first: a link that leaves the directory is refused.
-                tree.read(".pqc-anything/config.yaml")
-                    .with_context(|| format!("cannot read {}", in_tree.display()))?;
-                Some(in_tree.to_path_buf())
-            }
-            c => c,
-        };
+        // The tree lists the control files, so they load as `scan` loads them, links checked.
         let control = load_checked_control(tree.as_ref(), config.as_deref())?;
         let input = ListInput {
             typed: &typed,

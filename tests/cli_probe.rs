@@ -558,3 +558,45 @@ under an asset in .pqc-anything/config.yaml"
         stderr(&o)
     );
 }
+
+/// A closed local port: nothing in these tests is meant to be reached.
+const NOWHERE: &str = "127.0.0.1:9";
+
+#[cfg(unix)]
+#[test]
+fn an_ontology_linked_outside_the_directory_is_refused() {
+    let outer = tempfile::tempdir().unwrap();
+    std::fs::write(outer.path().join("ontology.yaml"), "OUTSIDE-SECRET: [\n").unwrap();
+    for with_config in [true, false] {
+        let d = outer.path().join(format!("work-{with_config}"));
+        std::fs::create_dir_all(d.join(".pqc-anything")).unwrap();
+        if with_config {
+            std::fs::write(d.join(".pqc-anything/config.yaml"), "policy: nist\n").unwrap();
+        }
+        std::os::unix::fs::symlink("../../ontology.yaml", d.join(".pqc-anything/ontology.yaml"))
+            .unwrap();
+        let o = run(&d, &[NOWHERE]);
+        assert_eq!(code(&o), 3, "{with_config}: {}{}", stdout(&o), stderr(&o));
+        assert!(!stdout(&o).contains("OUTSIDE-SECRET"), "{}", stdout(&o));
+        assert!(!stderr(&o).contains("OUTSIDE-SECRET"), "{}", stderr(&o));
+        // Refused while the control files load: nothing was probed.
+        assert!(o.stdout.is_empty(), "{with_config}: {}", stdout(&o));
+        assert!(stderr(&o).contains("leaves the root"), "{}", stderr(&o));
+    }
+}
+
+#[test]
+fn an_invalid_rule_file_is_an_error() {
+    for with_config in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".pqc-anything/rules")).unwrap();
+        if with_config {
+            std::fs::write(d.path().join(".pqc-anything/config.yaml"), "policy: nist\n").unwrap();
+        }
+        std::fs::write(d.path().join(".pqc-anything/rules/x.yaml"), "rules: [[[\n").unwrap();
+        let o = run(d.path(), &[NOWHERE]);
+        assert_eq!(code(&o), 3, "{with_config}: {}{}", stdout(&o), stderr(&o));
+        assert!(o.stdout.is_empty(), "{with_config}: {}", stdout(&o));
+        assert!(stderr(&o).contains("x.yaml"), "{}", stderr(&o));
+    }
+}
