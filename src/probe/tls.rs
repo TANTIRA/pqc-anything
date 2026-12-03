@@ -41,6 +41,8 @@ pub enum Outcome {
     NoReply,
     Untrusted(String),
     ClientCertDemanded,
+    /// No TCP connection was made.
+    NoConnection(String),
     Failed(String),
 }
 
@@ -108,7 +110,7 @@ pub fn handshake(
     };
     let sock = match connect(ep, deadline) {
         Ok(s) => s,
-        Err(e) => return Outcome::Failed(format!("{CONNECT}{e}")),
+        Err(e) => return Outcome::NoConnection(format!("cannot connect: {e}")),
     };
     let mut io = Timed {
         sock,
@@ -119,21 +121,22 @@ pub fn handshake(
     while conn.is_handshaking() && result.is_ok() {
         result = conn.complete_io(&mut io).map(|_| ());
     }
-    if asked.0.load(Ordering::Relaxed) {
-        if result.is_err() {
+    let asked = asked.0.load(Ordering::Relaxed);
+    if let Err(e) = result {
+        if asked && refuses_client(&e) {
             return Outcome::ClientCertDemanded;
         }
+        return classify(e, io.read);
+    }
+    if asked {
         // In TLS 1.3 the client's handshake ends before the server judges the empty
         // certificate; its refusal comes on the first read. A timeout means it accepted.
         let mut b = [0u8; 1];
         if let Err(e) = rustls::Stream::new(&mut conn, &mut io).read(&mut b)
-            && e.kind() != io::ErrorKind::TimedOut
+            && refuses_client(&e)
         {
             return Outcome::ClientCertDemanded;
         }
-    }
-    if let Err(e) = result {
-        return classify(e, io.read);
     }
 
     let group = conn.negotiated_key_exchange_group().map(|k| {
@@ -172,9 +175,6 @@ pub fn handshake(
         hello_retry: conn.handshake_kind() == Some(HandshakeKind::FullWithHelloRetryRequest),
     })
 }
-
-/// The prefix of a `Failed` text when no TCP connection was made.
-const CONNECT: &str = "cannot connect: ";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DimReading {
@@ -222,11 +222,14 @@ pub fn probe_tls(
     // One handshake, tried once more after no reply or a failure below TLS (decision 5).
     let mut run = |offer: &Offer| -> Result<Outcome, String> {
         let mut out = handshake(ep, offer, trust.clone(), timeout);
-        if matches!(out, Outcome::NoReply | Outcome::Failed(_)) {
+        if matches!(
+            out,
+            Outcome::NoReply | Outcome::NoConnection(_) | Outcome::Failed(_)
+        ) {
             out = handshake(ep, offer, trust.clone(), timeout);
         }
         match &out {
-            Outcome::Failed(e) if first && e.starts_with(CONNECT) => return Err(e.clone()),
+            Outcome::NoConnection(e) if first => return Err(e.clone()),
             Outcome::Untrusted(e) => return Err(format!("untrusted certificate: {e}")),
             Outcome::ClientCertDemanded => {
                 return Err("not probed: the server demands a client certificate".to_string());
@@ -424,12 +427,30 @@ fn label(s: Seen) -> &'static str {
     }
 }
 
+fn rustls_error(e: &io::Error) -> Option<&rustls::Error> {
+    e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>())
+}
+
+/// The alerts a server sends when it refuses a client without a certificate.
+fn refuses_client(e: &io::Error) -> bool {
+    use rustls::AlertDescription as A;
+    matches!(
+        rustls_error(e),
+        Some(rustls::Error::AlertReceived(
+            A::CertificateRequired | A::HandshakeFailure | A::BadCertificate
+        ))
+    )
+}
+
 fn classify(e: io::Error, bytes_read: usize) -> Outcome {
-    if let Some(err) = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
+    if let Some(err) = rustls_error(&e) {
         return match err {
             rustls::Error::InvalidCertificate(_) => Outcome::Untrusted(err.to_string()),
             rustls::Error::AlertReceived(a) => Outcome::Refused(format!("{a:?}")),
             rustls::Error::PeerIncompatible(p) => Outcome::Refused(format!("{p:?}")),
+            rustls::Error::PeerMisbehaved(
+                p @ rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme,
+            ) => Outcome::Refused(format!("{p:?}")),
             _ => Outcome::Failed(err.to_string()),
         };
     }
@@ -500,6 +521,17 @@ struct Narrowed {
     seen: Mutex<Option<SignatureScheme>>,
 }
 
+impl Narrowed {
+    /// rustls does not check that the server signed with a scheme the client named.
+    fn advertised(&self, scheme: SignatureScheme) -> Result<(), rustls::Error> {
+        if self.schemes.contains(&scheme) {
+            Ok(())
+        } else {
+            Err(rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into())
+        }
+    }
+}
+
 impl ServerCertVerifier for Narrowed {
     fn verify_server_cert(
         &self,
@@ -519,6 +551,7 @@ impl ServerCertVerifier for Narrowed {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.advertised(dss.scheme)?;
         let ok = self.inner.verify_tls12_signature(message, cert, dss)?;
         *self.seen.lock().unwrap() = Some(dss.scheme);
         Ok(ok)
@@ -530,6 +563,7 @@ impl ServerCertVerifier for Narrowed {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.advertised(dss.scheme)?;
         let ok = self.inner.verify_tls13_signature(message, cert, dss)?;
         *self.seen.lock().unwrap() = Some(dss.scheme);
         Ok(ok)
@@ -564,7 +598,28 @@ impl ResolvesClientCert for NoClientCert {
 
 #[cfg(test)]
 mod tests {
-    use super::roots;
+    use super::*;
+
+    #[test]
+    fn a_signature_with_an_unadvertised_scheme_is_refused() {
+        let v = Narrowed {
+            inner: WebPkiServerVerifier::builder(roots(None).unwrap())
+                .build()
+                .unwrap(),
+            schemes: vec![SignatureScheme::ML_DSA_65],
+            seen: Mutex::default(),
+        };
+        let err = v
+            .advertised(SignatureScheme::ECDSA_NISTP256_SHA256)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into()
+        );
+        assert!(v.advertised(SignatureScheme::ML_DSA_65).is_ok());
+        let e = io::Error::new(io::ErrorKind::InvalidData, err);
+        assert!(matches!(classify(e, 1), Outcome::Refused(_)));
+    }
 
     #[test]
     fn roots_default_to_the_web_roots_and_refuse_junk() {

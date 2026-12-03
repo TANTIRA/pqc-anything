@@ -202,7 +202,7 @@ fn a_silent_server_is_no_reply() {
 fn a_refused_connection_is_a_failure() {
     let p = ec();
     let o = run(dead_addr(), &p, &nist().kx.unwrap()[1]);
-    assert!(matches!(o, Outcome::Failed(_)), "{o:?}");
+    assert!(matches!(o, Outcome::NoConnection(_)), "{o:?}");
 }
 
 #[test]
@@ -460,4 +460,17 @@ fn a_dead_host_is_an_error_after_one_retry() {
     let r = probe_tls(&trusted(dead_addr(), &ec()), &Control::defaults(), T);
     assert!(r.is_err(), "{r:?}");
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn untrusted_chain_on_a_client_auth_server_is_untrusted() {
+    let p = ec();
+    let other = ec();
+    let opts = ServerOpts {
+        client_auth: true,
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519], &p, opts);
+    let o = run(addr, &other, &nist().kx.unwrap()[1]);
+    assert!(matches!(o, Outcome::Untrusted(_)), "{o:?}");
 }
