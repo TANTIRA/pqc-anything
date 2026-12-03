@@ -137,6 +137,10 @@ impl Ontology {
             .map(|&i| &self.data.algorithms[i])
     }
 
+    pub fn algorithms(&self) -> &[Algorithm] {
+        &self.data.algorithms
+    }
+
     pub fn policy(&self, name: &str) -> Option<&Policy> {
         self.data.policies.iter().find(|p| p.name == name)
     }
