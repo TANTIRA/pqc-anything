@@ -13,7 +13,8 @@
 #   MD5CryptoServiceProvider, MLDsa, MLKem, RC2, RSA, RSACng, RSACryptoServiceProvider, SHA1,
 #   SHA1Managed, SHA256, SlhDsa, TripleDES); system.security.cryptography.rsa.create (Create(Int32),
 #   the key size in bits); dsa.create (Create(Int32)); ecdsa.create; ecdiffiehellman.create;
-#   md5 and sha1 (Create, HashData); des.create; tripledes.create; rc2.create; aes.create (Create(),
+#   md5 and sha1 (Create, HashData); des.create; tripledes.create; tripledescryptoserviceprovider
+#   (a TripleDES, obsolete since .NET 6); rc2.create; aes.create (Create(),
 #   no key size); mlkem.generatekey, mldsa.generatekey, slhdsa.generatekey (GenerateKey(<X>Algorithm),
 #   .NET 10); mlkemalgorithm (MLKem512, MLKem768, MLKem1024); mldsaalgorithm (MLDsa44, MLDsa65,
 #   MLDsa87); slhdsaalgorithm (SlhDsaSha2_128s ... SlhDsaShake256f, twelve sets).
@@ -30,7 +31,7 @@ rules:
   - {id: csharp-md5, kind: legacy-use, algorithm: MD5, primitive: hash, lang: csharp, symbols: [System.Security.Cryptography.MD5.Create, System.Security.Cryptography.MD5.HashData, System.Security.Cryptography.MD5CryptoServiceProvider]}
   - {id: csharp-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: csharp, symbols: [System.Security.Cryptography.SHA1.Create, System.Security.Cryptography.SHA1.HashData, System.Security.Cryptography.SHA1Managed]}
   - {id: csharp-des, kind: legacy-use, algorithm: DES, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.DES.Create], observers: [command]}
-  - {id: csharp-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.TripleDES.Create], observers: [command]}
+  - {id: csharp-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.TripleDES.Create, System.Security.Cryptography.TripleDESCryptoServiceProvider], observers: [command]}
   - {id: csharp-rc2, kind: legacy-use, algorithm: RC2, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.RC2.Create], observers: [command]}
   # The key is set later (Key, KeySize, GenerateKey); its size is not read here.
   - {id: csharp-aes-selection, kind: selection, algorithm: AES, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.Aes.Create], key_size: unknown, observers: [command]}

@@ -535,6 +535,14 @@ mod tests {
     }
 
     #[test]
+    fn csharp_triple_des_provider() {
+        let src = "using System.Security.Cryptography;\nclass A { void f() { using var t = new TripleDESCryptoServiceProvider(); } }\n";
+        let f = run(Lang::CSharp, src, "", &[]).1.findings;
+        let rules: Vec<&str> = f.iter().map(|f| f.rule.as_str()).collect();
+        assert_eq!(rules, ["csharp-3des"]);
+    }
+
+    #[test]
     fn a_use_matches_through_also() {
         let src = "import javax.crypto.*;\nclass A { void f() { Cipher.getInstance(\"DES\"); } }\n";
         // A user rule on the import shows that the call, matched through `also`, is under it.
