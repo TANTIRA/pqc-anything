@@ -1,10 +1,9 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use pqc_anything::config::{is_date, load_control};
+use pqc_anything::config::is_date;
 use pqc_anything::record::today;
 use pqc_anything::report::{cbom::cbom, json, text};
-use pqc_anything::rules::load_rules;
-use pqc_anything::scan::scan;
+use pqc_anything::scan::{load_checked_control, scan};
 use pqc_anything::targets::{add_not_assessed, check_targets};
 use pqc_anything::tree::{open_commit, open_dir};
 use std::path::{Path, PathBuf};
@@ -43,6 +42,8 @@ enum Cmd {
         #[arg(long)]
         check_targets: bool,
     },
+    /// Serve the scan tool over MCP on stdin and stdout, for the directory it starts in.
+    Mcp,
 }
 
 /// The tool writes nothing into the scanned tree: refuse a `--cbom` file that would land in it.
@@ -83,7 +84,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
         json: as_json,
         cbom: cbom_file,
         check_targets: check,
-    } = cli.command;
+    } = cli.command
+    else {
+        pqc_anything::mcp::serve(
+            Path::new("."),
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    };
     let as_of = match as_of {
         Some(d) if is_date(&d) => d,
         Some(d) => bail!("--as-of {d}: must be a calendar date, YYYY-MM-DD"),
@@ -96,9 +105,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if let Some(file) = &cbom_file {
         check_cbom_target(&path, file)?;
     }
-    let control = load_control(tree.as_ref(), config.as_deref())?;
-    // A rule file that does not load is an error here, before any output.
-    load_rules(&control.user_rules_yaml, &control.ontology)?;
+    let control = load_checked_control(tree.as_ref(), config.as_deref())?;
     let mut r = scan(tree.as_ref(), &control, &as_of);
     if let Some(file) = &cbom_file {
         let text = serde_json::to_string_pretty(&cbom(&r))? + "\n";

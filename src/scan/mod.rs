@@ -179,6 +179,17 @@ fn named_key_size(primitive: &Primitive, name: &str) -> Option<KeySize> {
     (*primitive == Primitive::SymmetricCipher).then_some(KeySize::Bits(bits))
 }
 
+/// The control files of `tree`, or of the `config` file kept outside it. A rule file that does
+/// not load is an error here, before any output. The CLI and the MCP tool both start here.
+pub fn load_checked_control(
+    tree: &dyn Tree,
+    config: Option<&std::path::Path>,
+) -> anyhow::Result<Control> {
+    let control = crate::config::load_control(tree, config)?;
+    load_rules(&control.user_rules_yaml, &control.ontology)?;
+    Ok(control)
+}
+
 pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
     let ont = &control.ontology;
     let policy = &control.policy;

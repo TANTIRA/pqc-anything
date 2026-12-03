@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "pqc-anything": {
+      "command": "pqc-anything",
+      "args": ["mcp"]
+    }
+  }
+}

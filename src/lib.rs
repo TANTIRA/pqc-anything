@@ -1,6 +1,7 @@
 pub mod classify;
 pub mod config;
 pub mod lang;
+pub mod mcp;
 pub mod model;
 pub mod ontology;
 pub mod record;

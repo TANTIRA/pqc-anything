@@ -64,7 +64,8 @@ skill that teaches the loop.
 ## Install the agent skill
 
 The skill teaches an agent the migration flow. It is ready now. The CLI is
-in development, and the MCP server is not built yet.
+in development. Its `scan` command works, and the MCP server offers `scan`
+as a tool.
 
 Any agent that the [skills CLI](https://www.skills.sh/docs/cli) supports
 (Claude Code, Codex, Cursor, GitHub Copilot, Gemini and others):
@@ -82,6 +83,17 @@ claude plugin marketplace add TANTIRA/pqc-anything
 ```bash
 claude plugin install pqc-anything@pqc-anything
 ```
+
+The plugin also starts the MCP server, `pqc-anything mcp`, in your
+project. The plugin does not install the binary. Install it first from a
+clone of this repository (there is no crates.io release):
+
+```bash
+cargo install --path .
+```
+
+To start the server yourself, run `pqc-anything mcp` in the repository to
+scan. It reads requests on stdin and writes replies on stdout.
 
 ## Principles
 
