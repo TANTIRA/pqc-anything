@@ -1,6 +1,6 @@
 //! The text screen: algorithm names in files without a parser and in string literals.
 use crate::lang::SourceFacts;
-use crate::model::{Evidence, Finding, Kind, PathClass, Primitive};
+use crate::model::{Evidence, Finding, Kind, PathClass};
 use crate::ontology::{Algorithm, Ontology};
 use crate::tree::is_binary;
 
@@ -24,8 +24,8 @@ const EXTRA_WORDS: &[(&str, &str)] = &[
     ("ffdhe*", "DH"),
 ];
 
-/// The policy that tells a legacy symmetric cipher or hash from a current one.
-const STRICTEST_POLICY: &str = "cnsa-2.0";
+/// `counts_as_pqc` needs a policy; the default one with the lowest category floor.
+const PQC_POLICY: &str = "nist";
 
 const MANIFESTS: &[&str] = &[
     "go.mod",
@@ -194,7 +194,7 @@ impl<'a> Words<'a> {
         out
     }
 
-    /// `None` for a name that is neither legacy nor PQC, and for a family name without a size.
+    /// `None` for a name that is neither legacy nor PQC.
     fn finding(
         &self,
         a: &Algorithm,
@@ -202,36 +202,17 @@ impl<'a> Words<'a> {
         line: u32,
         function: Option<&str>,
     ) -> Option<Finding> {
-        let asymmetric = matches!(
-            a.primitive,
-            Primitive::KeyEstablishment | Primitive::PublicKeyEncryption | Primitive::Signature
-        );
-        let kind = if asymmetric {
-            if a.quantum_vulnerable {
-                Kind::LegacyUse
-            } else {
-                Kind::PqcUse
-            }
-        } else if a.quantum_vulnerable
-            || self
-                .ont
-                .policy(STRICTEST_POLICY)
-                .is_some_and(|p| !self.ont.allows(p, &a.name))
-        {
+        let pqc = self
+            .ont
+            .policy(PQC_POLICY)
+            .is_some_and(|p| self.ont.counts_as_pqc(&a.name, p, 1));
+        let kind = if a.quantum_vulnerable || a.weak {
             Kind::LegacyUse
+        } else if pqc {
+            Kind::PqcUse
         } else {
             return None;
         };
-        // shortcut: a name that is the stem of a sized one (`AES` of `AES-128`) is judged by its
-        // sized names; replace with an ontology flag if a family needs another rule.
-        let stem = format!("{}-", a.name.to_lowercase());
-        let is_stem = self
-            .algorithms
-            .iter()
-            .any(|o| o.primitive == a.primitive && o.name.to_lowercase().starts_with(&stem));
-        if !asymmetric && is_stem {
-            return None;
-        }
         Some(Finding {
             id: String::new(),
             kind,
@@ -292,6 +273,21 @@ mod tests {
         assert_eq!(f[0].rule, "screen-AES-128");
         assert!(screen("cipher: aes-256-gcm").is_empty());
         assert!(screen("aes").is_empty()); // no size: the screen invents none
+        for t in ["hash: sha256", "hash: sha3-256", "sha384"] {
+            assert!(screen(t).is_empty(), "{t}");
+        }
+        for (t, n) in [
+            ("md5", "MD5"),
+            ("sha1", "SHA-1"),
+            ("3des", "3DES"),
+            ("rc4", "RC4"),
+            ("aes-192-cbc", "AES-192"),
+        ] {
+            let f = screen(t);
+            assert_eq!(names(&f), [n], "{t}");
+            assert_eq!(f[0].kind, Kind::LegacyUse, "{t}");
+        }
+        assert!(screen("kyber768").is_empty()); // pre-standard: counts_as_pqc says no
         assert_eq!(names(&screen("alg: RS256")), ["RSA"]);
         assert_eq!(names(&screen("kex: mldsa65")), ["ML-DSA-65"]);
         assert!(screen("WIDTH = 3; padding = 4").is_empty());

@@ -31,6 +31,9 @@ pub struct Algorithm {
     pub hybrid: bool,
     #[serde(default)]
     pub pre_standard: bool,
+    /// Broken or too small to rely on, although not quantum-vulnerable.
+    #[serde(default)]
+    pub weak: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

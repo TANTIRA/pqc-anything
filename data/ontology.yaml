@@ -45,19 +45,19 @@ algorithms:
   - {name: 'P-256', primitive: key-establishment, aliases: ['prime256v1', 'secp256r1', 'NIST P-256'], quantum_vulnerable: true}
   - {name: 'P-384', primitive: key-establishment, aliases: ['secp384r1', 'NIST P-384'], quantum_vulnerable: true}
   - {name: 'P-521', primitive: key-establishment, aliases: ['secp521r1', 'NIST P-521'], quantum_vulnerable: true}
-  - {name: 'MD5', primitive: hash, quantum_vulnerable: false}
-  - {name: 'SHA-1', primitive: hash, quantum_vulnerable: false}
+  - {name: 'MD5', primitive: hash, quantum_vulnerable: false, weak: true}
+  - {name: 'SHA-1', primitive: hash, quantum_vulnerable: false, weak: true}
   - {name: 'SHA-256', primitive: hash, quantum_vulnerable: false}
   - {name: 'SHA-384', primitive: hash, quantum_vulnerable: false}
   - {name: 'SHA-512', primitive: hash, quantum_vulnerable: false}
   - {name: 'SHA3-256', primitive: hash, quantum_vulnerable: false}
   - {name: 'AES', primitive: symmetric-cipher, quantum_vulnerable: false}
-  - {name: 'AES-128', primitive: symmetric-cipher, quantum_vulnerable: false}
-  - {name: 'AES-192', primitive: symmetric-cipher, quantum_vulnerable: false}
+  - {name: 'AES-128', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}
+  - {name: 'AES-192', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}
   - {name: 'AES-256', primitive: symmetric-cipher, quantum_vulnerable: false}
-  - {name: 'DES', primitive: symmetric-cipher, quantum_vulnerable: false}  # FIPS 46-3; https://pkg.go.dev/crypto/des
-  - {name: '3DES', primitive: symmetric-cipher, quantum_vulnerable: false}
-  - {name: 'RC4', primitive: symmetric-cipher, quantum_vulnerable: false}
+  - {name: 'DES', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}  # FIPS 46-3; https://pkg.go.dev/crypto/des
+  - {name: '3DES', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}
+  - {name: 'RC4', primitive: symmetric-cipher, quantum_vulnerable: false, weak: true}
 
 policies:
   - name: nist
