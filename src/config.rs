@@ -4,7 +4,8 @@
 
 use crate::model::{Dimension, PathClass, Posture};
 use crate::ontology::{CATEGORIES, Ontology, Policy};
-use crate::tree::Tree;
+use crate::scan::chooses_in::{MAX_DEPTH, too_deep};
+use crate::tree::{SIZE_CAP, Tree};
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
@@ -319,8 +320,27 @@ enum Src<'a> {
 }
 
 impl Src<'_> {
-    /// `Ok(None)` when the file does not exist. Returns (name for messages, text).
+    /// `Ok(None)` when the file does not exist. Returns (name for messages, text). A file over the
+    /// size cap or with deep brackets is refused before the YAML parser, which is slow on both.
     fn read(&self, name: &str) -> Result<Option<(String, String)>, ConfigError> {
+        let got = self.read_any(name)?;
+        if let Some((file, text)) = &got {
+            if text.len() as u64 > SIZE_CAP {
+                return Err(err(
+                    file,
+                    "(file)",
+                    "larger than the 1 MiB size cap: not read",
+                ));
+            }
+            if too_deep(text) {
+                let why = format!("brackets nested deeper than {MAX_DEPTH}: not parsed");
+                return Err(err(file, "(file)", why));
+            }
+        }
+        Ok(got)
+    }
+
+    fn read_any(&self, name: &str) -> Result<Option<(String, String)>, ConfigError> {
         match self {
             Src::Tree(t) => {
                 let path = format!(".pqc-anything/{name}");
@@ -821,6 +841,26 @@ mod tests {
 
     const WITNESS_BLOCK: &str = "    witness:\n      kind: handshake\n      start: \"scripts/pqc/run-test-server.sh\"\n      address: \"127.0.0.1:8443\"\n      ca: \"testdata/ca.pem\"\n";
     const ASSET_EXPECT: &str = "expect: { key_exchange: pq-preferred }       # asset expectation";
+
+    #[test]
+    fn a_deep_or_large_control_file_is_refused_at_once() {
+        let deep = format!("a: {}", "[".repeat(200_000));
+        let large = "#".repeat(crate::tree::SIZE_CAP as usize + 1);
+        for name in [
+            "config.yaml",
+            "waivers.yaml",
+            "ontology.yaml",
+            "rules/r.yaml",
+        ] {
+            let path = format!(".pqc-anything/{name}");
+            for text in [&deep, &large] {
+                let start = std::time::Instant::now();
+                let e = load_control(&MemTree::new(&[(&path, text)]), None).unwrap_err();
+                assert!(start.elapsed().as_millis() < 500, "{path}");
+                assert_eq!(e.file, path);
+            }
+        }
+    }
 
     #[test]
     fn no_control_files_gives_defaults() {

@@ -175,13 +175,61 @@ fn scan_returns_marked_untrusted_content() {
     assert_eq!(r["content"][0]["type"], "text");
     assert_eq!(&text, sc);
 
-    // A directory inside the root is scanned on its own.
+    // A directory inside the root is scanned alone; paths stay relative to the root.
     std::fs::create_dir(d.path().join("sub")).unwrap();
     std::fs::write(d.path().join("sub/a.go"), GO_RSA).unwrap();
     let (out, _, _) = session(d.path(), &[call(1, json!({"path": "sub"}))]);
     let findings = &out[0]["result"]["structuredContent"]["scan"]["findings"];
     assert_eq!(findings.as_array().unwrap().len(), 1);
-    assert_eq!(findings[0]["path"], "a.go");
+    assert_eq!(findings[0]["path"], "sub/a.go");
+}
+
+#[test]
+fn a_path_scan_uses_the_control_files_of_the_root() {
+    let d = tempfile::tempdir().unwrap();
+    let w = |p: &str, t: &str| {
+        let p = d.path().join(p);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, t).unwrap();
+    };
+    w(
+        ".pqc-anything/config.yaml",
+        "assets:\n  - name: real\n    paths: [\"src/**\"]\n",
+    );
+    w(
+        "vendor/x/.pqc-anything/config.yaml",
+        "paths: { doc: [\"**\"], test: [\"**\"] }\n",
+    );
+    w("vendor/x/a.go", GO_RSA);
+    w("src/a.go", GO_RSA);
+    let (out, _, _) = session(
+        d.path(),
+        &[
+            call(1, json!({})),
+            call(2, json!({"path": "src"})),
+            call(3, json!({"path": "vendor/x"})),
+            call(4, json!({"path": "."})),
+        ],
+    );
+    let found = |i: usize| out[i]["result"]["structuredContent"]["scan"]["findings"].clone();
+    assert_eq!(found(3), found(0)); // the root itself
+    let under = |i: usize, dir: &str| -> Vec<Value> {
+        found(i)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["path"].as_str().unwrap().starts_with(dir))
+            .cloned()
+            .collect()
+    };
+    let src = found(1);
+    assert_eq!(src[0]["path"], "src/a.go");
+    assert_eq!(src[0]["asset"], "real");
+    assert_eq!(src.as_array().unwrap(), &under(0, "src/"));
+    let vendor = found(2);
+    assert_eq!(vendor[0]["path"], "vendor/x/a.go");
+    assert_eq!(vendor[0]["path_class"], "vendor");
+    assert_eq!(vendor.as_array().unwrap(), &under(0, "vendor/x/"));
 }
 
 #[test]

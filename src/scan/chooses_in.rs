@@ -6,7 +6,7 @@ use crate::scan::screen::Words;
 use serde_json::Value;
 
 /// shortcut: values nested deeper than this are not read; raise it if a real file needs more.
-const MAX_DEPTH: u32 = 64;
+pub(crate) const MAX_DEPTH: u32 = 64;
 
 /// Each string value, with the name of the key it sits under, in file order.
 fn leaves(v: &Value, key: &str, depth: u32, out: &mut Vec<(String, String)>) {
@@ -23,7 +23,7 @@ fn leaves(v: &Value, key: &str, depth: u32, out: &mut Vec<(String, String)>) {
 
 /// serde_yaml_ng takes superlinear time on deep flow nesting (`[[[`, `{a: {a:`), so such a file
 /// is refused before it is parsed. Brackets inside strings count too: the check is conservative.
-fn too_deep(text: &str) -> bool {
+pub(crate) fn too_deep(text: &str) -> bool {
     let mut depth: i64 = 0;
     text.chars().any(|c| {
         depth += match c {
