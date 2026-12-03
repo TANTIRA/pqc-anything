@@ -4,6 +4,7 @@ pub mod chooses_in;
 pub mod config_packs;
 pub mod deps;
 pub mod groups;
+pub mod k8s;
 pub mod screen;
 pub mod source;
 pub mod stack;
@@ -319,6 +320,19 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
                     ),
                 }
             }
+        } else if matches!(p.rsplit_once('.'), Some((_, "yaml" | "yml")))
+            && k8s::is_kubernetes(&text)
+        {
+            let out = k8s::k8s_findings(p, &text, ont, policy, in_asset_min);
+            for u in out.unreadable {
+                note(
+                    &mut na,
+                    format!("Kubernetes file: {u}"),
+                    p,
+                    "a document that parses, with values its API reference documents",
+                );
+            }
+            findings.extend(out.findings);
         } else if config_packs::is_nginx(p) || config_packs::is_sshd(p) {
             let (pack, out) = if config_packs::is_nginx(p) {
                 let out = config_packs::nginx_findings(p, &text, ont, policy, in_asset_min);
@@ -408,6 +422,12 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
             screened_only.push(p.to_string());
             let ext = p.rsplit_once('.').map_or("", |(_, x)| x);
             match SCREENED_LANGS.iter().find(|(x, _)| *x == ext) {
+                None if matches!(ext, "yaml" | "yml") && k8s::is_helm_template(&text) => note(
+                    &mut na,
+                    "only screened: Helm template",
+                    p,
+                    "rendered manifests (`helm template` output) in the tree",
+                ),
                 Some((_, l)) => note(
                     &mut na,
                     format!("only screened: {l}"),

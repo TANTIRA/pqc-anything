@@ -1,0 +1,20 @@
+# The ingress-nginx controller's settings and one Ingress.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ingress-nginx-controller
+  namespace: ingress-nginx
+data:
+  ssl-ecdh-curve: "X25519:prime256v1"
+  ssl-protocols: "TLSv1.2"
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-ciphers: "ECDHE-RSA-AES128-GCM-SHA256"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: web.example.com
