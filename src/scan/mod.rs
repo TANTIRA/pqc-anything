@@ -97,7 +97,6 @@ const PRIMITIVES: [Primitive; 6] = [
 
 const BY_HAND: &str = "a review by hand, or a witness or probe that observes the running service";
 
-/// Adds `path` to the entry `what`, which is made on first use.
 /// The global usings of every `.cs` and `.csproj` file in the tree, first seen first.
 fn csharp_global_usings(tree: &dyn Tree) -> Vec<String> {
     let mut out: Vec<String> = vec![];
@@ -120,6 +119,7 @@ fn csharp_global_usings(tree: &dyn Tree) -> Vec<String> {
     out
 }
 
+/// Adds `path` to the entry `what`, which is made on first use.
 fn note(list: &mut Vec<NotAssessed>, what: impl Into<String>, path: &str, closes_with: &str) {
     let what = what.into();
     match list.iter_mut().find(|n| n.what == what) {
