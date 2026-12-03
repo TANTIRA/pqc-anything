@@ -54,6 +54,11 @@ pub struct ServerOpts {
     pub tls12: bool,
     /// Demand a client certificate issued by the server's own CA.
     pub client_auth: bool,
+    /// With `client_auth`: ask for a certificate but accept a client that sends none.
+    pub client_auth_optional: bool,
+    /// With `client_auth`: judge the client's certificate only this many ms after the
+    /// client finished its handshake, so the refusal alert comes late.
+    pub refuse_after_ms: Option<u64>,
     /// Put a proxy in front that never answers a first TLS record longer than this many bytes.
     pub drop_hello_over: Option<usize>,
     /// A stock rustls server: it takes the first group in the client's list that it supports.
@@ -87,9 +92,12 @@ pub fn tls_server(
         let builder = if opts.client_auth {
             let mut roots = rustls::RootCertStore::empty();
             roots.add(pki.chain.last().unwrap().clone()).unwrap();
-            let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
-                .build()
-                .unwrap();
+            let mut verifier =
+                WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
+            if opts.client_auth_optional {
+                verifier = verifier.allow_unauthenticated();
+            }
+            let verifier = verifier.build().unwrap();
             builder.with_client_cert_verifier(verifier)
         } else {
             builder.with_no_client_auth()
@@ -111,12 +119,13 @@ pub fn tls_server(
     // Used when the client names none of the server's groups: rustls then refuses with an alert.
     let fallback = config(groups);
 
+    let late = opts.refuse_after_ms.map(std::time::Duration::from_millis);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (per_group, fallback) = (per_group.clone(), fallback.clone());
-            thread::spawn(move || serve_tls(stream, &per_group, fallback));
+            thread::spawn(move || serve_tls(stream, &per_group, fallback, late));
         }
     });
     match opts.drop_hello_over {
@@ -129,6 +138,7 @@ fn serve_tls(
     mut stream: TcpStream,
     per_group: &[(&'static dyn SupportedKxGroup, Arc<ServerConfig>)],
     fallback: Arc<ServerConfig>,
+    late: Option<std::time::Duration>,
 ) {
     let mut acceptor = Acceptor::default();
     let accepted = loop {
@@ -168,6 +178,25 @@ fn serve_tls(
             return;
         }
     };
+    let (mut conn, mut stream) = (conn, stream);
+    if let Some(delay) = late {
+        // Send the server's flight, read the client's answer, and judge it only after `delay`.
+        while conn.wants_write() {
+            if conn.write_tls(&mut stream).is_err() {
+                return;
+            }
+        }
+        if !matches!(conn.read_tls(&mut stream), Ok(1..)) {
+            return;
+        }
+        thread::sleep(delay);
+        let _ = conn.process_new_packets();
+        while conn.wants_write() {
+            if conn.write_tls(&mut stream).is_err() {
+                return;
+            }
+        }
+    }
     let mut tls = StreamOwned::new(conn, stream);
     let mut buf = [0u8; 4096];
     while let Ok(n @ 1..) = tls.read(&mut buf) {

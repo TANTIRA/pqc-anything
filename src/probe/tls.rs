@@ -19,9 +19,9 @@ use rustls::{
 };
 use serde::Serialize;
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +71,18 @@ pub fn handshake(
     offer: &Offer,
     roots: Arc<RootCertStore>,
     timeout: Duration,
+) -> Outcome {
+    handshake_with(ep, offer, roots, timeout, &AtomicBool::new(false))
+}
+
+/// `accepts_empty` is the endpoint's memory (decision 13b): set once a handshake shows that the
+/// server asks for a client certificate and accepts none; later handshakes then skip the wait.
+fn handshake_with(
+    ep: &Endpoint,
+    offer: &Offer,
+    roots: Arc<RootCertStore>,
+    timeout: Duration,
+    accepts_empty: &AtomicBool,
 ) -> Outcome {
     let deadline = Instant::now() + timeout;
     let provider = Arc::new(CryptoProvider {
@@ -128,15 +140,11 @@ pub fn handshake(
         }
         return classify(e, io.read);
     }
-    if asked {
-        // In TLS 1.3 the client's handshake ends before the server judges the empty
-        // certificate; its refusal comes on the first read. A timeout means it accepted.
-        let mut b = [0u8; 1];
-        if let Err(e) = rustls::Stream::new(&mut conn, &mut io).read(&mut b)
-            && refuses_client(&e)
-        {
+    if asked && !accepts_empty.load(Ordering::Relaxed) {
+        if refused_empty_certificate(&mut conn, &mut io) {
             return Outcome::ClientCertDemanded;
         }
+        accepts_empty.store(true, Ordering::Relaxed);
     }
 
     let group = conn.negotiated_key_exchange_group().map(|k| {
@@ -174,6 +182,20 @@ pub fn handshake(
         chain,
         hello_retry: conn.handshake_kind() == Some(HandshakeKind::FullWithHelloRetryRequest),
     })
+}
+
+/// In TLS 1.3 the client's handshake ends before the server judges the empty certificate.
+/// A refusal is an alert, whenever it comes. Any other record (a server that accepted sends
+/// a NewSessionTicket at once), the end of the stream or the deadline means it accepted.
+fn refused_empty_certificate(conn: &mut ClientConnection, io: &mut Timed) -> bool {
+    if !matches!(conn.read_tls(io), Ok(1..)) {
+        return false;
+    }
+    // shortcut: a record split across reads counts as accepted; upgrade if a server is seen
+    // that sends a late alert in pieces.
+    conn.process_new_packets()
+        .err()
+        .is_some_and(|e| refuses_client(&io::Error::other(e)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -219,14 +241,15 @@ pub fn probe_tls(
     let trust = roots(ep.ca.as_deref())?;
     let set = offers(o, &control.policy, ep.min_category);
     let (mut first, mut first_chain) = (true, None::<Vec<String>>);
+    let accepts_empty = AtomicBool::new(false);
     // One handshake, tried once more after no reply or a failure below TLS (decision 5).
     let mut run = |offer: &Offer| -> Result<Outcome, String> {
-        let mut out = handshake(ep, offer, trust.clone(), timeout);
+        let mut out = handshake_with(ep, offer, trust.clone(), timeout, &accepts_empty);
         if matches!(
             out,
             Outcome::NoReply | Outcome::NoConnection(_) | Outcome::Failed(_)
         ) {
-            out = handshake(ep, offer, trust.clone(), timeout);
+            out = handshake_with(ep, offer, trust.clone(), timeout, &accepts_empty);
         }
         match &out {
             Outcome::NoConnection(e) if first => return Err(e.clone()),
@@ -501,8 +524,36 @@ fn left(deadline: Instant) -> io::Result<Duration> {
 }
 
 pub(super) fn connect(ep: &Endpoint, deadline: Instant) -> io::Result<TcpStream> {
+    connect_with(ep, deadline, |host, port| {
+        Ok((host, port).to_socket_addrs()?.collect())
+    })
+}
+
+/// Resolves the name on a helper thread and waits for it until the deadline. A thread stuck in
+/// the system resolver is left to end with the process.
+pub(super) fn connect_with(
+    ep: &Endpoint,
+    deadline: Instant,
+    resolve: impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+) -> io::Result<TcpStream> {
+    let wait = left(deadline)?;
+    let (tx, rx) = mpsc::channel();
+    let (host, port) = (ep.host.clone(), ep.port);
+    std::thread::spawn(move || {
+        let _ = tx.send(resolve(&host, port));
+    });
+    let addrs = rx.recv_timeout(wait).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "cannot resolve {} within {} ms; check the name and your DNS, or raise --timeout",
+                ep.host,
+                wait.as_millis()
+            ),
+        )
+    })??;
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
-    for addr in (ep.host.as_str(), ep.port).to_socket_addrs()? {
+    for addr in addrs {
         match TcpStream::connect_timeout(&addr, left(deadline)?) {
             Ok(s) => return Ok(s),
             Err(e) => last = e,
@@ -691,6 +742,38 @@ mod tests {
         assert!(v.advertised(SignatureScheme::ML_DSA_65).is_ok());
         let e = io::Error::new(io::ErrorKind::InvalidData, err);
         assert!(matches!(classify(e, 1), Outcome::Refused(_)));
+    }
+
+    #[test]
+    fn a_stuck_resolver_ends_at_the_deadline_and_names_the_host() {
+        let ep = Endpoint {
+            address: "slow.example.test:443".into(),
+            host: "slow.example.test".into(),
+            port: 443,
+            server_name: "slow.example.test".into(),
+            ca: None,
+            asset: None,
+            min_category: 1,
+            protocol: crate::probe::Protocol::Tls,
+        };
+        let start = Instant::now();
+        let err = connect_with(&ep, start + Duration::from_millis(200), |_, _| {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_millis(400),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        let text = err.to_string();
+        assert!(
+            text.contains("cannot resolve slow.example.test within "),
+            "{text}"
+        );
+        assert!(text.ends_with("or raise --timeout"), "{text}");
     }
 
     #[test]
