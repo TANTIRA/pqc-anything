@@ -8,6 +8,12 @@ use std::collections::HashMap;
 use tree_sitter::Node;
 
 pub fn extract(source: &[u8]) -> SourceFacts {
+    extract_with(source, &[])
+}
+
+/// As `extract`, with `globals` (the project's global usings) as `using` namespaces after the
+/// file's own.
+pub fn extract_with(source: &[u8], globals: &[String]) -> SourceFacts {
     let Some(tree) = super::parse(tree_sitter_c_sharp::LANGUAGE.into(), source) else {
         return SourceFacts {
             partial: true,
@@ -28,10 +34,46 @@ pub fn extract(source: &[u8]) -> SourceFacts {
         },
     };
     ex.usings(root, 0);
+    for g in globals {
+        if !ex.namespaces.contains(g) {
+            ex.namespaces.push(g.clone());
+        }
+    }
     ex.walk(root, &None, None, 0);
     ex.facts.too_deep = ex.too_deep.get();
     ex.facts.partial |= ex.facts.too_deep;
     ex.facts
+}
+
+/// Namespaces a project brings into every C# file: `global using N;` in a `.cs` file and
+/// `<Using Include="N" />` in a `.csproj`. SDK implicit usings are not added: none of them is a
+/// cryptography namespace.
+// shortcut: plain namespaces read as text, not `global using static`, aliases or `Static`/`Alias`
+// items; upgrade when a rule needs a type brought by one of those.
+pub fn global_usings(path: &str, text: &str) -> Vec<String> {
+    if path.ends_with(".csproj") {
+        return text
+            .split("<Using ")
+            .skip(1)
+            .filter_map(|item| {
+                let item = &item[..item.find('>')?];
+                if item.contains("Alias=") || item.contains("Static=\"true\"") {
+                    return None;
+                }
+                let v = item.split_once("Include=\"")?.1.split_once('"')?.0;
+                Some(v.trim().to_string())
+            })
+            .collect();
+    }
+    text.lines()
+        .filter_map(|l| {
+            let n = l.trim().strip_prefix("global using ")?.trim();
+            let n = n.strip_suffix(';')?.trim();
+            let n = n.strip_prefix("global::").unwrap_or(n);
+            let plain = !n.is_empty() && !n.starts_with("static ") && !n.contains('=');
+            plain.then(|| n.to_string())
+        })
+        .collect()
 }
 
 struct Ex<'a> {
@@ -386,6 +428,7 @@ impl<'a> Ex<'a> {
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use super::global_usings;
 
     const SRC: &str = r#"using System;
 using System.Security.Cryptography;
@@ -418,6 +461,24 @@ class Keys
             .find(|u| u.kind == UseKind::Call && u.symbol == sym)
             .unwrap_or_else(|| panic!("no call {sym}: {:#?}", f.uses))
             .clone()
+    }
+
+    #[test]
+    fn global_usings_are_read_from_cs_and_csproj() {
+        let cs = "global using System;\nglobal using global::System.Security.Cryptography;\n\
+                  global using static System.Math;\nglobal using H = System.Security.Cryptography.SHA1;\n\
+                  using System.Text;\n";
+        assert_eq!(
+            global_usings("G.cs", cs),
+            ["System", "System.Security.Cryptography"]
+        );
+        let proj = r#"<ItemGroup><Using Include="System.Security.Cryptography" />
+            <Using Include="System.Math" Static="true" /><Using Include="X.Y" Alias="Z" />
+            <Using Remove="System.Linq" /></ItemGroup>"#;
+        assert_eq!(
+            global_usings("A.csproj", proj),
+            ["System.Security.Cryptography"]
+        );
     }
 
     #[test]

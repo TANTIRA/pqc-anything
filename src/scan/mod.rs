@@ -98,6 +98,28 @@ const PRIMITIVES: [Primitive; 6] = [
 const BY_HAND: &str = "a review by hand, or a witness or probe that observes the running service";
 
 /// Adds `path` to the entry `what`, which is made on first use.
+/// The global usings of every `.cs` and `.csproj` file in the tree, first seen first.
+fn csharp_global_usings(tree: &dyn Tree) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for e in tree.entries() {
+        let p = e.path.as_str();
+        if !(p.ends_with(".cs") || p.ends_with(".csproj"))
+            || p.starts_with(".pqc-anything/")
+            || e.size > SIZE_CAP
+            || !matches!(e.kind, EntryKind::File | EntryKind::LinkInside)
+        {
+            continue;
+        }
+        let Ok(bytes) = tree.read(p) else { continue };
+        for n in crate::lang::csharp::global_usings(p, &String::from_utf8_lossy(&bytes)) {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
 fn note(list: &mut Vec<NotAssessed>, what: impl Into<String>, path: &str, closes_with: &str) {
     let what = what.into();
     match list.iter_mut().find(|n| n.what == what) {
@@ -208,6 +230,7 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
     // Files read by a rule (steps 3 to 7): a `doc` glob does not make their findings docs.
     let mut ruled: HashSet<String> = HashSet::new();
     let mut go_tls = false;
+    let cs_globals = csharp_global_usings(tree);
     for e in tree.entries() {
         let p = e.path.as_str();
         if p.starts_with(".pqc-anything/") {
@@ -363,7 +386,10 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
             }
             findings.extend(out.findings);
         } else if let Some(lang) = lang_of(p) {
-            let facts = extract(lang, &bytes);
+            let facts = match lang {
+                Lang::CSharp => crate::lang::csharp::extract_with(&bytes, &cs_globals),
+                _ => extract(lang, &bytes),
+            };
             let src =
                 source::source_findings(p, lang, &facts, &rules, ont, groups::GO_GROUP_FIELDS);
             let mut claimed = src.claimed_strings;

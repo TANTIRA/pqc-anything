@@ -173,6 +173,18 @@ fn csharp_positive_and_negative() {
     assert_clean("csharp/negative", "C#", ".cs");
 }
 
+/// `global using` in any `.cs` file and `<Using Include>` in a `.csproj` reach every C# file.
+#[test]
+fn csharp_global_usings_reach_every_file() {
+    let t = fixture("csharp/global");
+    assert_eq!(
+        rules_found(t.path()),
+        found(&[("csharp-rsa-create", 7), ("csharp-md5", 8)])
+    );
+    let t = fixture("csharp/csproj");
+    assert_eq!(rules_found(t.path()), found(&[("csharp-md5", 5)]));
+}
+
 /// Every `// expect: <rule>` label under `dir` as (path relative to `dir`, line, rule).
 fn labels(dir: &Path, base: &Path, out: &mut Vec<(String, u32, String)>) {
     for e in std::fs::read_dir(dir).unwrap() {
