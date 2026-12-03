@@ -11,7 +11,12 @@ The owner compared PQC Anything with two open-source tools, `pqcutils`
 Anything to have their capabilities at general-availability grade, and to
 keep what makes it different: it judges whether a migration really happened.
 
-## The eleven capabilities
+The owner's measure is **public use, not an MVP**: a person who has never
+seen this repository can install the tool, run it on their own system, read
+its output, and trust what it says. A capability that does not serve that
+measure is left out, even when another tool has it.
+
+## The capabilities
 
 Each capability is done when its exit test passes in `cargo test`, on a
 fixture or on a server that the test starts on the loopback address. No test
@@ -24,15 +29,27 @@ may need the public network.
 | 3 | TLS and SSH, target list, concurrent | `probe --ssh`, `--jobs <n>` | 2 | An SSH server on loopback is read from its key-exchange message. A run with `--jobs 8` gives the same output as `--jobs 1`. One dead host does not stop the run. |
 | 4 | PCAP analysis | `pcap <file>` | 3 | A committed capture with a hybrid TLS session, a classical TLS session and an SSH session gives the right group for each. A cut-off or malformed capture is an error or a not-assessed entry, never a crash. |
 | 5 | CBOM | `--cbom` on `scan`, `probe`, `pcap` | 4 | Output validates against the CycloneDX 1.7 JSON schema, which is committed as a fixture. |
-| 6 | SARIF and OpenVEX | `--sarif`, `--vex` | 4 | Output validates against the SARIF 2.1.0 schema and the OpenVEX 0.2.0 schema, both committed as fixtures. |
+| 6 | SARIF | `--sarif` on `scan` | 4 | Output validates against the SARIF 2.1.0 schema, which is committed as a fixture. GitHub code scanning accepts the file in this repository's own CI. |
 | 7 | CI gate | `gate`, `check`, a GitHub Action | 5 | The adversarial fixtures in the MVP design all fail to reach `allow`. The Action runs in this repository's own CI. |
 | 8 | Find, measure, migrate, verify | `scan`, `plan`, `probe`, `gate` | 5 | One end-to-end test: scan a fixture, plan one finding, apply a prepared change, gate says `allow`, probe says `live`. |
-| 9 | Fourteen languages | `scan` | 6 | Each language has a rule file, a positive fixture and a negative fixture. Recall on the labelled corpus is printed by a test. |
-| 10 | Thirty-six configuration detectors | `scan` | 6 | Each detector has a positive fixture and a negative fixture. The list of detectors is printed by `scan --list-rules`. |
-| 11 | Codemods and fixes through an LLM | `fix` | 7 | A codemod turns a fixture into its expected file. An LLM fix is tested against a fake model server on loopback. A fix that the gate rejects is never written. |
+| 9 | More languages | `scan` | 6 | Syntax rules for Java, C/C++ and C#, as the MVP design requires for general availability. Each has a rule file, a positive fixture and a negative fixture. Recall on the labelled corpus is printed by a test. |
+| 10 | More configuration rule packs | `scan` | 6 | Kubernetes Ingress, cert-manager, and Terraform for TLS policies and KMS key specs: the packs whose result `probe` or `gate` can observe. Each has a positive fixture and a negative fixture. `scan --list-rules` prints every rule. |
+| 11 | Codemods | `fix` | 7 | A codemod turns a fixture into its expected file. A fix that `check` rejects is never written. |
 
-Plan 8 is hardening for general availability: Linux and Windows in CI,
-release binaries, the recall number, and one review by an outside party.
+Plan 8 makes the tool fit for public use. It is done when all of these hold:
+
+- CI builds and tests on Linux, macOS and Windows.
+- A tagged release builds binaries for those three platforms, with
+  checksums, from a workflow in this repository. The owner makes the tag.
+- A person can install with one documented command and run `scan` and
+  `probe` from the README alone. A test runs every command in the README.
+- Every error message says what was wrong and what to do. No panic reaches
+  the user: a fuzz-style test feeds each parser malformed input.
+- JSON output carries a schema version, and the schema is documented.
+- `SECURITY.md` says how to report a problem. `CHANGELOG.md` exists.
+- The recall number on the labelled corpus is published.
+- One review by an outside party who tries to cheat the gate. This item
+  waits for the owner.
 
 ## Decisions
 
@@ -45,21 +62,22 @@ decision is how to add it without losing the referee.
    and changes the working tree only with `--write`. `gate` judges a change
    made by `fix` exactly as it judges any other change. A fix is not
    evidence of a migration.
-2. **Only `fix --llm` calls a model.** The MVP design says the tool makes no
-   LLM calls. That stays true for every other command, and for `fix`
-   without `--llm`. The key comes from an environment variable that the
-   owner sets. The tool sends only the lines a rule matched and the lines
-   around them, after it removes literals that look like key material. The
-   model proposes a patch; the tool applies it only if `check` passes on the
-   result.
+2. **No command calls a model.** The MVP design says the tool makes no LLM
+   calls, and that stays true. `fix` has deterministic codemods only. The
+   user of this tool is already a coding agent; a model client inside the
+   tool would repeat that agent's work and would need a key and a network
+   connection.
 3. **SSH probing moves from Release 3 to Plan 2.** The owner asked for it
    now.
 4. **`probe` still contacts only listed endpoints.** A target file is a
    list. Address ranges and wildcards are refused. The tool does not
    discover hosts.
-5. **Languages beyond the seven with syntax rules get text rules.** Their
-   findings are marked `screened`, which ranks below a syntax finding. The
-   report says which kind each finding is.
+5. **Coverage follows what can be observed, not a count.** The first
+   request named fourteen languages, thirty-six detectors and OpenVEX,
+   which are the numbers of another tool. They are left out. A language or
+   a rule pack is added when its result can be observed by `probe` or
+   `gate`, or when a user asks for it. OpenVEX states the status of a
+   numbered vulnerability; a quantum-vulnerable algorithm is not one.
 6. **Mechanisms that the MVP design removed stay removed.** No reading of
    symbols from built binaries, no runtime shims, no call-graph rule, no
    automatic "replaced".
