@@ -137,13 +137,13 @@ fn already_offers_pqc(f: &Finding) -> Result<bool, String> {
     }
 }
 
-/// The group to add, or Err naming the minimum; Ok(None) when the list holds it already.
+/// The group to add, or Err naming the minimum; Err when the list holds it already, which is no fix: the finding is open.
 fn pick(
     c: Codemod,
     list: &str,
     sep: &str,
     cx: &Context,
-) -> Result<Option<(&'static str, &'static str)>, String> {
+) -> Result<(&'static str, &'static str), String> {
     let Some((written, ont_name)) = group_for(c, cx.ont, cx.min_category) else {
         return Err(format!(
             "no post-quantum group this codemod can add reaches the minimum category {}",
@@ -153,7 +153,12 @@ fn pick(
     let held = list
         .split(sep)
         .any(|g| cx.ont.algorithm(g).is_some_and(|a| a.name == ont_name));
-    Ok((!held).then_some((written, ont_name)))
+    if held {
+        return Err(format!(
+            "the list already offers {ont_name} and the policy does not count it (a hybrid group under `hybrid: ask`, or below the minimum category): decide by hand"
+        ));
+    }
+    Ok((written, ont_name))
 }
 
 /// The directive on the finding's line whose setting name is `finding.matched` and whose list as
@@ -203,9 +208,7 @@ fn nginx_groups(
     if list.contains('/') || list.split(':').any(|g| g.starts_with(['*', '?', '-'])) {
         return Err("the list uses the OpenSSL 3.5 tuple syntax: edit it by hand".to_string());
     }
-    let Some((written, ont_name)) = pick(Codemod::NginxGroups, list, ":", cx)? else {
-        return Ok(None);
-    };
+    let (written, ont_name) = pick(Codemod::NginxGroups, list, ":", cx)?;
     let span = &spans[k];
     let raw = &text[span.clone()];
     let at = match raw.chars().next() {
@@ -259,9 +262,7 @@ fn sshd_kex(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Optio
             f.line
         ));
     };
-    let Some((written, ont_name)) = pick(Codemod::SshdKex, &e.value, ",", cx)? else {
-        return Ok(None);
-    };
+    let (written, ont_name) = pick(Codemod::SshdKex, &e.value, ",", cx)?;
     Ok(Some(Edit {
         at: e.span.start,
         insert: format!("{written},"),
@@ -269,9 +270,9 @@ fn sshd_kex(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Optio
     }))
 }
 
-fn dir_of(path: &str) -> &str {
 const NOT_UTF8: &str = "the file is not UTF-8: edit it by hand";
 
+fn dir_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
@@ -341,9 +342,7 @@ fn go_curves(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Opti
             ));
         }
     };
-    let Some((written, ont_name)) = pick(Codemod::GoCurvePreferences, source, ", ", cx)? else {
-        return Ok(None);
-    };
+    let (written, ont_name) = pick(Codemod::GoCurvePreferences, source, ", ", cx)?;
     if !toolchain_knows(cx, "stack-go", &f.path) {
         return Err(format!(
             "the Go toolchain may not know tls.{written}: raise the `go` directive in go.mod to 1.24 first"
@@ -433,9 +432,7 @@ fn node_ecdh_curve(
             ),
         });
     };
-    let Some((written, ont_name)) = pick(Codemod::NodeEcdhCurve, source, ":", cx)? else {
-        return Ok(None);
-    };
+    let (written, ont_name) = pick(Codemod::NodeEcdhCurve, source, ":", cx)?;
     if !toolchain_knows(cx, "stack-node", &f.path) {
         return Err(format!(
             "Node may not know {written}: raise Node to 22.20 or 24.5 (or newer) first, and say so in .nvmrc, engines.node or the Dockerfile"

@@ -82,6 +82,55 @@ fn a_bom_file_keeps_its_bom_and_differs_only_by_the_insertion() {
     );
 }
 
+/// The scan runs under cnsa-2.0 (`hybrid: ask`), which does not count a hybrid group; the codemod
+/// asks for the group of the lower minimum, which the list holds already.
+fn held_under_ask(path: &str, text: &str, rule: &str) -> Result<Option<String>, String> {
+    let td = tempfile::tempdir().unwrap();
+    for (p, t) in [
+        (
+            ".pqc-anything/config.yaml",
+            "policy: cnsa-2.0\nassets:\n  - name: web\n    paths: [\"**\"]\n",
+        ),
+        (path, text),
+    ] {
+        let f = td.path().join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, t).unwrap();
+    }
+    let (r, control) = scan_dir(td.path());
+    let f = capability(&r, rule);
+    let cx = Context {
+        scan: &r,
+        ont: &control.ontology,
+        min_category: 3,
+    };
+    edit(codemod_for(f).unwrap(), f, text, &cx).map(|e| e.map(|e| apply(text, &e)))
+}
+
+#[test]
+fn a_list_that_holds_the_group_but_is_still_open_is_refused() {
+    let e = held_under_ask(
+        "deploy/nginx.conf",
+        "ssl_ecdh_curve X25519MLKEM768:X25519;",
+        "tls-groups",
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("already offers X25519MLKEM768") && e.contains("policy"),
+        "{e}"
+    );
+    let e = held_under_ask(
+        "etc/ssh/sshd_config",
+        "KexAlgorithms mlkem768x25519-sha256,curve25519-sha256\n",
+        "ssh-kex",
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("already offers mlkem768x25519-sha256") && e.contains("policy"),
+        "{e}"
+    );
+}
+
 fn nginx(directive: &str) -> Result<Option<String>, String> {
     edit_text("deploy/nginx.conf", directive, "tls-groups", 3)
 }
