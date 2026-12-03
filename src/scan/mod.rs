@@ -389,10 +389,17 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
                     .any(|u| u.symbol == m || u.symbol.starts_with(&format!("{m}.")))
             };
             go_tls |= lang == Lang::Go && uses("crypto/tls");
-            if facts.partial {
+            if facts.too_deep {
                 note(
                     &mut na,
-                    "partly parsed (nested too deep): the rest is not read",
+                    "partly parsed (nested too deep): code nested past the depth limit is not read",
+                    p,
+                    BY_HAND,
+                );
+            } else if facts.partial {
+                note(
+                    &mut na,
+                    "partly parsed (syntax the parser does not read, such as a macro or a syntax error): uses near it may be missed",
                     p,
                     BY_HAND,
                 );

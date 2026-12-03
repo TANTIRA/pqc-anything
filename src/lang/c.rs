@@ -132,6 +132,7 @@ impl<'a> Ex<'a> {
     fn walk(&mut self, n: Node, func: &Option<String>, in_use: Option<usize>, d: u32) {
         if d > MAX_DEPTH {
             self.facts.partial = true;
+            self.facts.too_deep = true;
             return;
         }
         match n.kind() {

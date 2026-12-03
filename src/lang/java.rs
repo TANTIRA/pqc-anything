@@ -58,7 +58,8 @@ pub fn extract(source: &[u8]) -> SourceFacts {
         .filter_map(|(k, v)| Some((k, v?)))
         .collect();
     ex.walk(root, &None, None, 0);
-    ex.facts.partial |= ex.too_deep.get();
+    ex.facts.too_deep = ex.too_deep.get();
+    ex.facts.partial |= ex.facts.too_deep;
     ex.facts
 }
 

@@ -112,7 +112,11 @@ pub struct SourceFacts {
     pub fields: Vec<Field>,
     pub strings: Vec<StrLit>,
     pub directives: Vec<(String, u32)>,
+    /// Some of the file is not read: syntax the parser does not read, or nesting past `MAX_DEPTH`.
     pub partial: bool,
+    /// The walk stopped at `MAX_DEPTH` somewhere; `partial` without it means a syntax the parser
+    /// does not read (a macro, a syntax error).
+    pub too_deep: bool,
 }
 
 pub fn lang_of(path: &str) -> Option<Lang> {

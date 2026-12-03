@@ -242,3 +242,49 @@ fn recall_on_the_labelled_corpus() {
     println!("recall total: {found_all}/{labelled_all} ({pct:.1}%)");
     assert!(pct >= 95.0, "recall {pct:.1}% is below 95%");
 }
+
+/// A file the parser reads only in part says why: syntax it does not read (findings after it are
+/// still reported) or nesting past the depth limit.
+#[test]
+fn a_partly_parsed_file_says_why() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(
+        t.path().join("macro.c"),
+        "#include <openssl/evp.h>\nstatic int OPENSSL_UNUSED helper(void);\nconst EVP_MD *m(void) { return EVP_md5(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        t.path().join("deep.c"),
+        format!("int x = 1{};\n", "+1".repeat(20_000)),
+    )
+    .unwrap();
+    let v = scan_json(t.path());
+    assert!(
+        findings(&v)
+            .iter()
+            .any(|f| f["rule"] == "c-md5" && f["path"] == "macro.c" && f["line"] == 3),
+        "{:#}",
+        v["findings"]
+    );
+    let notes = v["not_assessed"].as_array().unwrap();
+    let paths = |prefix: &str| -> Vec<String> {
+        notes
+            .iter()
+            .filter(|n| n["what"].as_str().unwrap().starts_with(prefix))
+            .flat_map(|n| n["paths"].as_array().unwrap().clone())
+            .map(|p| p.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(paths("partly parsed (syntax"), ["macro.c"], "{notes:#?}");
+    assert_eq!(
+        paths("partly parsed (nested too deep)"),
+        ["deep.c"],
+        "{notes:#?}"
+    );
+    assert!(
+        !v["not_assessed"]
+            .to_string()
+            .contains("the rest is not read"),
+        "{notes:#?}"
+    );
+}
