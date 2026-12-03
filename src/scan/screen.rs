@@ -85,6 +85,8 @@ struct Node {
     next: Vec<(char, usize)>,
     /// Index into `Words::algorithms`, and whether the word ends in `*`.
     accept: Option<(usize, bool)>,
+    /// For a `screen_exact_case` entry: the word as written, separators dropped.
+    exact: Option<Vec<char>>,
 }
 
 /// A trie over the word list, with case and the separators `-` and `_` dropped.
@@ -106,7 +108,10 @@ impl<'a> Words<'a> {
         };
         for (i, a) in algorithms.iter().enumerate() {
             for n in std::iter::once(&a.name).chain(&a.aliases) {
-                w.insert(n, i);
+                let end = w.insert(n, i);
+                if a.screen_exact_case {
+                    w.nodes[end].exact = Some(n.chars().filter(|&c| !is_sep(c)).collect());
+                }
             }
         }
         for (word, name) in EXTRA_WORDS {
@@ -117,7 +122,8 @@ impl<'a> Words<'a> {
         w
     }
 
-    fn insert(&mut self, word: &str, algorithm: usize) {
+    /// Returns the node where the word ends.
+    fn insert(&mut self, word: &str, algorithm: usize) -> usize {
         let (word, star) = word.strip_suffix('*').map_or((word, false), |w| (w, true));
         let mut at = 0;
         for c in word.chars().filter(|&c| !is_sep(c)) {
@@ -133,6 +139,7 @@ impl<'a> Words<'a> {
             };
         }
         self.nodes[at].accept = Some((algorithm, star));
+        at
     }
 
     fn child(&self, node: usize, c: char) -> Option<usize> {
@@ -154,7 +161,10 @@ impl<'a> Words<'a> {
                 break;
             };
             (node, j) = (n, k + 1);
-            if let Some((a, star)) = self.nodes[node].accept {
+            let as_written = |e: &Vec<char>| c[i..j].iter().filter(|&&x| !is_sep(x)).eq(e);
+            if let Some((a, star)) = self.nodes[node].accept
+                && self.nodes[node].exact.as_ref().is_none_or(as_written)
+            {
                 let end = if star {
                     j + c[j..].iter().take_while(|x| x.is_alphanumeric()).count()
                 } else {
@@ -258,6 +268,47 @@ mod tests {
 
     fn screen(text: &str) -> Vec<Finding> {
         screen_text("a.yaml", text, &Ontology::embedded())
+    }
+
+    fn algs(text: &str) -> Vec<String> {
+        screen(text)
+            .into_iter()
+            .filter_map(|f| f.algorithm)
+            .collect()
+    }
+
+    #[test]
+    fn ordinary_words_match_only_in_the_case_written() {
+        assert!(algs("Liste des utilisateurs").is_empty());
+        assert_eq!(
+            algs("{\"title\": \"Liste des utilisateurs\"}"),
+            Vec::<String>::new()
+        );
+        assert_eq!(algs("cipher: DES"), ["DES"]);
+        assert!(algs("lms").is_empty());
+        assert_eq!(algs("LMS"), ["LMS"]);
+        assert!(algs("hss").is_empty());
+        assert_eq!(algs("HSS"), ["HSS"]);
+        // other names keep matching in any case
+        assert_eq!(algs("rsa and Md5"), ["RSA", "MD5"]);
+        // a source rule is not the screen: it still reads the call
+        use crate::lang::extract;
+        use crate::rules::{Lang, load_rules};
+        use crate::scan::source::source_findings;
+        let ont = Ontology::embedded();
+        let facts = extract(
+            Lang::Go,
+            b"package a\nimport \"crypto/des\"\nfunc f() { des.NewCipher(k) }\n",
+        );
+        let rules = load_rules(&[], &ont).unwrap();
+        let r = source_findings("a.go", Lang::Go, &facts, &rules, &ont, &[]);
+        assert!(
+            r.findings
+                .iter()
+                .any(|f| f.algorithm.as_deref() == Some("DES")),
+            "{:?}",
+            r.findings
+        );
     }
     fn names(f: &[Finding]) -> Vec<&str> {
         f.iter().map(|f| f.matched.as_str()).collect()
