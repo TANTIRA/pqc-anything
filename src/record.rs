@@ -366,6 +366,24 @@ mod tests {
     }
 
     #[test]
+    fn an_nginx_asset_with_an_ssl_ciphers_finding_and_endpoints_is_live() {
+        use crate::ontology::Ontology;
+        use crate::scan::config_packs::nginx_findings;
+        let o = Ontology::embedded();
+        let mut web = asset("web");
+        web.endpoints = vec![ep("a:443", Some(Posture::PqPreferred))];
+        let mut c = Control::defaults();
+        c.assets = vec![web.clone()];
+        let conf = "server {\n  ssl_ciphers ECDHE-RSA-AES128-GCM-SHA256;\n}\n";
+        let mut all = nginx_findings("src/nginx.conf", conf, &o, o.policy("nist").unwrap(), 1);
+        all.iter_mut().for_each(|f| classify(f, &c, "2026-12-03"));
+        let kx = Dimension::KeyExchange;
+        assert!(in_scope(&web, kx.clone(), &all), "{all:?}");
+        let r = recorded(&web, kx, &all, "2026-12-03");
+        assert_eq!((r.posture, r.live), (Posture::PqPreferred, true));
+    }
+
+    #[test]
     fn transitional() {
         let mut c = Control::defaults();
         let mut a = asset("a");

@@ -11,9 +11,8 @@ pub const GO_GROUP_FIELDS: &[&str] = &["crypto/tls.Config.CurvePreferences"];
 pub(super) const TLS_LISTENER: &[Observer] = &[Observer::Handshake, Observer::TlsProbe];
 /// An sshd's settings: only an SSH probe sees them.
 pub(super) const SSH_SERVER: &[Observer] = &[Observer::SshProbe];
-/// A list in source may set up a TLS client (a `client` witness) or a listener (`handshake`,
-/// TLS probe). The reader cannot tell which, so it names neither.
-const SOURCE_LIST: &[Observer] = &[];
+/// A source list sets up a client or a listener; the reader cannot tell which, so no TLS probe.
+const SOURCE_LIST: &[Observer] = &[Observer::Handshake, Observer::Client];
 
 /// `PqOn` when the first group counts as PQC, `PqAvailable` when a later one does. A name that
 /// is not a literal (empty, or a `$` or `{` variable) makes the whole list `Unknown`.
@@ -289,8 +288,8 @@ mod tests {
         );
         assert_eq!(f[0].matched, "CurvePreferences");
         assert_eq!(f[0].function.as_deref(), Some("s"));
-        // A tls.Config may be a client's or a server's: no observer is named for it.
-        assert!(f[0].observers.is_empty());
+        // A tls.Config may be a client's or a server's: never a TLS probe.
+        assert_eq!(f[0].observers, [Observer::Handshake, Observer::Client]);
         let f = run(
             Lang::Go,
             "package k\nimport \"crypto/tls\"\nvar c = tls.Config{MaxVersion: tls.VersionTLS12}",

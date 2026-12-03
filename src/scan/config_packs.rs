@@ -158,9 +158,18 @@ pub fn nginx_findings(
                 continue;
             }
             // No pack rule reads this directive: the word matcher does, so nothing is skipped.
-            [_, args @ ..] => {
+            [name, args @ ..] => {
                 let hits = words.screen(path, &args.join(" "), d.line, at.function.as_deref());
-                out.extend(hits.into_iter().map(|f| config_use(f, "nginx-config")));
+                // `ssl_*` sets up nginx's listener; under `proxy_ssl_*` and the like it is a client.
+                let observers = if name.starts_with("ssl_") {
+                    TLS_LISTENER
+                } else {
+                    &[]
+                };
+                out.extend(hits.into_iter().map(|f| Finding {
+                    observers: observers.to_vec(),
+                    ..config_use(f, "nginx-config")
+                }));
                 continue;
             }
             [] => continue,
@@ -383,6 +392,14 @@ mod tests {
                 .all(|f| f.kind == Kind::LegacyUse && f.evidence == Evidence::Config)
         );
         assert_eq!(f[0].function.as_deref(), Some("server a"));
+        // nginx serves with `ssl_*`; with `proxy_ssl_*` it is the client, which no probe sees.
+        assert!(
+            f.iter()
+                .all(|x| x.observers == [Observer::Handshake, Observer::TlsProbe])
+        );
+        let f = nginx("proxy_ssl_ciphers ECDHE-RSA-AES128-GCM-SHA256;");
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert!(f.iter().all(|x| x.observers.is_empty()));
         assert!(nginx("listen 443 ssl;\nroot /var/www;").is_empty());
         assert!(ssh("PermitRootLogin no\nPort 22").is_empty());
         // A directive a pack rule reads is not screened again.
