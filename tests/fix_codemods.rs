@@ -65,6 +65,23 @@ fn edit_text(path: &str, text: &str, rule: &str, min: u8) -> Result<Option<Strin
     edit(c, f, text, &cx).map(|e| e.map(|e| apply(text, &e)))
 }
 
+#[test]
+fn a_bom_file_keeps_its_bom_and_differs_only_by_the_insertion() {
+    let text = "\u{feff}ssl_ecdh_curve X25519;\r\n";
+    let got = edit_text("deploy/nginx.conf", text, "tls-groups", 3)
+        .unwrap()
+        .unwrap();
+    assert_eq!(got, "\u{feff}ssl_ecdh_curve X25519MLKEM768:X25519;\r\n");
+    let text = "\u{feff}KexAlgorithms curve25519-sha256\n";
+    let got = edit_text("etc/ssh/sshd_config", text, "ssh-kex", 3)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        got,
+        "\u{feff}KexAlgorithms mlkem768x25519-sha256,curve25519-sha256\n"
+    );
+}
+
 fn nginx(directive: &str) -> Result<Option<String>, String> {
     edit_text("deploy/nginx.conf", directive, "tls-groups", 3)
 }

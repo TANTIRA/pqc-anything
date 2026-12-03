@@ -7,7 +7,9 @@ use crate::model::{CapabilityValue, Finding, Kind};
 use crate::ontology::Ontology;
 use crate::rules::Lang;
 use crate::scan::ScanResult;
-use crate::scan::config_packs::{Directive, is_nginx, is_sshd, nginx_directives, sshd_entries};
+use crate::scan::config_packs::{
+    Directive, is_nginx, is_sshd, nginx_directives_in_file, sshd_entries_in_file,
+};
 use crate::scan::groups::NODE_TLS_CALLS;
 use serde::Serialize;
 
@@ -158,7 +160,7 @@ fn pick(
 /// written is `source`: its words and their spans. Exactly one must match.
 fn nginx_place(f: &Finding, text: &str, source: &str) -> Result<(usize, Directive), String> {
     let k = f.matched.split(' ').count();
-    let (directives, _, _) = nginx_directives(text);
+    let (directives, _, _) = nginx_directives_in_file(text.as_bytes()).ok_or(NOT_UTF8)?;
     let mut hits: Vec<_> = directives
         .into_iter()
         .filter(|d| {
@@ -244,7 +246,8 @@ fn sshd_kex(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Optio
     if already_offers_pqc(f)? {
         return Ok(None);
     }
-    let hits: Vec<_> = sshd_entries(text)
+    let hits: Vec<_> = sshd_entries_in_file(text.as_bytes())
+        .ok_or(NOT_UTF8)?
         .into_iter()
         .filter(|e| {
             e.line == f.line && e.key.eq_ignore_ascii_case("KexAlgorithms") && e.value == source
@@ -267,6 +270,8 @@ fn sshd_kex(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Optio
 }
 
 fn dir_of(path: &str) -> &str {
+const NOT_UTF8: &str = "the file is not UTF-8: edit it by hand";
+
     path.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
