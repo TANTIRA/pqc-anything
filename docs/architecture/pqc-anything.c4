@@ -135,6 +135,7 @@ model {
   main -> report 'prints'
   main -> mcp 'mcp'
   mcp -> scan 'scan tool'
+  mcp -> probe 'probe tool'
   mcp -> record
   mcp -> tree
 
@@ -167,6 +168,7 @@ model {
   targets -> report
   report -> record
   report -> ontology
+  report -> probe 'probe rows'
   config -> ontology
   config -> tree
   ontology -> model

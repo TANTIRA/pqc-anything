@@ -14,8 +14,9 @@ what the change actually did and returns a verdict: **allow**, **ask** a
 human, or **deny**. When it cannot judge at all, it returns an **error**,
 never a silent pass.
 
-> **Status: early development.** `scan` is built, as a CLI command and as an
-> MCP tool. `probe`, `plan`, `check` and `gate` are designed and not built.
+> **Status: early development.** `scan` and `probe` are built, as CLI
+> commands and as MCP tools. `plan`, `check` and `gate` are designed and not
+> built.
 > Read the design in
 > [docs/superpowers/specs](docs/superpowers/specs/2026-12-03-pqc-anything-mvp-design.md).
 
@@ -65,8 +66,8 @@ skill that teaches the loop.
 ## Install the agent skill
 
 The skill teaches an agent the migration flow. It is ready now. The CLI is
-in development. Its `scan` command works, and the MCP server offers `scan`
-as a tool.
+in development. Its `scan` and `probe` commands work, and the MCP server
+offers both as tools.
 
 Any agent that the [skills CLI](https://www.skills.sh/docs/cli) supports
 (Claude Code, Codex, Cursor, GitHub Copilot, Gemini and others):
@@ -86,8 +87,8 @@ claude plugin install pqc-anything@pqc-anything
 ```
 
 The plugin also starts the MCP server as
-`pqc-anything mcp --root <project directory>`, so the `scan` tool scans the
-project that Claude Code has open. The plugin does not install the binary.
+`pqc-anything mcp --root <project directory>`, so the `scan` and `probe`
+tools work on the project that Claude Code has open. The plugin does not install the binary.
 Install it first from a clone of this repository (there is no crates.io
 release):
 
@@ -97,6 +98,121 @@ cargo install --path .
 
 To start the server yourself, run `pqc-anything mcp` in the repository to
 scan. It reads requests on stdin and writes replies on stdout.
+
+## Probe endpoints
+
+`probe` connects to TLS or SSH endpoints and reports what they really
+negotiate. It does not read your code. Run it in the project directory.
+
+### Which endpoints
+
+Type each endpoint as `host:port`. Write an IPv6 address in brackets, as
+`[v6]:port`, in quotes so that the shell does not read the brackets:
+
+```bash
+pqc-anything probe api.example.com:443 '[2001:db8::1]:8443'
+```
+
+To probe a longer list, give `--targets <file>`. The file has one address
+per line. A `#` starts a comment. The tool refuses ranges, CIDR blocks and
+wildcards, in the file and on the command line: you name every endpoint.
+
+Plain `pqc-anything probe`, with no endpoint and no `--targets`, probes the
+endpoints listed under the assets in `.pqc-anything/config.yaml`:
+
+```yaml
+assets:
+  - name: api-tls
+    endpoints:
+      - address: "api.example.com:443"
+        server_name: "api.example.com"   # optional
+        ca: "certs/internal-root.pem"    # optional
+        expect: { key_exchange: pq-preferred }
+```
+
+If no endpoint is typed, given in a file or listed in the config, the
+command stops with exit code 3 and says where to list them.
+
+### Options
+
+- `--ssh` reads the SSH key-exchange offer instead of TLS. It needs typed
+  endpoints or `--targets`, and you cannot use it with `--expect` or
+  `--ca`.
+- `--jobs N` probes N endpoints at once, from 1 to 64. The default is 4.
+- `--timeout MS` is the time limit for each connection step, in
+  milliseconds, from 100 to 120000. The default is 5000.
+- `--ca <file>` is a PEM file of CA certificates to trust for endpoints
+  that are not in `config.yaml`. An endpoint in `config.yaml` uses its own
+  `ca` file, if it has one. Otherwise the tool trusts the bundled web roots.
+- `--cbom <file>` also writes a CycloneDX 1.7 CBOM. The file must lie
+  outside the current directory.
+- `--json` prints JSON instead of text.
+- `--config <file>` reads a `config.yaml` kept outside the directory, and
+  `--as-of YYYY-MM-DD` sets the date for the expectations.
+
+### What the output means
+
+A TLS endpoint gets a posture for each of two dimensions: `key_exchange`
+and `signature`. An SSH endpoint gets one, for key exchange. A posture is
+one of four values, from weakest to strongest:
+
+| Posture | Meaning |
+|---|---|
+| `classical` | The endpoint does not accept post-quantum cryptography. |
+| `pq-offered` | It accepts post-quantum cryptography, but prefers the classical kind when the client offers both. |
+| `pq-preferred` | It accepts both kinds and chooses post-quantum cryptography when the client offers both. |
+| `pq-required` | It accepts only post-quantum cryptography. |
+
+The tool reads each posture from separate handshakes: one that offers only
+post-quantum algorithms, one that offers only classical ones, and one that
+offers both. An SSH server only lists what it accepts, so an SSH reading
+is never `pq-preferred`.
+
+An example against a local test server that offers X25519MLKEM768 and
+X25519, listed in `config.yaml` with the CA of that server:
+
+```
+$ pqc-anything probe --expect
+probe as of 2026-12-03, policy nist
+
+127.0.0.1:8443  tls  key_exchange pq-preferred  signature classical  lowest TLSv1.3
+  asset api-tls
+  key_exchange negotiated X25519MLKEM768 (X25519MLKEM768)  category 3
+  key_exchange offered X25519MLKEM768, SecP256r1MLKEM768, MLKEM768, MLKEM1024, x25519, secp256r1, secp384r1
+  key_exchange handshakes pqc, classical, pqc, pqc
+  signature negotiated ecdsa_secp256r1_sha256 (ECDSA)  category -
+  signature offered mldsa44, mldsa65, mldsa87, ecdsa_secp256r1_sha256, ecdsa_secp384r1_sha384, ecdsa_secp521r1_sha512, ed25519, rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512, rsa_pkcs1_sha256, rsa_pkcs1_sha384, rsa_pkcs1_sha512
+  signature handshakes refused, classical, classical, classical
+  chain ECDSA
+  note: versions below TLS 1.2 are not tested
+  expectation key_exchange pq-preferred: met
+  expectation signature classical: met
+  time 2026-12-03T21:12:20Z
+```
+
+### Expectations and exit codes
+
+`--expect` compares each TLS endpoint with the expectations in
+`config.yaml`. The exit codes are:
+
+- **0**: every endpoint was read, and, with `--expect`, every expectation
+  is met.
+- **1**: with `--expect`, an endpoint is below its expectation.
+- **3**: an endpoint could not be read, or the command could not run.
+
+When both 1 and 3 apply, the exit code is 1: a missed expectation is the
+more important result.
+
+### The MCP tool
+
+The MCP server offers `probe` as a tool. The tool takes no arguments, so
+the agent cannot choose what to contact. It reads `.pqc-anything/config.yaml`
+at the merge base of `HEAD` and the default branch (`git merge-base HEAD
+<default branch>`). The default branch is `origin/HEAD`, then `main`, then
+`master`. When `HEAD` is on the default branch, the merge base is `HEAD`
+itself. So a change on a work branch cannot add endpoints to the list. The
+result is marked `untrusted`, because the names and texts in it come from
+the network.
 
 ## Principles
 
