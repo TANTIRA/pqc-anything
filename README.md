@@ -106,11 +106,13 @@ scan. It reads requests on stdin and writes replies on stdout.
 `--commit REV`, in one commit. It prints text, or JSON with `--json`.
 
 - `--cbom <file>` also writes a CycloneDX 1.7 CBOM.
-- `--sarif <file>` also writes a SARIF 2.1.0 log, which GitHub code
-  scanning accepts. It has one result for each finding. A legacy use in a
-  product path is a `warning`, and an overdue finding is an `error`. Every
-  other finding is a `note`. What the scan could not assess appears as a
-  tool notification.
+- `--sarif <file>` also writes a SARIF 2.1.0 log for GitHub code
+  scanning. It has one result for each finding. A legacy use in a product
+  path is a `warning`, and an overdue finding in a product path is an
+  `error`. A waived finding, and every finding in a test, vendor or doc
+  path, is a `note`, as is every other kind of finding. What the scan could
+  not assess appears as a tool notification. Paths in the file are relative
+  to the scanned directory, so scan the repository root for code scanning.
 
 Both files must lie outside the scanned directory, because the tool never
 writes into the directory it reads. `--as-of YYYY-MM-DD` sets the date.

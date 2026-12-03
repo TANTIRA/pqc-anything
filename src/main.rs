@@ -287,7 +287,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         emit(&mut std::io::stdout(), &out)?;
         return Ok(ExitCode::SUCCESS);
     }
-    // Written after the CBOM, so that the flag changes only what is printed.
+    // Written after the CBOM and SARIF files, so that the flag changes only what is printed.
     let checked = check_targets(&r, &control, &as_of);
     add_not_assessed(&mut r, &control, &checked);
     if as_json {

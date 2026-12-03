@@ -74,6 +74,10 @@ fn mixed_validates_and_matches_the_findings() {
     let (s, v) = sarif_and_json(t.path(), "2026-12-03");
     validate_sarif(&s).unwrap_or_else(|e| panic!("{e:#?}"));
     assert_eq!(s["version"], "2.1.0");
+    assert_eq!(
+        s["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
     let driver = &s["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], "pqc-anything");
     assert_eq!(

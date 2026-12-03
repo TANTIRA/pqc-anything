@@ -31,9 +31,11 @@ fn kind_words(k: &Kind) -> &'static str {
 }
 
 fn level(f: &Finding) -> &'static str {
-    if f.labels.contains(&Label::Overdue) {
+    if f.path_class != PathClass::Product || f.labels.contains(&Label::Waived) {
+        "note"
+    } else if f.labels.contains(&Label::Overdue) {
         "error"
-    } else if f.kind == Kind::LegacyUse && f.path_class == PathClass::Product {
+    } else if f.kind == Kind::LegacyUse {
         "warning"
     } else {
         "note"
@@ -118,6 +120,29 @@ mod tests {
         assert_eq!(percent_encode("a b/é.py"), "a%20b/%C3%A9.py");
         assert_eq!(percent_encode("x-._~/y"), "x-._~/y");
         assert_eq!(percent_encode("a#b?c%d"), "a%23b%3Fc%25d");
+    }
+
+    fn lvl(kind: Kind, class: PathClass, labels: &[Label]) -> &'static str {
+        let mut f = blank(kind, Primitive::KeyEstablishment, Some("RSA"), "p");
+        f.path_class = class;
+        f.labels = labels.to_vec();
+        level(&f)
+    }
+
+    #[test]
+    fn levels_follow_waivers_and_path_class() {
+        use Label::{Overdue, Waived};
+        use PathClass::{Doc, Product, Test, Vendor};
+        let legacy = Kind::LegacyUse;
+        assert_eq!(lvl(legacy.clone(), Product, &[Overdue]), "error");
+        assert_eq!(lvl(legacy.clone(), Product, &[]), "warning");
+        assert_eq!(lvl(Kind::Dependency, Product, &[Overdue]), "error");
+        assert_eq!(lvl(legacy.clone(), Product, &[Overdue, Waived]), "note");
+        assert_eq!(lvl(legacy.clone(), Test, &[Overdue]), "note");
+        assert_eq!(lvl(legacy.clone(), Product, &[Waived]), "note");
+        assert_eq!(lvl(legacy.clone(), Vendor, &[]), "note");
+        assert_eq!(lvl(legacy.clone(), Doc, &[]), "note");
+        assert_eq!(lvl(Kind::PqcUse, Product, &[]), "note");
     }
 
     #[test]
