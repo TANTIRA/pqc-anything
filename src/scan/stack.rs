@@ -90,7 +90,7 @@ fn pick<'a>(rows: &'a [Row], v: Ver, variant: Option<&str>) -> Option<&'a Row> {
 }
 
 /// At most 200 characters, cut at a character boundary: the text comes from a scanned file.
-fn bound(s: &str) -> String {
+pub(super) fn bound(s: &str) -> String {
     s.chars().take(200).collect()
 }
 
@@ -507,13 +507,14 @@ fn dockerfile(cx: &Ctx, path: &str, text: &str) -> (Vec<Finding>, Vec<Setting>) 
     let (mut out, mut env) = (vec![], vec![]);
     let mut stages: HashMap<String, String> = HashMap::new();
     let mut last = None;
-    // Each instruction with the number of its first line. A comment line inside one is dropped.
+    // Each instruction with the number of its first line. As in Docker, comment lines and empty
+    // lines are removed before lines are joined: they neither start nor end a continuation.
     // shortcut: `\` is always the escape character; read `# escape=` if a repository needs it.
     let mut lines: Vec<(u32, String)> = vec![];
     let mut open = false;
     for (i, raw) in text.lines().enumerate() {
         let l = raw.trim();
-        if open && l.starts_with('#') {
+        if l.is_empty() || l.starts_with('#') {
             continue;
         }
         let (body, more) = l.strip_suffix('\\').map_or((l, false), |b| (b, true));
@@ -757,6 +758,18 @@ mod tests {
             "GODEBUG=tlsmlkem=0",
             "Dockerfile",
         );
+        // A commented-out block that ends in `\` does not swallow the next instruction.
+        off(
+            nist(&[
+                ("go.mod", "go 1.25\n"),
+                (
+                    "Dockerfile",
+                    "FROM scratch\n# RUN apt-get install \\\n#   openssh-server\nENV GODEBUG=tlsmlkem=0\n",
+                ),
+            ]),
+            "GODEBUG=tlsmlkem=0",
+            "Dockerfile",
+        );
         let header =
             "/*\nCopyright 2025 The Foo Authors.\n*/\n\n//go:debug tlsmlkem=0\npackage main\n";
         off(
@@ -936,6 +949,12 @@ mod tests {
         );
         let x = f.iter().find(|x| x.rule == "stack-openssh").unwrap();
         assert_eq!(x.line, 2);
+        // A comment line inside a continuation is dropped and the continuation goes on.
+        let f = nist(&[(
+            "Dockerfile",
+            "FROM scratch\nRUN apt-get install \\\n# note\n\nopenssh-server=1:9.6p1\n",
+        )]);
+        assert_eq!(one(&f, "stack-openssh").1, "openssh-server=1:9.6p1");
         let f = nist(&[("Dockerfile", "FROM scratch\nRUN apk add openssh-server\n")]);
         assert_eq!(f[0].rule, "stack-openssh");
         assert_eq!(f[0].observers, [crate::model::Observer::SshProbe]);

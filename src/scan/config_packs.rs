@@ -4,6 +4,7 @@ use crate::ontology::{Ontology, Policy};
 use crate::scan::Outcome;
 use crate::scan::groups::{At, SSH_SERVER, TLS_LISTENER, capability, list_findings};
 use crate::scan::screen::Words;
+use crate::scan::stack::bound;
 
 /// shortcut: blocks nested deeper than this stop the nginx read (findings so far are kept, a note
 /// says so); real configurations nest three or four levels, raise it if one needs more.
@@ -150,7 +151,10 @@ pub fn nginx_findings(
         };
         let w: Vec<&str> = d.words.iter().map(String::as_str).collect();
         if let ["include", pattern @ ..] = w.as_slice() {
-            unreadable.push(format!("include {}: not followed", pattern.join(" ")));
+            unreadable.push(format!(
+                "include {}: not followed",
+                bound(&pattern.join(" "))
+            ));
         }
         let (matched, list) = match w.as_slice() {
             ["ssl_ecdh_curve", "auto"] => continue, // the library default, not a list
@@ -224,7 +228,7 @@ pub fn sshd_findings(
         }
         let value = value.trim_matches(|c: char| c.is_whitespace() || c == '=' || c == '"');
         if key.eq_ignore_ascii_case("Include") {
-            unreadable.push(format!("{key} {value}: not followed"));
+            unreadable.push(format!("{key} {}: not followed", bound(value)));
         }
         let at = At {
             path,
@@ -389,6 +393,19 @@ mod tests {
         };
         assert_eq!(algs(ssh("Ciphers des-cbc\n")), ["DES"]);
         assert_eq!(algs(nginx("ssl_ciphers des-cbc3-sha;")), ["DES"]);
+    }
+
+    #[test]
+    fn a_long_include_pattern_is_cut() {
+        let o = Ontology::embedded();
+        let p = o.policy("nist").unwrap();
+        let long = "é".repeat(5000);
+        let n = nginx_findings("nginx.conf", &format!("include {long};"), &o, p, 1);
+        let s = sshd_findings("sshd_config", &format!("Include {long}\n"), &o, p, 1);
+        for u in [&n.unreadable[0], &s.unreadable[0]] {
+            assert!(u.chars().count() < 260, "{} chars", u.chars().count());
+            assert!(u.ends_with(": not followed"), "{u}");
+        }
     }
 
     #[test]

@@ -174,9 +174,13 @@ fn git_run(dir: &Path, args: &[&str], input: &[u8]) -> Result<std::process::Outp
         // Written from a thread: git answers while it reads, and a full pipe would block both.
         let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &input));
         let out = child.wait_with_output().context(NO_GIT)?;
-        writer
+        let written = writer
             .join()
-            .map_err(|_| anyhow::anyhow!("git input writer failed"))??;
+            .map_err(|_| anyhow::anyhow!("git input writer failed"))?;
+        // When git failed, its own message below says why; a broken pipe would not.
+        if out.status.success() {
+            written?;
+        }
         out
     };
     if !out.status.success() {
@@ -268,7 +272,9 @@ pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
             paths.push((path, class));
         }
     } else {
-        for item in walkdir::WalkDir::new(&root) {
+        // A `.git` directory is a repository's store, not files of the tree.
+        let walk = walkdir::WalkDir::new(&root).into_iter();
+        for item in walk.filter_entry(|e| !(e.file_type().is_dir() && e.file_name() == ".git")) {
             let item = match item {
                 Ok(i) => i,
                 Err(e) => {
@@ -828,6 +834,30 @@ mod tests {
         // No repository at all falls back to a walk.
         let plain = tempfile::tempdir().unwrap();
         assert!(!open_dir(plain.path()).unwrap().is_git());
+    }
+
+    #[test]
+    fn plain_walk_skips_git_directories() {
+        let td = tempfile::tempdir().unwrap();
+        let p = td.path();
+        fs::create_dir_all(p.join("inner/.git/objects")).unwrap();
+        fs::write(p.join("inner/.git/config"), "x").unwrap();
+        fs::write(p.join("inner/.git/objects/ab"), "x").unwrap();
+        fs::write(p.join("inner/a.go"), "a").unwrap();
+        let t = open_dir(p).unwrap();
+        assert!(!t.is_git());
+        assert_eq!(paths(t.as_ref()), ["inner/a.go"]);
+    }
+
+    #[test]
+    fn git_error_text_wins_over_a_failed_input_write() {
+        let plain = tempfile::tempdir().unwrap();
+        let input = vec![b'a'; 8 << 20];
+        let err = git_run(plain.path(), &["cat-file", "--batch"], &input).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("not a git repository"),
+            "{err:#}"
+        );
     }
 
     #[test]
