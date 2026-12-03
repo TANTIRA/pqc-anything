@@ -1,0 +1,11 @@
+{
+  "name": "pqc-anything",
+  "owner": { "name": "TANTIRA" },
+  "plugins": [
+    {
+      "name": "pqc-anything",
+      "source": "./",
+      "description": "A referee for post-quantum cryptography migrations done by coding agents."
+    }
+  ]
+}

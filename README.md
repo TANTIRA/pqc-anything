@@ -61,6 +61,28 @@ gate    compare a change with its base commit: allow / ask / deny
 One Rust binary, usable as a CLI, as an MCP server, and through an agent
 skill that teaches the loop.
 
+## Install the agent skill
+
+The skill teaches an agent the migration flow. It is ready now. The CLI is
+in development, and the MCP server is not built yet.
+
+Any agent that the [skills CLI](https://www.skills.sh/docs/cli) supports
+(Claude Code, Codex, Cursor, GitHub Copilot, Gemini and others):
+
+```bash
+npx skills add TANTIRA/pqc-anything
+```
+
+Claude Code, as a plugin:
+
+```bash
+claude plugin marketplace add TANTIRA/pqc-anything
+```
+
+```bash
+claude plugin install pqc-anything@pqc-anything
+```
+
 ## Principles
 
 - **A ratchet, not a wall.** New legacy cryptography and regressions are
