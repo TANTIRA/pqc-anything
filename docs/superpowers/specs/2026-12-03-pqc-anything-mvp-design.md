@@ -410,6 +410,15 @@ The **recorded posture** of an asset in a dimension is:
   posture, and every output says "capable, not observed live";
 - `classical` when neither exists.
 
+The reader of the code cannot tell a TLS client from a TLS listener. The
+owner of the asset says which it is. An asset that lists endpoints is a
+listener, and a group or protocol list set in its source code counts as
+visible to a TLS probe. An asset whose witness is of kind `client` is never
+`live`, even when it lists endpoints: declare a `client` witness for every
+asset that is a client. A certificate file in the repository is not taken
+to be the chain that a listener serves. Only the `file` witness reads it; a
+probe reads the served chain from the wire.
+
 An asset is **in scope** of a dimension when it holds, in a `product` path
 and with no valid waiver, one of these:
 
@@ -513,6 +522,12 @@ confirmed against upstream before it ships:
 | Other OpenSSL users (Python, nginx, Redis) | the base image pins OpenSSL 3.5 or newer | an explicit group or curve list with no PQC group |
 | OpenSSH server | the pinned OpenSSH version offers `mlkem768x25519-sha256` by default | an explicit `KexAlgorithms` list without it |
 
+In Go, `tlssecpmlkem=0` switches off only `SecP256r1MLKEM768` (category 3)
+and `SecP384r1MLKEM1024` (category 5). `X25519MLKEM768` (category 3) stays
+on. So this setting lowers the value only under a policy that allows
+hybrids and sets a minimum category above 3, where `SecP384r1MLKEM1024` was
+the one group that counted.
+
 Where the repository does not pin the stack, or the rule cannot decide, the
 value is `unknown`. A capability finding belongs to the asset whose paths
 contain the file it was read from, and is otherwise `unclassified`.
@@ -523,7 +538,11 @@ lock file is listed. It changes a verdict in one case only: a new direct
 dependency on a library that the ontology lists as bringing legacy key
 establishment or signatures (an SSH client, a JWT library that signs with
 RSA by default). Such a library can add legacy cryptography without naming
-any algorithm in the code.
+any algorithm in the code. `go.mod` names modules, not packages, so a Go
+dependency finding covers only an ontology entry that is a whole module. A
+package inside a larger module (an SSH package inside a general
+cryptography module) is found by the source rules where the code imports
+it.
 
 **Inventory imports** (Release 3). `scan --import <file>` merges findings
 from outside the repository: a CycloneDX CBOM or SBOM from another scanner,
@@ -1115,6 +1134,12 @@ policy, a configuration file, an endpoint, an approver, or a path outside
 the repository. Where a tool needs the configuration, it uses the one at
 the merge base with the default branch.
 
+In Release 1 the server offers `scan` only. It scans the directory given at
+start by `--root`, which the client's configuration sets to the project
+directory; a tool caller cannot change it. Until `gate` is built, `scan`
+over MCP reads the control files in the working tree, and its result says
+that it is advice and not authority.
+
 `skills/pqc-anything/SKILL.md` teaches the four-stage flow and names the
 three targets. Inside each stage the loop is the same: scan → for each
 finding in tier order: plan → if `agent`, add the new kind beside the old
@@ -1371,6 +1396,12 @@ it ships, or leaves it out:
 - That `pull-requests: read` is enough to read approving reviews, which
   organisation rule can require a workflow, and how a merge queue runs the
   gate job.
+- The list of Node calls that take TLS options (`tls.*`, `https.*`,
+  `http2.*`, `setSecureContext`), which was written from memory and misses
+  at least `https.Server`, `addContext` and `tls.createSecurePair`.
+- Where control files may come from when `--config` names a file: today
+  `rules/` and `waivers.yaml` are read from that file's directory. This
+  matters for the authority of `gate` and is decided with it.
 - That a later nginx `ssl_conf_command Groups` line overrides
   `ssl_ecdh_curve`, which the "second list" rule assumes.
 
