@@ -1,6 +1,7 @@
-//! The nginx and sshd configuration packs. Neither follows `include`.
+//! The nginx and sshd configuration packs. Neither follows `include`; each one leaves a note.
 use crate::model::{CapabilityValue, Evidence, Finding, Primitive};
 use crate::ontology::{Ontology, Policy};
+use crate::scan::Outcome;
 use crate::scan::groups::{At, SSH_SERVER, TLS_LISTENER, capability, list_findings};
 use crate::scan::screen::Words;
 
@@ -53,7 +54,10 @@ fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>) {
     let (mut words, mut word, mut line, mut start) = (vec![], None::<String>, 1, 1);
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
-        if !matches!(c, '#' | ';' | '{' | '}') && !c.is_whitespace() {
+        // As in nginx, `#` starts a comment only at the start of a word.
+        if (c == '#' && word.is_some())
+            || !(matches!(c, '#' | ';' | '{' | '}') || c.is_whitespace())
+        {
             if words.is_empty() && word.is_none() {
                 start = line;
             }
@@ -118,16 +122,16 @@ fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>) {
 
 /// `ssl_ecdh_curve` and `ssl_conf_command Groups` lists; `ssl_protocols` without TLS 1.3.
 /// Every other directive goes to the word matcher.
-pub fn nginx_findings(
+pub fn nginx_outcome(
     path: &str,
     text: &str,
     ont: &Ontology,
     policy: &Policy,
     min_category: u8,
-) -> Vec<Finding> {
+) -> Outcome {
     let (directives, names) = nginx_directives(text);
     let words = Words::new(ont);
-    let mut out = vec![];
+    let (mut out, mut unreadable) = (vec![], vec![]);
     for d in directives {
         let at = At {
             path,
@@ -140,6 +144,9 @@ pub fn nginx_findings(
             observers: TLS_LISTENER,
         };
         let w: Vec<&str> = d.words.iter().map(String::as_str).collect();
+        if let ["include", pattern @ ..] = w.as_slice() {
+            unreadable.push(format!("include {}: not followed", pattern.join(" ")));
+        }
         let (matched, list) = match w.as_slice() {
             ["ssl_ecdh_curve", "auto"] => continue, // the library default, not a list
             ["ssl_ecdh_curve", rest @ ..] => ("ssl_ecdh_curve".to_string(), rest.join(" ")),
@@ -185,20 +192,23 @@ pub fn nginx_findings(
             o,
         ));
     }
-    out
+    Outcome {
+        findings: out,
+        unreadable,
+    }
 }
 
 /// `KexAlgorithms` as one capability finding. Every other keyword goes to the word matcher; the
 /// other `*Algorithms` lists name signature algorithms.
-pub fn sshd_findings(
+pub fn sshd_outcome(
     path: &str,
     text: &str,
     ont: &Ontology,
     policy: &Policy,
     min_category: u8,
-) -> Vec<Finding> {
+) -> Outcome {
     let words = Words::new(ont);
-    let mut out = vec![];
+    let (mut out, mut unreadable) = (vec![], vec![]);
     for (n, l) in text.lines().enumerate() {
         let l = l.trim();
         let Some((key, value)) = l.split_once(|c: char| c.is_whitespace() || c == '=') else {
@@ -208,6 +218,9 @@ pub fn sshd_findings(
             continue;
         }
         let value = value.trim_matches(|c: char| c.is_whitespace() || c == '=' || c == '"');
+        if key.eq_ignore_ascii_case("Include") {
+            unreadable.push(format!("{key} {value}: not followed"));
+        }
         let at = At {
             path,
             line: n as u32 + 1,
@@ -243,7 +256,22 @@ pub fn sshd_findings(
             }));
         }
     }
-    out
+    Outcome {
+        findings: out,
+        unreadable,
+    }
+}
+
+/// The findings alone, for the tests of src/record.rs.
+#[cfg(test)]
+pub fn nginx_findings(p: &str, t: &str, o: &Ontology, pol: &Policy, min: u8) -> Vec<Finding> {
+    nginx_outcome(p, t, o, pol, min).findings
+}
+
+/// The findings alone, for the tests of src/record.rs.
+#[cfg(test)]
+pub fn sshd_findings(p: &str, t: &str, o: &Ontology, pol: &Policy, min: u8) -> Vec<Finding> {
+    sshd_outcome(p, t, o, pol, min).findings
 }
 
 #[cfg(test)]
@@ -334,6 +362,39 @@ mod tests {
         assert_eq!(f[0].function.as_deref(), Some("server b"));
         assert_eq!(f[0].line, 4);
         assert!(nginx("ssl_ecdh_curve auto;").is_empty()); // not an explicit list
+    }
+
+    #[test]
+    fn hash_inside_a_word_is_not_a_comment() {
+        let f = nginx(
+            "server {\n  server_name a;\n  error_page 404 /index.html#nf;\n  ssl_ecdh_curve X25519MLKEM768:X25519;\n}",
+        );
+        let c = of(&f, Kind::Capability);
+        assert_eq!(c.len(), 1, "{f:?}");
+        assert_eq!((c[0].rule.as_str(), c[0].line), ("tls-groups", 4));
+        assert_eq!(c[0].function.as_deref(), Some("server a"));
+    }
+
+    #[test]
+    fn include_leaves_a_note_and_is_not_followed() {
+        let o = Ontology::embedded();
+        let p = o.policy("nist").unwrap();
+        let n = nginx_outcome("nginx.conf", "include snippets/*.conf;\n", &o, p, 1);
+        assert_eq!(n.unreadable, ["include snippets/*.conf: not followed"]);
+        let s = sshd_outcome(
+            "sshd_config",
+            "Include /etc/ssh/sshd_config.d/*.conf\ninclude a.conf\n",
+            &o,
+            p,
+            1,
+        );
+        assert_eq!(
+            s.unreadable,
+            [
+                "Include /etc/ssh/sshd_config.d/*.conf: not followed",
+                "include a.conf: not followed"
+            ]
+        );
     }
 
     #[test]

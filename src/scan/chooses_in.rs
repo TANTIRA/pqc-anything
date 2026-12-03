@@ -56,11 +56,19 @@ pub fn chooses_in_findings(path: &str, text: &str, ont: &Ontology) -> Outcome {
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
     // The reason is a fixed text: a parser's message could quote the file.
-    let parsed: Result<Value, &str> = match ext {
+    // A YAML stream is read document by document; the depth check covers all of them.
+    let parsed: Result<Vec<Value>, &str> = match ext {
         "yaml" | "yml" if too_deep(text) => Err("nested too deep"),
-        "yaml" | "yml" => serde_yaml_ng::from_str(text).map_err(|_| "not parsed"),
-        "json" => serde_json::from_str(text).map_err(|_| "not parsed"),
-        "toml" => toml::from_str(text).map_err(|_| "not parsed"),
+        "yaml" | "yml" => serde_yaml_ng::Deserializer::from_str(text)
+            .map(serde::Deserialize::deserialize)
+            .collect::<Result<_, _>>()
+            .map_err(|_| "not parsed"),
+        "json" => serde_json::from_str(text)
+            .map(|v| vec![v])
+            .map_err(|_| "not parsed"),
+        "toml" => toml::from_str(text)
+            .map(|v| vec![v])
+            .map_err(|_| "not parsed"),
         _ => Err("format not known"),
     };
     let mut pairs = vec![];
@@ -68,7 +76,7 @@ pub fn chooses_in_findings(path: &str, text: &str, ont: &Ontology) -> Outcome {
         pairs = env_pairs(text);
     } else {
         match parsed {
-            Ok(v) => leaves(&v, "", 0, &mut pairs),
+            Ok(docs) => docs.iter().for_each(|v| leaves(v, "", 0, &mut pairs)),
             Err(why) => {
                 return Outcome {
                     findings: vec![],
@@ -153,6 +161,22 @@ mod tests {
             .map(|f| (f.function.as_deref().unwrap(), f.line))
             .collect();
         assert_eq!(keys, [("cipher", 3), ("alg", 5)]);
+    }
+
+    #[test]
+    fn every_yaml_document_is_read() {
+        let f = run(
+            "k8s/app.yaml",
+            "kind: A\ncipher: aes-128-gcm\n---\nkind: B\nalg: RS256\n",
+        );
+        let got: Vec<_> = f
+            .iter()
+            .map(|f| (f.algorithm.as_deref().unwrap(), f.line))
+            .collect();
+        assert_eq!(got, [("AES-128", 2), ("RSA", 5)]);
+        assert!(run("empty.yaml", "").is_empty());
+        assert!(run("comments.yaml", "# nothing\n").is_empty());
+        assert!(run("bare.yaml", "---\n").is_empty());
     }
 
     #[test]

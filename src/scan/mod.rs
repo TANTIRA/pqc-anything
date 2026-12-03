@@ -312,22 +312,23 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
                     ),
                 }
             }
-        } else if config_packs::is_nginx(p) {
-            findings.extend(config_packs::nginx_findings(
-                p,
-                &text,
-                ont,
-                policy,
-                in_asset_min,
-            ));
-        } else if config_packs::is_sshd(p) {
-            findings.extend(config_packs::sshd_findings(
-                p,
-                &text,
-                ont,
-                policy,
-                in_asset_min,
-            ));
+        } else if config_packs::is_nginx(p) || config_packs::is_sshd(p) {
+            let (pack, out) = if config_packs::is_nginx(p) {
+                let out = config_packs::nginx_outcome(p, &text, ont, policy, in_asset_min);
+                ("nginx", out)
+            } else {
+                let out = config_packs::sshd_outcome(p, &text, ont, policy, in_asset_min);
+                ("sshd", out)
+            };
+            for u in out.unreadable {
+                note(
+                    &mut na,
+                    format!("{pack} file: {u}"),
+                    p,
+                    &format!("the included file in the tree under an {pack} file name"),
+                );
+            }
+            findings.extend(out.findings);
         } else if let Some(lang) = lang_of(p) {
             let facts = extract(lang, &bytes);
             let src =
@@ -644,6 +645,36 @@ mod tests {
         assert_eq!(f.len(), 1, "{f:#?}");
         assert_eq!(f[0].algorithm.as_deref(), Some("AES-128"));
         assert!(f[0].labels.contains(&crate::model::Label::Waived), "{f:#?}");
+    }
+
+    #[test]
+    fn an_include_is_not_assessed_in_the_file_that_holds_it() {
+        let r = scan_files(&[
+            ("etc/nginx/nginx.conf", "include snippets/ssl.conf;\n"),
+            (
+                "etc/ssh/sshd_config",
+                "Include /etc/ssh/sshd_config.d/*.conf\n",
+            ),
+        ]);
+        let got: Vec<_> = r
+            .not_assessed
+            .iter()
+            .map(|n| (n.what.as_str(), n.paths.as_slice()))
+            .collect();
+        assert!(
+            got.contains(&(
+                "nginx file: include snippets/ssl.conf: not followed",
+                &["etc/nginx/nginx.conf".to_string()][..]
+            )),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&(
+                "sshd file: Include /etc/ssh/sshd_config.d/*.conf: not followed",
+                &["etc/ssh/sshd_config".to_string()][..]
+            )),
+            "{got:?}"
+        );
     }
 
     #[test]

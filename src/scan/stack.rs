@@ -302,19 +302,21 @@ fn go_root(path: &str, text: &str) -> GoRoot {
 
 /// The `//go:debug` lines before the package clause of a main package.
 fn go_debug_lines(path: &str, text: &str) -> Vec<Setting> {
-    let mut found = vec![];
+    let (mut found, mut in_block) = (vec![], false);
     for (i, raw) in text.lines().enumerate() {
         let l = raw.trim();
+        // Every line of a `/* ... */` comment is skipped, whatever text it holds.
+        if in_block || l.starts_with("/*") {
+            let after = if in_block { l } else { &l[2..] };
+            in_block = !after.contains("*/");
+            continue;
+        }
         if let Some(rest) = l.strip_prefix("//go:debug ") {
             let kv = rest.split_whitespace().next().unwrap_or("");
             found.extend(setting(kv, path, i as u32 + 1, &format!("//go:debug {kv}")));
         } else if let Some(name) = l.strip_prefix("package ") {
             return if name.trim() == "main" { found } else { vec![] };
-        } else if !(l.is_empty()
-            || l.starts_with("//")
-            || l.starts_with("/*")
-            || l.starts_with('*'))
-        {
+        } else if !(l.is_empty() || l.starts_with("//")) {
             break;
         }
     }
@@ -499,14 +501,30 @@ fn engines_node(cx: &Ctx, path: &str, text: &str) -> Result<Vec<Finding>, &'stat
 }
 
 /// The runtime image of a Dockerfile (shortcut: the last `FROM`, resolved through the stage names
-/// before it; a `RUN` line is read word by word, a line is never continued), the `ENV GODEBUG`
-/// settings, and a pinned or unpinned `openssh` package.
+/// before it; a `RUN` line is read word by word), the `ENV GODEBUG` settings, and a pinned or
+/// unpinned `openssh` package. Lines that end in `\` are joined first.
 fn dockerfile(cx: &Ctx, path: &str, text: &str) -> (Vec<Finding>, Vec<Setting>) {
     let (mut out, mut env) = (vec![], vec![]);
     let mut stages: HashMap<String, String> = HashMap::new();
     let mut last = None;
+    // Each instruction with the number of its first line. A comment line inside one is dropped.
+    // shortcut: `\` is always the escape character; read `# escape=` if a repository needs it.
+    let mut lines: Vec<(u32, String)> = vec![];
+    let mut open = false;
     for (i, raw) in text.lines().enumerate() {
-        let (l, n) = (raw.trim(), i as u32 + 1);
+        let l = raw.trim();
+        if open && l.starts_with('#') {
+            continue;
+        }
+        let (body, more) = l.strip_suffix('\\').map_or((l, false), |b| (b, true));
+        match lines.last_mut() {
+            Some((_, joined)) if open => *joined = format!("{joined} {body}"),
+            _ => lines.push((i as u32 + 1, body.to_string())),
+        }
+        open = more;
+    }
+    for (n, l) in &lines {
+        let (l, n) = (l.trim(), *n);
         let mut words = l.split_whitespace();
         let kw = words.next().unwrap_or("").to_ascii_uppercase();
         match kw.as_str() {
@@ -728,6 +746,24 @@ mod tests {
             "GODEBUG=tlsmlkem=0",
             "Dockerfile",
         );
+        off(
+            nist(&[
+                ("go.mod", "go 1.25\n"),
+                (
+                    "Dockerfile",
+                    "FROM scratch\nENV PATH=/bin \\\n    GODEBUG=tlsmlkem=0\n",
+                ),
+            ]),
+            "GODEBUG=tlsmlkem=0",
+            "Dockerfile",
+        );
+        let header =
+            "/*\nCopyright 2025 The Foo Authors.\n*/\n\n//go:debug tlsmlkem=0\npackage main\n";
+        off(
+            nist(&[("go.mod", "go 1.24\n"), ("main.go", header)]),
+            "//go:debug tlsmlkem=0",
+            "main.go",
+        );
         let src = "//go:debug tlsmlkem=0\npackage main\n";
         off(
             nist(&[("go.mod", "go 1.25\n"), ("cmd/main.go", src)]),
@@ -890,6 +926,16 @@ mod tests {
         assert_eq!(at("apt-get install -y openssh-server=1:8.9p1-3").0, Unknown);
         assert_eq!(at("apt-get install -y openssh-server").0, Unknown);
         assert_eq!(at("apt-get install openssh-server").1, "openssh-server");
+        // A continued RUN line: the package sits on the second physical line.
+        let docker = "FROM debian:12\nRUN apt-get update && apt-get install -y \\\n    openssh-server=1:9.2p1-2+deb12u3 \\\n # a comment line\n && rm -rf /var/lib/apt/lists/*\n";
+        let f = nist(&[("Dockerfile", docker)]);
+        let (v, src, _) = one(&f, "stack-openssh");
+        assert_eq!(
+            (v, src.as_str()),
+            (ClassicalOnly, "openssh-server=1:9.2p1-2+deb12u3")
+        );
+        let x = f.iter().find(|x| x.rule == "stack-openssh").unwrap();
+        assert_eq!(x.line, 2);
         let f = nist(&[("Dockerfile", "FROM scratch\nRUN apk add openssh-server\n")]);
         assert_eq!(f[0].rule, "stack-openssh");
         assert_eq!(f[0].observers, [crate::model::Observer::SshProbe]);
