@@ -77,6 +77,11 @@ fn java_positive_and_negative() {
             ("java-spec-ml-kem-768", 14),
             ("java-md5", 15),
             ("java-cipher-selection", 16),
+            ("java-x25519", 17),
+            ("java-x448", 18),
+            ("java-spec-x25519", 19),
+            ("java-ed25519", 20),
+            ("java-spec-ed448", 21),
         ])
     );
 

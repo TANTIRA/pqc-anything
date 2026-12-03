@@ -14,5 +14,10 @@ class Crypto {
         kem.initialize(NamedParameterSpec.ML_KEM_768);
         MessageDigest.getInstance("MD5");
         Cipher.getInstance(alg);
+        KeyAgreement.getInstance("XDH");
+        KeyPairGenerator.getInstance("X448");
+        kem.initialize(NamedParameterSpec.X25519);
+        Signature.getInstance("EdDSA");
+        kem.initialize(NamedParameterSpec.ED448);
     }
 }

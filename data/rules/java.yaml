@@ -12,7 +12,8 @@
 # Confirmed at docs.oracle.com/en/java/javase/24/docs/specs/security/standard-names.html (Cipher,
 # KEM, KeyAgreement, KeyFactory, KeyPairGenerator, MessageDigest, Signature) and
 # docs.oracle.com/en/java/javase/24/docs/api/java.base/java/security/spec/NamedParameterSpec.html
-# (ML_KEM_* and ML_DSA_* since 24; JEP 496, JEP 497) on 2026-12-04.
+# (X25519, X448 with the class, since 11; ED25519, ED448 since 15; ML_KEM_* and ML_DSA_* since 24; JEP 496,
+# JEP 497) on 2026-12-04. XDH, X448, EdDSA and Ed448 are in the same standard-names tables.
 rules:
   - id: java-rsa-key-pair
     kind: legacy-use
@@ -32,8 +33,14 @@ rules:
   - {id: java-ecdsa-signature, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: java, symbols: [java.security.Signature.getInstance], arg: {index: 0, equals_any: ["*withECDSA*"]}, observers: [command]}
   - {id: java-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: java, symbols: [javax.crypto.KeyAgreement.getInstance], arg: {index: 0, equals_any: [ECDH]}, observers: [command]}
   - {id: java-dh, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, javax.crypto.KeyAgreement.getInstance], arg: {index: 0, equals_any: [DiffieHellman, DH]}, observers: [command]}
-  - {id: java-x25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, javax.crypto.KeyAgreement.getInstance], arg: {index: 0, equals_any: [X25519]}, observers: [command]}
-  - {id: java-ed25519, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, java.security.Signature.getInstance], arg: {index: 0, equals_any: [Ed25519]}, observers: [command]}
+  # XDH and EdDSA name the curve family; the SunEC generators default to X25519 and Ed25519
+  # (jdk-24+36: sun/security/ec/XDHKeyPairGenerator.java DEFAULT_PARAM_SPEC = NamedParameterSpec.X25519;
+  # sun/security/ec/ed/EdDSAKeyPairGenerator.java initialize(DEF_ED_KEY_SIZE), 255 bits), confirmed
+  # 2026-12-04. A later initialize(NamedParameterSpec.X448) is its own finding below.
+  - {id: java-x25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, javax.crypto.KeyAgreement.getInstance], arg: {index: 0, equals_any: [X25519, XDH]}, observers: [command]}
+  - {id: java-x448, kind: legacy-use, algorithm: X448, primitive: key-establishment, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, javax.crypto.KeyAgreement.getInstance], arg: {index: 0, equals_any: [X448]}, observers: [command]}
+  - {id: java-ed25519, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, java.security.Signature.getInstance], arg: {index: 0, equals_any: [Ed25519, EdDSA]}, observers: [command]}
+  - {id: java-ed448, kind: legacy-use, algorithm: Ed448, primitive: signature, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, java.security.Signature.getInstance], arg: {index: 0, equals_any: [Ed448]}, observers: [command]}
   - id: java-md5
     kind: legacy-use
     algorithm: MD5
@@ -58,6 +65,10 @@ rules:
   - {id: java-ml-dsa-65, kind: pqc-use, algorithm: ML-DSA-65, primitive: signature, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, java.security.Signature.getInstance], arg: {index: 0, equals_any: [ML-DSA-65]}, observers: [command]}
   - {id: java-ml-dsa-87, kind: pqc-use, algorithm: ML-DSA-87, primitive: signature, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, java.security.Signature.getInstance], arg: {index: 0, equals_any: [ML-DSA-87]}, observers: [command]}
   - {id: java-ml-dsa, kind: pqc-use, primitive: signature, lang: java, symbols: [java.security.KeyPairGenerator.getInstance, java.security.KeyFactory.getInstance, java.security.Signature.getInstance], arg: {index: 0, equals_any: [ML-DSA]}, observers: [command]}
+  - {id: java-spec-x25519, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: java, symbols: [java.security.spec.NamedParameterSpec.X25519], observers: [command]}
+  - {id: java-spec-x448, kind: legacy-use, algorithm: X448, primitive: key-establishment, lang: java, symbols: [java.security.spec.NamedParameterSpec.X448], observers: [command]}
+  - {id: java-spec-ed25519, kind: legacy-use, algorithm: Ed25519, primitive: signature, lang: java, symbols: [java.security.spec.NamedParameterSpec.ED25519], observers: [command]}
+  - {id: java-spec-ed448, kind: legacy-use, algorithm: Ed448, primitive: signature, lang: java, symbols: [java.security.spec.NamedParameterSpec.ED448], observers: [command]}
   - {id: java-spec-ml-kem-512, kind: pqc-use, algorithm: ML-KEM-512, primitive: key-establishment, lang: java, symbols: [java.security.spec.NamedParameterSpec.ML_KEM_512], observers: [command]}
   - {id: java-spec-ml-kem-768, kind: pqc-use, algorithm: ML-KEM-768, primitive: key-establishment, lang: java, symbols: [java.security.spec.NamedParameterSpec.ML_KEM_768], observers: [command]}
   - {id: java-spec-ml-kem-1024, kind: pqc-use, algorithm: ML-KEM-1024, primitive: key-establishment, lang: java, symbols: [java.security.spec.NamedParameterSpec.ML_KEM_1024], observers: [command]}
