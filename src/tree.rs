@@ -125,6 +125,9 @@ impl Tree for Snapshot {
     }
 }
 
+/// The context of the error when git cannot be started; `open_dir` matches it.
+const NO_GIT: &str = "cannot run git";
+
 /// Runs git without a shell. Settings inside the scanned repository must not run commands.
 /// The C locale keeps git's messages in English: `open_dir` matches one of them.
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
@@ -137,7 +140,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
         .env("LC_ALL", "C")
         .env_remove("LANGUAGE")
         .output()
-        .context("cannot run git")?;
+        .context(NO_GIT)?;
     if !out.status.success() {
         bail!(
             "git {} failed: {}",
@@ -168,8 +171,7 @@ pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
         Ok(o) => o.starts_with(b"true"),
         // Only "no repository" and "no git" mean a plain directory.
         Err(e)
-            if e.to_string().contains("not a git repository")
-                || e.to_string().contains("cannot run git") =>
+            if e.to_string().contains("not a git repository") || e.to_string().contains(NO_GIT) =>
         {
             false
         }
@@ -313,10 +315,17 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
     }
     let listing = git(repo, &["ls-tree", "-r", "-z", "-l", &sha])?;
 
+    #[derive(PartialEq)]
+    enum RawKind {
+        Unreadable,
+        Submodule,
+        Link,
+        File,
+    }
     struct Raw {
         path: String,
         oid: String,
-        kind: &'static str,
+        kind: RawKind,
         size: u64,
     }
     let mut raw: HashMap<String, Raw> = HashMap::new();
@@ -333,10 +342,10 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
             continue;
         }
         let kind = match (f[0], f[1]) {
-            _ if bad_name => "unreadable",
-            ("160000", _) => "submodule",
-            ("120000", _) => "link",
-            (_, "blob") => "file",
+            _ if bad_name => RawKind::Unreadable,
+            ("160000", _) => RawKind::Submodule,
+            ("120000", _) => RawKind::Link,
+            (_, "blob") => RawKind::File,
             _ => continue,
         };
         raw.insert(
@@ -359,24 +368,24 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
             size: r.size,
         };
         match r.kind {
-            "unreadable" => {
+            RawKind::Unreadable => {
                 entry = Entry {
                     kind: EntryKind::Unreadable,
                     size: 0,
                     ..entry
                 }
             }
-            "submodule" => {
+            RawKind::Submodule => {
                 entry = Entry {
                     kind: EntryKind::Submodule,
                     size: 0,
                     ..entry
                 }
             }
-            "file" => {
+            RawKind::File => {
                 blobs.insert(r.path.clone(), r.oid.clone());
             }
-            _ => {
+            RawKind::Link => {
                 // Follow a chain of links to a file, still lexically and inside the root.
                 entry.kind = EntryKind::LinkOutside;
                 entry.size = 0;
@@ -390,8 +399,8 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
                         break;
                     };
                     match raw.get(&next) {
-                        Some(n) if n.kind == "link" => cur = n,
-                        Some(n) if n.kind == "file" => {
+                        Some(n) if n.kind == RawKind::Link => cur = n,
+                        Some(n) if n.kind == RawKind::File => {
                             entry.kind = EntryKind::LinkInside;
                             entry.size = n.size;
                             blobs.insert(r.path.clone(), n.oid.clone());
@@ -655,8 +664,11 @@ mod tests {
         let td = init();
         let p = td.path();
         let name = std::ffi::OsStr::from_bytes(b"bad\xFFname.txt");
-        if fs::write(p.join(name), "x").is_err() {
-            return; // the filesystem refuses the name (APFS may)
+        if let Err(e) = fs::write(p.join(name), "x") {
+            eprintln!(
+                "non_utf8_name_is_unreadable_not_dropped: skipped, the file system refused the name ({e}); no assertion ran"
+            );
+            return;
         }
         fs::write(p.join("ok.txt"), "x").unwrap();
         let find = |t: &dyn Tree| {

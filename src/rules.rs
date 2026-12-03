@@ -164,10 +164,10 @@ pub fn load_rules(user_rules_yaml: &[(String, String)], ontology: &Ontology) -> 
             if !matches!(rule.kind, Kind::LegacyUse | Kind::PqcUse | Kind::Selection) {
                 bail!("{path}: rule {id}: kind must be legacy-use, pqc-use or selection");
             }
-            if let Some(a) = &rule.algorithm {
-                if ontology.algorithm(a).is_none() {
-                    bail!("{path}: rule {id}: unknown algorithm {a}");
-                }
+            if let Some(a) = &rule.algorithm
+                && ontology.algorithm(a).is_none()
+            {
+                bail!("{path}: rule {id}: unknown algorithm {a}");
             }
             if !ids.insert(rule.id.clone()) {
                 bail!("{path}: rule {id}: duplicate rule id");

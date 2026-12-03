@@ -3,6 +3,10 @@ use crate::model::Primitive;
 use anyhow::{Result, bail};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
+
+/// The NIST security categories a policy or asset may ask for.
+pub const CATEGORIES: RangeInclusive<u8> = 1..=5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,7 +53,7 @@ pub struct Library {
     pub source: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Data {
     #[serde(default)]
     algorithms: Vec<Algorithm>,
@@ -97,8 +101,13 @@ impl Ontology {
             if self.policy(&p.name).is_some() {
                 bail!("policy {} already exists", p.name);
             }
-            if !(1..=5).contains(&p.min_category) {
-                bail!("policy {}: min_category must be 1 to 5", p.name);
+            if !CATEGORIES.contains(&p.min_category) {
+                bail!(
+                    "policy {}: min_category must be {} to {}",
+                    p.name,
+                    CATEGORIES.start(),
+                    CATEGORIES.end()
+                );
             }
         }
         for l in &add.libraries {

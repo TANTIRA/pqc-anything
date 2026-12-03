@@ -6,7 +6,7 @@ use crate::rules::{KeySizeFrom, Lang, Rule, RuleSet, symbol_matches};
 
 /// Findings with path, line, function, matched, kind, algorithm, primitive, key_size, category,
 /// evidence = Source, observers and long_lived set. id, path_class, asset, dimension, tier, stage
-/// and labels are filled by Tasks 15 and 16. `claimed_strings` holds the indexes of `facts.strings`
+/// and labels are left for later passes. `claimed_strings` holds the indexes of `facts.strings`
 /// that belong to a matched call, so the screen skips them.
 pub struct SourceResult {
     pub findings: Vec<Finding>,
@@ -29,7 +29,7 @@ pub fn source_findings(
     let mut matched_uses = vec![];
     for (i, u) in facts.uses.iter().enumerate() {
         if in_group_list(u, facts, group_fields) {
-            continue; // Task 13 reads group lists.
+            continue; // A name in a group-list field is not a finding on its own.
         }
         let import = u.kind == UseKind::Import;
         let hits: Vec<(&Rule, usize)> = rules
@@ -74,7 +74,10 @@ pub fn source_findings(
             findings.push(f);
         }
     }
-    let claimed_strings = (facts.strings.iter().enumerate())
+    let claimed_strings = facts
+        .strings
+        .iter()
+        .enumerate()
         .filter(|(_, s)| s.in_use.is_some_and(|i| matched_uses.contains(&i)))
         .map(|(n, _)| n)
         .collect();
@@ -110,7 +113,11 @@ fn fires(r: &Rule, u: &Use) -> bool {
             return false;
         };
         let s = s.to_lowercase();
-        if !(m.equals_any.iter()).any(|v| symbol_matches(&v.to_lowercase(), &s)) {
+        if !m
+            .equals_any
+            .iter()
+            .any(|v| symbol_matches(&v.to_lowercase(), &s))
+        {
             return false;
         }
     }
@@ -150,7 +157,9 @@ fn finding(path: &str, r: &Rule, u: &Use, ont: &Ontology) -> Finding {
         algorithms: vec![],
         primitive: r.primitive.clone(),
         key_size: r.key_size.as_ref().map(|k| key_size(k, u)),
-        category: (r.algorithm.as_deref())
+        category: r
+            .algorithm
+            .as_deref()
             .and_then(|a| ont.algorithm(a))
             .and_then(|a| a.category),
         capability: None,
@@ -175,7 +184,7 @@ fn finding(path: &str, r: &Rule, u: &Use, ont: &Ontology) -> Finding {
 mod tests {
     use super::*;
     use crate::lang::extract;
-    use crate::model::{Evidence, KeySize, Kind, Primitive};
+    use crate::model::{Kind, Primitive};
     use crate::rules::load_rules;
 
     fn run(lang: Lang, src: &str, user: &str, groups: &[&str]) -> (SourceFacts, SourceResult) {

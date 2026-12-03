@@ -3,7 +3,7 @@
 //! error that names the field.
 
 use crate::model::{Dimension, PathClass, Posture};
-use crate::ontology::{Ontology, Policy};
+use crate::ontology::{CATEGORIES, Ontology, Policy};
 use crate::tree::Tree;
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
@@ -208,6 +208,14 @@ const DEFAULT_TEST: &[&str] = &[
 ];
 const DEFAULT_VENDOR: &[&str] = &["vendor/**", "node_modules/**", "third_party/**"];
 const DEFAULT_DOC: &[&str] = &["**/*.md", "**/*.rst", "**/*.adoc"];
+
+/// The policy used when `config.yaml` names none.
+const DEFAULT_POLICY: &str = "nist";
+const DATE_MSG: &str = "must be a calendar date, YYYY-MM-DD";
+
+fn category_msg() -> String {
+    format!("must be {} to {}", CATEGORIES.start(), CATEGORIES.end())
+}
 
 /// `*` stays inside one path segment; `**` crosses directories.
 fn glob(pattern: &str) -> Result<Glob, globset::Error> {
@@ -453,11 +461,7 @@ fn parse_waivers(file: &str, text: &str) -> Result<Vec<Waiver>, ConfigError> {
         }
         glob(&w.path).map_err(|e| err(file, format!("waivers[{i}].path"), e.to_string()))?;
         if !is_date(&w.expires) {
-            return Err(err(
-                file,
-                format!("waivers[{i}].expires"),
-                "must be a calendar date, YYYY-MM-DD",
-            ));
+            return Err(err(file, format!("waivers[{i}].expires"), DATE_MSG));
         }
     }
     Ok(waivers)
@@ -494,13 +498,15 @@ pub fn load_control(
             "the configuration file does not exist",
         ));
     }
+    let waivers = || -> Result<Vec<Waiver>, ConfigError> {
+        match src.read("waivers.yaml")? {
+            Some((f, text)) => parse_waivers(&f, &text),
+            None => Ok(Vec::new()),
+        }
+    };
     let Some((file, text)) = config else {
-        let waivers = match src.read("waivers.yaml")? {
-            Some((f, text)) => parse_waivers(&f, &text)?,
-            None => Vec::new(),
-        };
         return Ok(Control {
-            waivers,
+            waivers: waivers()?,
             ontology,
             user_rules_yaml: src.rules()?,
             ..Control::defaults()
@@ -508,15 +514,15 @@ pub fn load_control(
     };
     let raw = parse::<Option<RawConfig>>(&file, &text)?.unwrap_or_default();
 
-    let policy_name = raw.policy.as_deref().unwrap_or("nist");
+    let policy_name = raw.policy.as_deref().unwrap_or(DEFAULT_POLICY);
     let policy = ontology
         .policy(policy_name)
         .ok_or_else(|| err(&file, "policy", format!("unknown policy {policy_name:?}")))?
         .clone();
     let min_category = match raw.min_category {
         None => policy.min_category,
-        Some(m) if !(1..=5).contains(&m) => {
-            return Err(err(&file, "min_category", "must be 1 to 5"));
+        Some(m) if !CATEGORIES.contains(&m) => {
+            return Err(err(&file, "min_category", category_msg()));
         }
         Some(m) if m < policy.min_category => {
             return Err(err(
@@ -532,19 +538,15 @@ pub fn load_control(
     };
 
     let paths = raw.paths.unwrap_or_default();
-    let class_set = |field: &str, given: Option<Vec<String>>, default: &[&str]| {
-        let pats = given.unwrap_or_else(|| default.iter().map(|s| s.to_string()).collect());
-        glob_set(&file, field, &pats)
-    };
-    class_set("paths.test", paths.test.clone(), DEFAULT_TEST)?;
-    class_set("paths.vendor", paths.vendor.clone(), DEFAULT_VENDOR)?;
-    class_set("paths.doc", paths.doc.clone(), DEFAULT_DOC)?;
     let d = PathGlobs::default();
     let path_globs = PathGlobs {
         test: paths.test.unwrap_or(d.test),
         vendor: paths.vendor.unwrap_or(d.vendor),
         doc: paths.doc.unwrap_or(d.doc),
     };
+    glob_set(&file, "paths.test", &path_globs.test)?;
+    glob_set(&file, "paths.vendor", &path_globs.vendor)?;
+    glob_set(&file, "paths.doc", &path_globs.doc)?;
     let protected_set = glob_set(&file, "protected", &raw.protected)?;
 
     let mut names = HashSet::new();
@@ -560,8 +562,8 @@ pub fn load_control(
                 format!("asset name {:?} is used twice", a.name),
             ));
         }
-        if a.min_category.is_some_and(|m| !(1..=5).contains(&m)) {
-            return Err(err(&file, f("min_category"), "must be 1 to 5"));
+        if a.min_category.is_some_and(|m| !CATEGORIES.contains(&m)) {
+            return Err(err(&file, f("min_category"), category_msg()));
         }
         glob_set(&file, &f("paths"), &a.paths)?;
         glob_set(&file, &f("chooses_in"), &a.chooses_in)?;
@@ -581,16 +583,6 @@ pub fn load_control(
                     "must be a file under a path listed in `protected`",
                 ));
             }
-        }
-
-        if a.expect.values().any(|p| *p > Posture::Classical) && a.witness.is_none() {
-            return Err(err(
-                &file,
-                f("expect"),
-                "an expectation above classical needs a witness",
-            ));
-        }
-        if let Some(w) = &a.witness {
             for (d, p) in a.expect.iter().filter(|(_, p)| **p > Posture::Classical) {
                 let field = f(&format!("expect.{}", dim_name(d)));
                 if !witness_covers(&w.kind, d.clone()) {
@@ -610,17 +602,20 @@ pub fn load_control(
             }
         }
 
+        if a.expect.values().any(|p| *p > Posture::Classical) && a.witness.is_none() {
+            return Err(err(
+                &file,
+                f("expect"),
+                "an expectation above classical needs a witness",
+            ));
+        }
         for (j, e) in a.endpoints.iter().enumerate() {
             let ef = |s: &str| f(&format!("endpoints[{j}].{s}"));
             if e.address.trim().is_empty() {
                 return Err(err(&file, ef("address"), "must not be empty"));
             }
             if e.from.as_deref().is_some_and(|d| !is_date(d)) {
-                return Err(err(
-                    &file,
-                    ef("from"),
-                    "must be a calendar date, YYYY-MM-DD",
-                ));
+                return Err(err(&file, ef("from"), DATE_MSG));
             }
             if e.expect.contains_key(&Dimension::StoredData) {
                 return Err(err(
@@ -651,21 +646,14 @@ pub fn load_control(
 
     for (i, t) in raw.targets.iter().enumerate() {
         if !is_date(&t.date) {
-            return Err(err(
-                &file,
-                format!("targets[{i}].date"),
-                "must be a calendar date, YYYY-MM-DD",
-            ));
+            return Err(err(&file, format!("targets[{i}].date"), DATE_MSG));
         }
         if t.asset.as_deref().is_some_and(|n| !names.contains(n)) {
             return Err(err(&file, format!("targets[{i}].asset"), "names no asset"));
         }
     }
 
-    let waivers = match src.read("waivers.yaml")? {
-        Some((f, text)) => parse_waivers(&f, &text)?,
-        None => Vec::new(),
-    };
+    let waivers = waivers()?;
 
     Ok(Control {
         policy,
@@ -688,8 +676,8 @@ impl Control {
     pub fn defaults() -> Control {
         let ontology = Ontology::embedded();
         let policy = ontology
-            .policy("nist")
-            .expect("embedded policy nist")
+            .policy(DEFAULT_POLICY)
+            .expect("the embedded ontology has the default policy")
             .clone();
         Control {
             min_category: policy.min_category,

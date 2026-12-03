@@ -87,7 +87,7 @@ pub enum KeySize {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum KeySizeRepr {
     Bits(u32),
