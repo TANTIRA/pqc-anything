@@ -671,5 +671,42 @@ fn probe_without_a_default_branch_is_an_error_result() {
     let (out, _, _) = session(d.path(), &[call_probe(1, None)]);
     let r = &out[0]["result"];
     assert_eq!(r["isError"], true, "{r}");
+    let msg = r["content"][0]["text"].as_str().unwrap();
+    assert!(msg.contains("no default branch"), "{msg}");
+    assert!(msg.contains("origin/HEAD, main or master"), "{msg}");
     assert!(!w.contacted());
+}
+
+#[test]
+fn probe_names_a_ca_file_missing_from_the_commit() {
+    let w = Watch::new();
+    let d = repo("main");
+    write_config(d.path(), &config_with(&[w.addr()]));
+    // In the working tree only: never committed.
+    std::fs::write(d.path().join("ca.pem"), "").unwrap();
+    git(d.path(), &["add", ".pqc-anything/config.yaml"]);
+    git(d.path(), &["commit", "-q", "-m", "c"]);
+    let sha = git_out(d.path(), &["rev-parse", "HEAD"]);
+    let (out, _, _) = session(d.path(), &[call_probe(1, None)]);
+    let r = &out[0]["result"];
+    assert_eq!(r["isError"], true, "{r}");
+    let msg = r["content"][0]["text"].as_str().unwrap();
+    assert!(msg.contains("\"ca.pem\""), "{msg}");
+    assert!(msg.contains(&sha), "{msg}");
+    assert!(msg.contains("git ls-files"), "{msg}");
+    assert!(msg.contains("*.pem"), "{msg}");
+    assert!(!w.contacted());
+}
+
+#[test]
+fn probe_names_an_invalid_control_file() {
+    let d = repo("main");
+    write_config(d.path(), "assets: [[[\n");
+    commit_all(d.path(), "c");
+    let (out, _, _) = session(d.path(), &[call_probe(1, None)]);
+    let r = &out[0]["result"];
+    assert_eq!(r["isError"], true, "{r}");
+    let msg = r["content"][0]["text"].as_str().unwrap();
+    assert!(msg.contains("control file"), "{msg}");
+    assert!(!msg.contains("[[["), "parser text must not pass: {msg}");
 }

@@ -39,6 +39,9 @@ pub struct Endpoint {
     pub protocol: Protocol,
 }
 
+/// The CLI's default `--timeout` for each connection step, also used by the MCP tool.
+pub const DEFAULT_TIMEOUT_MS: u64 = 5000;
+
 pub struct Options {
     pub jobs: usize,
     pub timeout: Duration,

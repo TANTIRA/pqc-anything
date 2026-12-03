@@ -77,14 +77,14 @@ enum Cmd {
         #[arg(long, value_name = "FILE")]
         cbom: Option<PathBuf>,
         /// The time limit for each connection step, in milliseconds, 100 to 120000.
-        #[arg(long, value_name = "MS", default_value_t = 5000,
+        #[arg(long, value_name = "MS", default_value_t = probe::DEFAULT_TIMEOUT_MS,
               value_parser = clap::value_parser!(u64).range(100..=120_000))]
         timeout: u64,
         /// A PEM file of CA certificates to trust for endpoints not listed in config.yaml.
         #[arg(long, value_name = "FILE")]
         ca: Option<PathBuf>,
     },
-    /// Serve the scan tool over MCP on stdin and stdout.
+    /// Serve the scan and probe tools over MCP on stdin and stdout.
     Mcp {
         /// The repository the tool scans (default: the directory the server starts in).
         #[arg(long, value_name = "DIR", default_value = ".")]
