@@ -587,3 +587,110 @@ fn ssh_silent_or_refused_server_is_an_error_within_one_deadline() {
     assert!(probe_ssh(&ssh_ep(dead_addr()), &Control::defaults(), T).is_err());
     assert!(start.elapsed() < Duration::from_secs(1));
 }
+
+// ---- Task 9: running many endpoints concurrently ----
+
+use pqc_anything::probe::{Options, Row, run as run_all};
+
+fn masked(mut rows: Vec<Row>) -> Vec<Row> {
+    for r in &mut rows {
+        r.time.clear();
+    }
+    rows
+}
+
+#[test]
+fn rows_keep_input_order_at_any_job_count() {
+    let p = ec();
+    let mixes: [Vec<&'static dyn SupportedKxGroup>; 4] = [
+        vec![kx_group::X25519MLKEM768, kx_group::X25519],
+        vec![kx_group::X25519, kx_group::X25519MLKEM768],
+        vec![kx_group::X25519, kx_group::SECP256R1],
+        vec![kx_group::MLKEM768],
+    ];
+    let mut eps: Vec<Endpoint> = (0..10)
+        .map(|i| {
+            trusted(
+                tls_server(mixes[i % 4].clone(), &p, ServerOpts::default()),
+                &p,
+            )
+        })
+        .collect();
+    eps.insert(5, trusted(dead_addr(), &p));
+    let c = Control::defaults();
+    let one = masked(run_all(
+        &eps,
+        &c,
+        &Options {
+            jobs: 1,
+            timeout: T,
+        },
+    ));
+    let eight = masked(run_all(
+        &eps,
+        &c,
+        &Options {
+            jobs: 8,
+            timeout: T,
+        },
+    ));
+    assert_eq!(one, eight);
+    assert_eq!(one.len(), 11);
+    for (i, (row, e)) in one.iter().zip(&eps).enumerate() {
+        assert_eq!(row.endpoint, e.address);
+        if i == 5 {
+            assert!(row.error.is_some() && row.tls.is_none(), "{row:?}");
+        } else {
+            assert!(row.error.is_none() && row.tls.is_some(), "{row:?}");
+        }
+    }
+}
+
+#[test]
+fn a_silent_host_times_out_and_the_run_continues() {
+    let p = ec();
+    let hybrid = tls_server(
+        vec![kx_group::X25519MLKEM768, kx_group::X25519],
+        &p,
+        ServerOpts::default(),
+    );
+    let eps = [trusted(silent_server(), &p), trusted(hybrid, &p)];
+    let start = Instant::now();
+    let opts = Options {
+        jobs: 2,
+        timeout: Duration::from_millis(300),
+    };
+    let rows = run_all(&eps, &Control::defaults(), &opts);
+    assert!(rows[0].error.is_some(), "{:?}", rows[0]);
+    assert_eq!(
+        rows[1].tls.as_ref().unwrap().key_exchange.posture,
+        Some(Posture::PqPreferred)
+    );
+    // Four 300 ms timeouts on the silent host; generous slack for a slow machine.
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn ssh_rows() {
+    let addr = ssh_server(b"SSH-2.0-OpenSSH_10.0\r\n", &OPENSSH_KEX, &["ssh-ed25519"]);
+    let rows = run_all(
+        &[ssh_ep(addr)],
+        &Control::defaults(),
+        &Options {
+            jobs: 4,
+            timeout: T,
+        },
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].protocol, Protocol::Ssh);
+    assert!(
+        rows[0].ssh.is_some() && rows[0].tls.is_none(),
+        "{:?}",
+        rows[0]
+    );
+    assert_eq!(rows[0].time.len(), 20);
+}

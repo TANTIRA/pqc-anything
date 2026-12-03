@@ -34,10 +34,22 @@ fn civil(days: i64) -> String {
 
 /// `YYYY-MM-DD`, UTC.
 pub fn today() -> String {
+    now_utc()[..10].to_string()
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ`, UTC.
+pub fn now_utc() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    civil((secs / 86_400) as i64)
+    let s = secs % 86_400;
+    format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        civil((secs / 86_400) as i64),
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
 }
 
 /// A finding of `asset` that puts it in scope of `dim`: in a `product` path, not waived.
@@ -470,5 +482,14 @@ mod tests {
         assert_eq!(civil(11_016), "2000-02-29");
         assert_eq!(civil(19_782), "2024-02-29");
         assert_eq!(civil(20_790), "2026-12-03");
+    }
+
+    #[test]
+    fn now_utc_has_the_shape() {
+        let t = now_utc();
+        assert_eq!(t.len(), 20, "{t}");
+        assert_eq!(&t[10..11], "T");
+        assert!(t.ends_with('Z'));
+        assert!(t.starts_with(&today()), "{t}");
     }
 }
