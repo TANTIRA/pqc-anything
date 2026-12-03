@@ -7,6 +7,8 @@ before a large change.
 
 ## Before you start
 
+Everyone who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 - For a bug or a small fix, open a pull request.
 - For a new feature, a new language, or a change to a verdict rule, open an
   issue first. A change that the design does not cover needs a design change
