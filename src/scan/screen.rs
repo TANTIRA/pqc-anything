@@ -200,13 +200,7 @@ impl<'a> Words<'a> {
         line: u32,
         function: Option<&str>,
     ) -> Option<Finding> {
-        let kind = if a.quantum_vulnerable || a.weak {
-            Kind::LegacyUse
-        } else if a.is_asymmetric() {
-            Kind::PqcUse
-        } else {
-            return None;
-        };
+        let kind = use_kind(a)?;
         Some(Finding {
             id: String::new(),
             kind,
@@ -232,6 +226,17 @@ impl<'a> Words<'a> {
             labels: vec![],
             observers: vec![],
         })
+    }
+}
+
+/// Legacy, or PQC when it is asymmetric and not legacy; `None` for any other name.
+pub(super) fn use_kind(a: &Algorithm) -> Option<Kind> {
+    if a.quantum_vulnerable || a.weak {
+        Some(Kind::LegacyUse)
+    } else if a.is_asymmetric() {
+        Some(Kind::PqcUse)
+    } else {
+        None
     }
 }
 

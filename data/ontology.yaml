@@ -1,10 +1,14 @@
+# OIDs: RSA (rsaEncryption, md5/sha1/sha256/sha384/sha512WithRSAEncryption) https://www.rfc-editor.org/rfc/rfc8017 (Appendix C);
+# ECDSA (id-ecPublicKey, ecdsa-with-SHA256/384/512) and the P-256/P-384/P-521 curves https://www.rfc-editor.org/rfc/rfc5480;
+# Ed25519, Ed448 https://www.rfc-editor.org/rfc/rfc8410; ML-DSA https://www.rfc-editor.org/rfc/rfc9881.
+# Left out: OIDs of DSA, SLH-DSA, RSASSA-PSS (not confirmed here).
 algorithms:
   - {name: 'ML-KEM-512', primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 1}
   - {name: 'ML-KEM-768', primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 3}
   - {name: 'ML-KEM-1024', primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 5}
-  - {name: 'ML-DSA-44', primitive: signature, standard: 'FIPS 204', quantum_vulnerable: false, category: 2}
-  - {name: 'ML-DSA-65', primitive: signature, standard: 'FIPS 204', quantum_vulnerable: false, category: 3}
-  - {name: 'ML-DSA-87', primitive: signature, standard: 'FIPS 204', quantum_vulnerable: false, category: 5}
+  - {name: 'ML-DSA-44', primitive: signature, standard: 'FIPS 204', oid: ['2.16.840.1.101.3.4.3.17'], quantum_vulnerable: false, category: 2}
+  - {name: 'ML-DSA-65', primitive: signature, standard: 'FIPS 204', oid: ['2.16.840.1.101.3.4.3.18'], quantum_vulnerable: false, category: 3}
+  - {name: 'ML-DSA-87', primitive: signature, standard: 'FIPS 204', oid: ['2.16.840.1.101.3.4.3.19'], quantum_vulnerable: false, category: 5}
   - {name: 'SLH-DSA-SHA2-128s', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 1}
   - {name: 'SLH-DSA-SHA2-128f', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 1}
   - {name: 'SLH-DSA-SHA2-192s', primitive: signature, standard: 'FIPS 205', quantum_vulnerable: false, category: 3}
@@ -33,18 +37,18 @@ algorithms:
   - {name: 'Dilithium3', primitive: signature, quantum_vulnerable: false, pre_standard: true}
   - {name: 'Dilithium5', primitive: signature, quantum_vulnerable: false, pre_standard: true}
   - {name: 'SPHINCS+', primitive: signature, quantum_vulnerable: false, pre_standard: true}
-  - {name: 'RSA', primitive: public-key-encryption, aliases: ['rsa-sha2-256', 'rsa-sha2-512', 'ssh-rsa'], quantum_vulnerable: true}
+  - {name: 'RSA', primitive: public-key-encryption, aliases: ['rsa-sha2-256', 'rsa-sha2-512', 'ssh-rsa'], oid: ['1.2.840.113549.1.1.1', '1.2.840.113549.1.1.4', '1.2.840.113549.1.1.5', '1.2.840.113549.1.1.11', '1.2.840.113549.1.1.12', '1.2.840.113549.1.1.13'], quantum_vulnerable: true}
   - {name: 'DSA', primitive: signature, aliases: ['ssh-dss'], quantum_vulnerable: true}
   - {name: 'DH', primitive: key-establishment, aliases: ['diffie-hellman'], quantum_vulnerable: true}
   - {name: 'ECDH', primitive: key-establishment, quantum_vulnerable: true}
-  - {name: 'ECDSA', primitive: signature, quantum_vulnerable: true}
-  - {name: 'Ed25519', primitive: signature, aliases: ['ssh-ed25519'], quantum_vulnerable: true}
-  - {name: 'Ed448', primitive: signature, quantum_vulnerable: true}
+  - {name: 'ECDSA', primitive: signature, oid: ['1.2.840.10045.2.1', '1.2.840.10045.4.3.2', '1.2.840.10045.4.3.3', '1.2.840.10045.4.3.4'], quantum_vulnerable: true}
+  - {name: 'Ed25519', primitive: signature, aliases: ['ssh-ed25519'], oid: ['1.3.101.112'], quantum_vulnerable: true}
+  - {name: 'Ed448', primitive: signature, oid: ['1.3.101.113'], quantum_vulnerable: true}
   - {name: 'X25519', primitive: key-establishment, aliases: ['curve25519', 'curve25519-sha256'], quantum_vulnerable: true}
   - {name: 'X448', primitive: key-establishment, quantum_vulnerable: true}
-  - {name: 'P-256', primitive: key-establishment, aliases: ['prime256v1', 'secp256r1', 'NIST P-256'], quantum_vulnerable: true}
-  - {name: 'P-384', primitive: key-establishment, aliases: ['secp384r1', 'NIST P-384'], quantum_vulnerable: true}
-  - {name: 'P-521', primitive: key-establishment, aliases: ['secp521r1', 'NIST P-521'], quantum_vulnerable: true}
+  - {name: 'P-256', primitive: key-establishment, aliases: ['prime256v1', 'secp256r1', 'NIST P-256'], oid: ['1.2.840.10045.3.1.7'], quantum_vulnerable: true}
+  - {name: 'P-384', primitive: key-establishment, aliases: ['secp384r1', 'NIST P-384'], oid: ['1.3.132.0.34'], quantum_vulnerable: true}
+  - {name: 'P-521', primitive: key-establishment, aliases: ['secp521r1', 'NIST P-521'], oid: ['1.3.132.0.35'], quantum_vulnerable: true}
   - {name: 'MD5', primitive: hash, quantum_vulnerable: false, weak: true}
   - {name: 'SHA-1', primitive: hash, quantum_vulnerable: false, weak: true}
   - {name: 'SHA-256', primitive: hash, quantum_vulnerable: false}

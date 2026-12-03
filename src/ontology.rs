@@ -34,6 +34,9 @@ pub struct Algorithm {
     /// Broken or too small to rely on, although not quantum-vulnerable.
     #[serde(default)]
     pub weak: bool,
+    /// Dotted OIDs of the key and of the signature algorithms that use this entry.
+    #[serde(default)]
+    pub oid: Vec<String>,
 }
 
 impl Algorithm {
@@ -82,6 +85,7 @@ struct Data {
 pub struct Ontology {
     data: Data,
     by_name: HashMap<String, usize>,
+    by_oid: HashMap<String, usize>,
 }
 
 fn key(s: &str) -> String {
@@ -96,15 +100,24 @@ impl Ontology {
     }
 
     fn build(data: Data) -> Result<Ontology> {
-        let mut by_name = HashMap::new();
+        let (mut by_name, mut by_oid) = (HashMap::new(), HashMap::new());
         for (i, a) in data.algorithms.iter().enumerate() {
             for n in std::iter::once(&a.name).chain(&a.aliases) {
                 if by_name.insert(key(n), i).is_some() {
                     bail!("algorithm name or alias {n} is defined twice");
                 }
             }
+            for o in &a.oid {
+                if by_oid.insert(o.clone(), i).is_some() {
+                    bail!("OID {o} is defined twice");
+                }
+            }
         }
-        Ok(Ontology { data, by_name })
+        Ok(Ontology {
+            data,
+            by_name,
+            by_oid,
+        })
     }
 
     /// Adds entries from a YAML file. An addition may not redefine anything already present.
@@ -148,6 +161,10 @@ impl Ontology {
         self.by_name
             .get(&key(name_or_alias))
             .map(|&i| &self.data.algorithms[i])
+    }
+
+    pub fn algorithm_by_oid(&self, oid: &str) -> Option<&Algorithm> {
+        self.by_oid.get(oid).map(|&i| &self.data.algorithms[i])
     }
 
     pub fn algorithms(&self) -> &[Algorithm] {
