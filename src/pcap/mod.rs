@@ -54,6 +54,7 @@ pub struct Counts {
     pub bytes_dropped: u64,
     pub streams_capped: u64,
     /// Streams the buffer limit refused: the capture has more open connections than it holds.
+    /// It counts only streams that kept some bytes; one that kept none is in `unreadable`.
     pub streams_refused: u64,
 }
 

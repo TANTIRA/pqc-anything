@@ -336,8 +336,10 @@ The exit codes are:
 - `pcap` reads a capture of one direction only badly when it has more than
   about 4 000 connections. It keeps up to 64 KiB for each open direction,
   and a direction that never answers stays open to the end of the file. Past
-  the 256 MiB buffer limit, later sessions are not read. Each one is counted
-  and shown as refused by the buffer limit, never as a plain failure.
+  the 256 MiB buffer limit, later connections are not read. They are counted
+  as connections that could not be read, and that count line names the buffer
+  limit. The `streams_refused` count is only for a stream that kept some
+  bytes and was then refused.
 
 ## Not affiliated
 
