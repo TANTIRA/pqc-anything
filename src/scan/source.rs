@@ -30,6 +30,7 @@ pub fn source_findings<'a>(
     let mut matched = vec![false; facts.uses.len()];
     let mut names: Vec<&str> = vec![];
     let groups = GroupNames::new(facts, group_fields);
+    let c_like = matches!(lang, Lang::C | Lang::Cpp);
     for (i, u) in facts.uses.iter().enumerate() {
         let import = u.kind == UseKind::Import;
         let patterns = |r: &'a Rule| if import { &r.imports } else { &r.symbols };
@@ -61,8 +62,10 @@ pub fn source_findings<'a>(
         let best = hits
             .iter()
             .filter(|(r, _)| r.embedded)
-            // A rule that recognized the argument beats a selection on the same pattern length.
-            .max_by_key(|(r, len)| (*len, r.kind != Kind::Selection))
+            // In C and C++ an identifier argument is a macro constant, so a rule that recognized it
+            // beats a selection of the same pattern length. Elsewhere the last rule of that length
+            // wins, as before: a variable named like an algorithm is a choice made elsewhere.
+            .max_by_key(|(r, len)| (*len, c_like && r.kind != Kind::Selection))
             .map(|(r, _)| r.id.as_str());
         for (r, _) in hits {
             if r.embedded && Some(r.id.as_str()) != best {
@@ -564,6 +567,47 @@ mod tests {
         let f = py("from cryptography.hazmat.primitives.asymmetric import ec\nx = ec.ECDH()\n");
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].algorithm.as_deref(), Some("ECDH"));
+    }
+
+    #[test]
+    fn a_named_argument_beats_a_selection_only_in_c() {
+        let rules_of = |lang, src: &str| -> Vec<String> {
+            let (_, r) = run(lang, src, "", &[]);
+            r.findings.into_iter().map(|f| f.rule).collect()
+        };
+        // JavaScript and Java: a variable that happens to be named like an algorithm is a choice
+        // made elsewhere, so the selection stands.
+        for (name, src) in [
+            (
+                "md5",
+                "import md5 from 'md5';\nimport crypto from 'crypto';\ncrypto.createHash(md5);\n",
+            ),
+            (
+                "sha1",
+                "import sha1 from 'sha1';\nimport crypto from 'crypto';\ncrypto.createHash(sha1);\n",
+            ),
+        ] {
+            let r = rules_of(Lang::JavaScript, src);
+            assert!(
+                r.contains(&"js-node-create-hash-selection".to_string()),
+                "{name}: {r:?}"
+            );
+            assert!(
+                !r.iter().any(|x| x.starts_with("js-node-create-hash-")
+                    && x != "js-node-create-hash-selection"),
+                "{name}: {r:?}"
+            );
+        }
+        let java = "import java.security.Signature;\nimport static com.acme.Algs.SHA256withRSA;\nclass A { void f() throws Exception { Signature.getInstance(SHA256withRSA); } }\n";
+        assert_eq!(rules_of(Lang::Java, java), ["java-signature-selection"]);
+        // C: an identifier argument is a macro constant, so naming it is reading the choice.
+        for lang in [Lang::C, Lang::Cpp] {
+            let c = "void f() { OQS_KEM_new(OQS_KEM_alg_ml_kem_768); OQS_KEM_new(alg); }\n";
+            assert_eq!(
+                rules_of(lang, c),
+                ["c-oqs-ml-kem-768", "c-oqs-kem-selection"]
+            );
+        }
     }
 }
 
