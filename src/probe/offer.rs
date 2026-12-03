@@ -2,6 +2,7 @@
 //! with the ontology name of each. The sets are those of the rustls aws-lc-rs provider:
 //! `ALL_KX_GROUPS` and `SUPPORTED_SIG_ALGS` in rustls 0.23 `src/crypto/aws_lc_rs/mod.rs`.
 
+use crate::ontology::{Ontology, Policy};
 use rustls::SignatureScheme;
 use rustls::crypto::SupportedKxGroup;
 use rustls::crypto::aws_lc_rs::kx_group;
@@ -71,6 +72,107 @@ pub fn scheme_of(s: SignatureScheme) -> Option<Scheme> {
     schemes().into_iter().find(|x| x.scheme == s)
 }
 
+/// What one handshake offers.
+#[derive(Clone)]
+pub struct Offer {
+    pub groups: Vec<Group>,
+    pub schemes: Vec<Scheme>,
+    pub tls12: bool,
+}
+
+impl Offer {
+    pub fn group_names(&self) -> Vec<String> {
+        self.groups.iter().map(|g| g.tls_name.to_string()).collect()
+    }
+    pub fn scheme_names(&self) -> Vec<String> {
+        self.schemes
+            .iter()
+            .map(|s| s.tls_name.to_string())
+            .collect()
+    }
+}
+
+/// The offers of the seven handshakes. `kx` and `sig` hold: PQC only, classical only, both.
+/// They are `None` when nothing of that dimension counts as PQC under the policy.
+pub struct Offers {
+    pub kx: Option<[Offer; 3]>,
+    pub sig: Option<[Offer; 3]>,
+    pub tls12_only: Offer,
+}
+
+pub fn offers(ontology: &Ontology, policy: &Policy, min_category: u8) -> Offers {
+    let pqc = |name| ontology.counts_as_pqc(name, policy, min_category);
+    let classical = |name| {
+        ontology
+            .algorithm(name)
+            .is_some_and(|a| a.quantum_vulnerable)
+    };
+    let (g_pqc, g_cls): (Vec<Group>, Vec<Group>) = (
+        groups()
+            .into_iter()
+            .filter(|g| pqc(g.ontology_name))
+            .collect(),
+        groups()
+            .into_iter()
+            .filter(|g| classical(g.ontology_name))
+            .collect(),
+    );
+    let (s_pqc, s_cls): (Vec<Scheme>, Vec<Scheme>) = (
+        schemes()
+            .into_iter()
+            .filter(|s| pqc(s.ontology_name))
+            .collect(),
+        schemes()
+            .into_iter()
+            .filter(|s| classical(s.ontology_name))
+            .collect(),
+    );
+    // Signature handshakes may name any group the policy accepts, or a classical one.
+    let g_sig: Vec<Group> = groups()
+        .into_iter()
+        .filter(|g| ontology.allows(policy, g.ontology_name) || classical(g.ontology_name))
+        .collect();
+    let all_schemes = schemes();
+    let three = |pg: Vec<Group>, cg: Vec<Group>, ps: Vec<Scheme>, cs: Vec<Scheme>| {
+        let cat = |a: &[Group], b: &[Group]| [a, b].concat();
+        let cats = |a: &[Scheme], b: &[Scheme]| [a, b].concat();
+        [
+            Offer {
+                groups: pg.clone(),
+                schemes: ps.clone(),
+                tls12: false,
+            },
+            Offer {
+                groups: cg.clone(),
+                schemes: cs.clone(),
+                tls12: true,
+            },
+            Offer {
+                groups: cat(&pg, &cg),
+                schemes: cats(&ps, &cs),
+                tls12: true,
+            },
+        ]
+    };
+    Offers {
+        kx: (!g_pqc.is_empty()).then(|| {
+            three(
+                g_pqc.clone(),
+                g_cls.clone(),
+                all_schemes.clone(),
+                all_schemes.clone(),
+            )
+        }),
+        sig: (!s_pqc.is_empty())
+            .then(|| three(g_sig.clone(), g_sig.clone(), s_pqc.clone(), s_cls.clone())),
+        tls12_only: Offer {
+            groups: g_cls,
+            schemes: s_cls,
+            tls12: true,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +231,90 @@ mod tests {
             scheme_of(SignatureScheme::ML_DSA_65).unwrap().ontology_name,
             "ML-DSA-65"
         );
+    }
+
+    fn names(o: &Offer) -> Vec<String> {
+        o.group_names()
+    }
+    fn cls() -> Vec<&'static str> {
+        vec!["x25519", "secp256r1", "secp384r1"]
+    }
+    const PQC4: [&str; 4] = [
+        "X25519MLKEM768",
+        "SecP256r1MLKEM768",
+        "MLKEM768",
+        "MLKEM1024",
+    ];
+
+    #[test]
+    fn nist_policy_offers() {
+        let o = Ontology::embedded();
+        let r = offers(&o, o.policy("nist").unwrap(), 1);
+        let kx = r.kx.unwrap();
+        assert_eq!(names(&kx[0]), PQC4);
+        assert!(!kx[0].tls12);
+        assert_eq!(names(&kx[1]), cls());
+        assert!(kx[1].tls12);
+        let both: Vec<&str> = PQC4.into_iter().chain(cls()).collect();
+        assert_eq!(names(&kx[2]), both);
+        assert!(kx[2].tls12);
+        let sig = r.sig.unwrap();
+        assert_eq!(sig[0].scheme_names(), ["mldsa44", "mldsa65", "mldsa87"]);
+        assert!(!sig[0].tls12);
+        assert!(sig[1].scheme_names().iter().all(|n| !n.contains("mldsa")));
+        assert!(sig[1].tls12);
+        assert_eq!(
+            &sig[2].scheme_names()[..3],
+            ["mldsa44", "mldsa65", "mldsa87"]
+        );
+        assert_eq!(sig[2].scheme_names().len(), 13);
+    }
+
+    #[test]
+    fn the_minimum_category_filters_the_pqc_offer() {
+        let o = Ontology::embedded();
+        let r = offers(&o, o.policy("nist").unwrap(), 5);
+        assert_eq!(names(&r.kx.unwrap()[0]), ["MLKEM1024"]);
+        assert_eq!(r.sig.unwrap()[0].scheme_names(), ["mldsa87"]);
+    }
+
+    #[test]
+    fn cnsa_counts_no_hybrid() {
+        let o = Ontology::embedded();
+        let r = offers(&o, o.policy("cnsa-2.0").unwrap(), 5);
+        assert_eq!(names(&r.kx.unwrap()[0]), ["MLKEM1024"]);
+    }
+
+    #[test]
+    fn hybrid_deny_leaves_pure_groups() {
+        let o = Ontology::embedded();
+        let p = Policy {
+            hybrid: crate::ontology::HybridSetting::Deny,
+            ..o.policy("nist").unwrap().clone()
+        };
+        let r = offers(&o, &p, 3);
+        assert_eq!(names(&r.kx.unwrap()[0]), ["MLKEM768", "MLKEM1024"]);
+    }
+
+    #[test]
+    fn no_pqc_group_means_no_offer_set() {
+        let o = Ontology::embedded();
+        let p = Policy {
+            allowed: vec![],
+            hybrid: crate::ontology::HybridSetting::Deny,
+            ..o.policy("nist").unwrap().clone()
+        };
+        let r = offers(&o, &p, 1);
+        assert!(r.kx.is_none() && r.sig.is_none());
+    }
+
+    #[test]
+    fn tls12_only_is_classical() {
+        let o = Ontology::embedded();
+        let t = offers(&o, o.policy("nist").unwrap(), 1).tls12_only;
+        assert!(t.tls12);
+        assert_eq!(names(&t), cls());
+        assert!(t.scheme_names().iter().all(|n| !n.contains("mldsa")));
+        assert!(!t.schemes.is_empty());
     }
 }
