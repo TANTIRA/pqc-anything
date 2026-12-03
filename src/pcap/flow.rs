@@ -51,6 +51,9 @@ struct Budget {
     used: usize,
     max: usize,
     bytes_dropped: u64,
+    /// Positions of the out-of-order store that `rebase` looked at.
+    #[cfg(test)]
+    scanned: usize,
 }
 
 impl Budget {
@@ -209,17 +212,31 @@ impl Dir {
         let mut runs = vec![(old, std::mem::take(data))];
         if let Some((buf, bits)) = self.ahead.take() {
             budget.give(AHEAD_COST);
-            let mut run: Option<(usize, Vec<u8>)> = None;
-            for (o, &b) in buf.iter().enumerate() {
-                let have = bits.get(o / 64).is_some_and(|w| w >> (o % 64) & 1 == 1);
-                match (&mut run, have) {
-                    (Some((_, v)), true) => v.push(b),
-                    (None, true) => run = Some((o, vec![b])),
-                    (Some(_), false) => runs.extend(run.take().map(|(s, v)| (to_seq(s), v))),
-                    (None, false) => {}
+            // Word by word up to the end of stored data: a restart costs what the store holds.
+            let end = self.ahead_end.min(buf.len());
+            let bytes = |s: usize, e: usize| buf.get(s..e).unwrap_or_default().to_vec();
+            let mut from: Option<usize> = None;
+            for (w, &word) in bits.iter().enumerate().take(end.div_ceil(64)) {
+                if word == 0 && from.is_none() {
+                    continue;
+                }
+                for bit in 0..64 {
+                    #[cfg(test)]
+                    {
+                        budget.scanned += 1;
+                    }
+                    let o = w * 64 + bit;
+                    match (from, o < end && word >> bit & 1 == 1) {
+                        (None, true) => from = Some(o),
+                        (Some(s), false) => {
+                            runs.push((to_seq(s), bytes(s, o)));
+                            from = None;
+                        }
+                        _ => {}
+                    }
                 }
             }
-            runs.extend(run.map(|(s, v)| (to_seq(s), v)));
+            runs.extend(from.map(|s| (to_seq(s), bytes(s, end))));
         }
         let cut_seq = self.cut_end.map(to_seq);
         if self.main {
@@ -341,6 +358,8 @@ impl Flows {
                 used: 0,
                 max: MAX_BUFFERED,
                 bytes_dropped: 0,
+                #[cfg(test)]
+                scanned: 0,
             },
             connections_dropped: 0,
         }
@@ -357,6 +376,11 @@ impl Flows {
     #[cfg(test)]
     pub(crate) fn buffered_bytes(&self) -> usize {
         self.budget.used
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scanned(&self) -> usize {
+        self.budget.scanned
     }
 
     /// Adds a segment; returns connections that ended (FIN/RST from both sides or the caller said Done).
@@ -431,6 +455,8 @@ impl Flows {
             live.conn.syn_from_a.get_or_insert((i == 0) != s.ack);
             if !dir.syn {
                 dir.syn = true;
+                // The SYN gives the true start: bytes still missing show as a hole.
+                dir.lost_start = false;
                 if !live.released && dir.start.is_some_and(|old| old != seq) {
                     dir.rebase(data, budget, seq);
                 }
@@ -838,6 +864,54 @@ mod tests {
         assert!(out[0].gap, "the earlier bytes were not read");
         assert!(!out[0].capped);
         assert_eq!(overflow.bytes_dropped, 0);
+    }
+
+    #[test]
+    fn restarts_scan_only_the_stored_part_of_the_out_of_order_store() {
+        // Each connection: a start byte, a byte past a hole (this makes the store), 16 earlier
+        // bytes that each restart the stream, then a RST that frees the budget.
+        let mut flows = Flows::new();
+        let (conns, mut n) = (500u32, 0u64);
+        for i in 0..conns {
+            let (c, s) = (client(i), server());
+            let mut segs = vec![seg(c, s, 1_000_000, &[0x16]), seg(c, s, 1_001_000, &[3])];
+            segs.extend((1..=16).map(|k| seg(c, s, 1_000_000 - k, &[0x16])));
+            segs.push(Segment {
+                rst: true,
+                ..seg(c, s, 1_002_000, &[])
+            });
+            for x in segs {
+                n += 1;
+                flows.add(n, x, &mut more);
+            }
+        }
+        // The stored part ends near offset 1 016: at most 16 words of 64 a restart.
+        let restarts = conns as usize * MAX_RESTARTS;
+        assert!(flows.scanned() <= restarts * 16 * 64, "{}", flows.scanned());
+        assert!(flows.scanned() > 0, "the test must reach the store");
+    }
+
+    #[test]
+    fn a_syn_after_the_restart_cap_clears_the_lost_start() {
+        let up = tls_bytes(200, 23);
+        let (c, s) = (client(0), server());
+        // 20 falling one-byte segments: 16 restart the stream, the last 3 are not read.
+        let mut segs: Vec<Segment> = (0..20u32)
+            .rev()
+            .map(|i| {
+                seg(
+                    c,
+                    s,
+                    1001 + 100 + i,
+                    &up[100 + i as usize..101 + i as usize],
+                )
+            })
+            .collect();
+        segs.push(syn(c, s, 1000, false));
+        segs.extend(chunks(c, s, 1001, &up, 100));
+        let (out, _) = run_all(segs);
+        assert_eq!(out[0].a_to_b, up);
+        assert!(!out[0].gap);
     }
 
     #[test]
