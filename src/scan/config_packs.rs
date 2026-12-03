@@ -41,21 +41,25 @@ fn config_use(f: Finding, rule: &str) -> Finding {
     }
 }
 
-/// One directive: its words, its line, and the index of the server block it sits in.
-struct Directive {
-    words: Vec<String>,
-    line: u32,
-    server: Option<usize>,
+/// One directive: its words, the byte span of each word (a quoted word's span holds its quotes),
+/// its line, and the index of the server block it sits in.
+#[allow(dead_code)] // `spans` is read by the codemods (Task 4)
+pub(crate) struct Directive {
+    pub words: Vec<String>,
+    pub spans: Vec<std::ops::Range<usize>>,
+    pub line: u32,
+    pub server: Option<usize>,
 }
 
 /// Directives, the first `server_name` of each server block, and whether the read stopped at
 /// `MAX_DEPTH`. One pass over the text.
-fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>, bool) {
+pub(crate) fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>, bool) {
     let (mut out, mut names): (_, Vec<Option<String>>) = (vec![], vec![]);
     let mut stack: Vec<Option<usize>> = vec![];
     let (mut words, mut word, mut line, mut start) = (vec![], None::<String>, 1, 1);
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
+    let (mut spans, mut wstart, mut wend) = (vec![], 0, 0);
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
         // As in nginx, `#` starts a comment only at the start of a word.
         if (c == '#' && word.is_some())
             || !(matches!(c, '#' | ';' | '{' | '}') || c.is_whitespace())
@@ -63,9 +67,14 @@ fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>, bool) {
             if words.is_empty() && word.is_none() {
                 start = line;
             }
+            if word.is_none() {
+                wstart = i;
+            }
             let w = word.get_or_insert_with(String::new);
+            wend = i + c.len_utf8();
             if c == '"' || c == '\'' {
-                for q in chars.by_ref() {
+                for (j, q) in chars.by_ref() {
+                    wend = j + q.len_utf8();
                     line += u32::from(q == '\n');
                     if q == c {
                         break;
@@ -77,11 +86,14 @@ fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>, bool) {
             }
             continue;
         }
-        words.extend(word.take());
+        if let Some(w) = word.take() {
+            words.push(w);
+            spans.push(wstart..wend);
+        }
         match c {
             '\n' => line += 1,
             '#' => {
-                chars.by_ref().find(|&x| x == '\n');
+                chars.by_ref().find(|&(_, x)| x == '\n');
                 line += 1;
             }
             ';' => {
@@ -93,8 +105,10 @@ fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>, bool) {
                     names[i] = Some(n.clone());
                 }
                 let words = std::mem::take(&mut words);
+                let spans = std::mem::take(&mut spans);
                 out.push(Directive {
                     words,
+                    spans,
                     line: start,
                     server,
                 });
@@ -111,10 +125,12 @@ fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>, bool) {
                 };
                 stack.push(server);
                 words.clear();
+                spans.clear();
             }
             '}' => {
                 stack.pop();
                 words.clear();
+                spans.clear();
             }
             _ => {}
         }
@@ -207,6 +223,41 @@ pub fn nginx_findings(
     }
 }
 
+/// One `key value` line of an sshd file; `span` is the value as `sshd_findings` trims it.
+#[allow(dead_code)] // `span` is read by the codemods (Task 4)
+pub(crate) struct SshdEntry {
+    pub line: u32,
+    pub key: String,
+    pub value: String,
+    pub span: std::ops::Range<usize>,
+}
+
+/// The `key value` lines of an sshd file; a comment line has a key that starts with `#`.
+pub(crate) fn sshd_entries(text: &str) -> Vec<SshdEntry> {
+    let (mut out, mut base) = (vec![], 0);
+    for (n, raw) in text.split_inclusive('\n').enumerate() {
+        let start = base;
+        base += raw.len();
+        let l = raw.trim();
+        let lead = start + raw.len() - raw.trim_start().len();
+        let Some(k) = l.find(|c: char| c.is_whitespace() || c == '=') else {
+            continue;
+        };
+        let sep = l[k..].chars().next().map_or(0, char::len_utf8);
+        let value = &l[k + sep..];
+        let pad = |c: char| c.is_whitespace() || c == '=' || c == '"';
+        let v = value.trim_matches(pad);
+        let from = lead + k + sep + (value.len() - value.trim_start_matches(pad).len());
+        out.push(SshdEntry {
+            line: n as u32 + 1,
+            key: l[..k].to_string(),
+            value: v.to_string(),
+            span: from..from + v.len(),
+        });
+    }
+    out
+}
+
 /// `KexAlgorithms` as one capability finding. Every other keyword goes to the word matcher; the
 /// other `*Algorithms` lists name signature algorithms.
 pub fn sshd_findings(
@@ -218,21 +269,17 @@ pub fn sshd_findings(
 ) -> Outcome {
     let words = Words::new(ont, false);
     let (mut out, mut unreadable) = (vec![], vec![]);
-    for (n, l) in text.lines().enumerate() {
-        let l = l.trim();
-        let Some((key, value)) = l.split_once(|c: char| c.is_whitespace() || c == '=') else {
-            continue;
-        };
+    for e in sshd_entries(text) {
+        let (key, value) = (e.key.as_str(), e.value.as_str());
         if key.starts_with('#') {
             continue;
         }
-        let value = value.trim_matches(|c: char| c.is_whitespace() || c == '=' || c == '"');
         if key.eq_ignore_ascii_case("Include") {
             unreadable.push(format!("{key} {}: not followed", bound(value)));
         }
         let at = At {
             path,
-            line: n as u32 + 1,
+            line: e.line,
             function: None,
             evidence: Evidence::Config,
             observers: SSH_SERVER,
@@ -529,6 +576,36 @@ mod tests {
             assert!(is_sshd(p), "{p}");
         }
         assert!(!is_sshd("etc/ssh/ssh_config"));
+    }
+
+    #[test]
+    fn nginx_word_spans_hold_quotes_in_crlf_and_nested_blocks() {
+        let text = "http {\r\n\tserver {\r\n\t\tssl_ecdh_curve \"X25519:P-256\";\r\n\t}\r\n}";
+        let (d, _, _) = nginx_directives(text);
+        let d = d.iter().find(|d| d.words[0] == "ssl_ecdh_curve").unwrap();
+        assert_eq!(d.spans.len(), d.words.len());
+        assert_eq!(&text[d.spans[0].clone()], "ssl_ecdh_curve");
+        assert_eq!(&text[d.spans[1].clone()], "\"X25519:P-256\"");
+        let text = "a é;\nssl_protocols TLSv1.2 TLSv1.1;";
+        let (d, _, _) = nginx_directives(text);
+        assert_eq!(&text[d[1].spans[2].clone()], "TLSv1.1");
+    }
+
+    #[test]
+    fn sshd_value_spans_follow_the_trimmed_value() {
+        for text in [
+            "KexAlgorithms=a,b",
+            "KexAlgorithms \"a,b\"",
+            "  KexAlgorithms   a,b  \r\n",
+            "# c\r\nKexAlgorithms a,b\r\nX y\r\n",
+        ] {
+            let e = sshd_entries(text);
+            let k = e.iter().find(|e| e.key == "KexAlgorithms").unwrap();
+            assert_eq!(&text[k.span.clone()], "a,b", "{text:?}");
+            assert_eq!(k.value, "a,b");
+        }
+        let e = sshd_entries("# c\r\nKexAlgorithms a,b\r\n");
+        assert_eq!(e.iter().find(|e| e.key == "KexAlgorithms").unwrap().line, 2);
     }
 
     #[test]

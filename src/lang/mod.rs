@@ -44,6 +44,7 @@ fn push_use(
         kwargs: vec![],
         function: func.clone(),
         line: line(n),
+        span: n.byte_range(),
     });
     facts.uses.len() - 1
 }
@@ -77,6 +78,8 @@ pub struct Use {
     pub kwargs: Vec<(String, Arg)>,
     pub function: Option<String>,
     pub line: u32,
+    /// Bytes of the call or reference.
+    pub span: std::ops::Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +91,8 @@ pub struct Field {
     pub line: u32,
     /// The last line of the value, so a list over several lines is known.
     pub end_line: u32,
+    /// Bytes of the value.
+    pub span: std::ops::Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -97,6 +102,8 @@ pub struct StrLit {
     pub function: Option<String>,
     /// Index into `uses` when the literal is an argument of that call.
     pub in_use: Option<usize>,
+    /// Bytes of the literal, quotes included.
+    pub span: std::ops::Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -125,5 +132,75 @@ pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
         Lang::Python => python::extract(source),
         Lang::JavaScript | Lang::TypeScript => javascript::extract(lang, source),
         Lang::Rust => rust::extract(source),
+    }
+}
+
+#[cfg(test)]
+mod span_tests {
+    use super::*;
+
+    fn text<'a>(src: &'a str, r: &std::ops::Range<usize>) -> &'a str {
+        &src[r.clone()]
+    }
+
+    #[test]
+    fn go_spans_are_the_text_as_written() {
+        let src = "package p\nimport (\n\t\"crypto/rsa\"\n\t\"crypto/tls\"\n)\nfunc f() {\n\tk, _ := rsa.GenerateKey(r, 2048)\n\t_ = &tls.Config{\n\t\tServerName: \"x.example\",\n\t\tCurvePreferences: []tls.CurveID{\n\t\t\ttls.X25519,\n\t\t\ttls.CurveP256,\n\t\t},\n\t}\n}\n";
+        let f = extract(Lang::Go, src.as_bytes());
+        let c = f
+            .uses
+            .iter()
+            .find(|u| u.symbol == "crypto/rsa.GenerateKey")
+            .unwrap();
+        assert_eq!(text(src, &c.span), "rsa.GenerateKey(r, 2048)");
+        let cp = f
+            .fields
+            .iter()
+            .find(|x| x.name.ends_with("CurvePreferences"))
+            .unwrap();
+        let v = text(src, &cp.span);
+        assert!(v.starts_with("[]tls.CurveID{") && v.ends_with('}'), "{v}");
+        assert!(v.contains("tls.CurveP256,\n\t\t}"));
+        let s = f.strings.iter().find(|s| s.value == "x.example").unwrap();
+        assert_eq!(text(src, &s.span), "\"x.example\"");
+    }
+
+    #[test]
+    fn javascript_option_literal_lies_inside_the_call() {
+        for (lang, name) in [(Lang::JavaScript, "a.js"), (Lang::TypeScript, "a.ts")] {
+            let src = "import https from 'https';\nconst s = https.createServer({\n  ecdhCurve: 'X25519:P-256',\n  key,\n});\n";
+            let f = extract(lang, src.as_bytes());
+            let c = f
+                .uses
+                .iter()
+                .find(|u| u.symbol == "https.createServer")
+                .expect(name);
+            let lit = f
+                .strings
+                .iter()
+                .find(|s| s.value == "X25519:P-256")
+                .expect(name);
+            assert_eq!(text(src, &lit.span), "'X25519:P-256'");
+            assert!(
+                c.span.start <= lit.span.start && lit.span.end <= c.span.end,
+                "{name}"
+            );
+            assert!(text(src, &c.span).starts_with("https.createServer("));
+        }
+    }
+
+    #[test]
+    fn python_and_rust_spans() {
+        let src = "import hashlib\nh = hashlib.md5(b\"x\")\ns = \"abc\"\n";
+        let f = extract(Lang::Python, src.as_bytes());
+        let c = f.uses.iter().find(|u| u.symbol == "hashlib.md5").unwrap();
+        assert_eq!(text(src, &c.span), "hashlib.md5(b\"x\")");
+        let s = f.strings.iter().find(|s| s.value == "abc").unwrap();
+        assert_eq!(text(src, &s.span), "\"abc\"");
+        let src = "fn f() {\n    let s = \"abc\";\n    let d = md5::compute(s);\n}\n";
+        let f = extract(Lang::Rust, src.as_bytes());
+        let s = f.strings.iter().find(|s| s.value == "abc").unwrap();
+        assert_eq!(text(src, &s.span), "\"abc\"");
+        assert!(f.uses.iter().all(|u| !text(src, &u.span).is_empty()));
     }
 }

@@ -234,6 +234,7 @@ impl<'a> Ex<'a> {
                     line: line(n),
                     function: func.clone(),
                     in_use,
+                    span: n.byte_range(),
                 });
                 return;
             }
@@ -289,6 +290,7 @@ impl<'a> Ex<'a> {
                                     function: func.clone(),
                                     line: line(e),
                                     end_line: e.end_position().row as u32 + 1,
+                                    span: v.byte_range(),
                                 });
                             }
                         }
