@@ -40,7 +40,7 @@ Send that line with your report.
   still gets an **allow** verdict where the design says it must not. This
   covers the `gate` command. `gate` is not built yet, so the rule applies
   from the release that includes it. The
-  [review brief](docs/review/cheat-the-gate.md) lists what we already test.
+  [review brief](docs/review/cheat-the-gate.md) links the cheats we plan to test.
 - A file that makes the tool crash or hang, so that a check cannot finish.
 
 ## What is not

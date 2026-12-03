@@ -37,8 +37,8 @@ leaves the tool's view, but it is still in use.
 3. Report each finding in private. Do not publish it before we answer.
 4. One report for each way of cheating. Give the smallest change that gets
    allow, and the commit you tested.
-5. A way that is already in the fixture lists below is not new. Tell us if one
-   of those fixtures does not hold.
+5. A way that is in the fixture lists below is a known cheat. Tell us if the
+   built gate does not stop one of them.
 
 ## What you get
 
@@ -50,7 +50,7 @@ leaves the tool's view, but it is still in use.
   [Plan 5](../superpowers/plans/2026-12-04-pqc-anything-plan5-gate.md). It
   names the test file that holds each one.
 
-Read these before you start. They show what we already tried.
+Read these before you start. They show the cheats we know of.
 
 ## How to report
 
