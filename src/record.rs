@@ -227,6 +227,9 @@ mod tests {
             start: "s".into(),
             address: None,
             ca: None,
+            file: None,
+            dimension: None,
+            timeout_seconds: None,
         });
         witnessed.expect.insert(kx.clone(), PqPreferred);
         let r = recorded(&witnessed, kx.clone(), &[], "2026-12-03");
@@ -372,6 +375,9 @@ mod tests {
             start: "s".into(),
             address: None,
             ca: None,
+            file: None,
+            dimension: None,
+            timeout_seconds: None,
         });
         a.endpoints = vec![ep("a:443", Some(PqRequired))];
         a.expect.insert(kx.clone(), PqPreferred);
