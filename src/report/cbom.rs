@@ -8,6 +8,8 @@
 use crate::model::{KeySize, Kind, Primitive};
 use crate::ontology::Ontology;
 use crate::probe::Row;
+use crate::probe::check::unreadable;
+use crate::probe::ssh::MARKERS;
 use crate::scan::ScanResult;
 use anyhow::bail;
 use serde_json::{Value, json};
@@ -62,14 +64,13 @@ pub fn probe_cbom(rows: &[Row], as_of: &str) -> Value {
                     .chain(&t.chain)
                     .collect(),
             ),
-            // shortcut: SSH names the ontology does not know are left out, not listed as "unknown".
             (_, Some(s)) => (
                 "ssh",
                 s.pq_kex
                     .iter()
                     .chain(&s.kex)
                     .chain(&s.host_key)
-                    .filter(|n| ont.algorithm(n).is_some())
+                    .filter(|n| !MARKERS.contains(&n.as_str()))
                     .collect(),
             ),
             _ => continue,
@@ -88,7 +89,20 @@ pub fn probe_cbom(rows: &[Row], as_of: &str) -> Value {
             component(&ont, name, None, occurrences)
         })
         .collect();
-    bom(as_of, components)
+    let mut bom = bom(as_of, components);
+    // Nothing is skipped silently: an endpoint that could not be read is named in the BOM.
+    let props: Vec<Value> = rows
+        .iter()
+        .filter(|r| unreadable(r))
+        .map(|r| {
+            let why = r.error.as_deref().unwrap_or("nothing could be assessed");
+            json!({ "name": "pqc-anything:not-assessed", "value": format!("{}: {why}", r.endpoint) })
+        })
+        .collect();
+    if !props.is_empty() {
+        bom["metadata"]["properties"] = props.into();
+    }
+    bom
 }
 
 fn component(ont: &Ontology, name: &str, size: Option<u32>, occurrences: Vec<Value>) -> Value {

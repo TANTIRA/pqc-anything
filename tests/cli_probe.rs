@@ -444,7 +444,7 @@ fn probe_cbom_is_written() {
         ecdsa["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"],
         0
     );
-    // Deterministic: a second run gives the same bytes, apart from nothing (the date is fixed).
+    // Deterministic: a second run gives the same bytes, the date is fixed with --as-of.
     let file2 = out.path().join("b2.json");
     let o = run(
         d.path(),
@@ -492,10 +492,24 @@ fn probe_cbom_skips_an_error_row_and_reads_ssh() {
     assert_eq!(code(&o), 3, "{}", stderr(&o));
     let b: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert!(b["components"].as_array().unwrap().is_empty());
+    let props = b["metadata"]["properties"].as_array().unwrap();
+    assert_eq!(props.len(), 1);
+    assert_eq!(props[0]["name"], "pqc-anything:not-assessed");
+    assert!(
+        props[0]["value"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{dead}: "))
+    );
 
     let ssh = ssh_server(
         b"SSH-2.0-t\r\n",
-        &["mlkem768x25519-sha256", "curve25519-sha256"],
+        &[
+            "mlkem768x25519-sha256",
+            "madeup-kex@example.invalid",
+            "ext-info-s",
+            "kex-strict-s-v00@openssh.com",
+        ],
         &["ssh-ed25519"],
     );
     let o = run(
@@ -514,4 +528,18 @@ fn probe_cbom_skips_an_error_row_and_reads_ssh() {
         k["evidence"]["occurrences"][0]["location"],
         format!("ssh://{ssh}")
     );
+    let m = &cs
+        .iter()
+        .find(|(n, _)| n == "madeup-kex@example.invalid")
+        .unwrap()
+        .1;
+    assert_eq!(
+        m["cryptoProperties"]["algorithmProperties"]["primitive"],
+        "unknown"
+    );
+    assert!(
+        cs.iter()
+            .all(|(n, _)| !n.starts_with("ext-info") && !n.starts_with("kex-strict"))
+    );
+    assert!(b["metadata"].get("properties").is_none());
 }

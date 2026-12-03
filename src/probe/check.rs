@@ -75,7 +75,7 @@ pub fn exit_code(rows: &[Row], expect: bool) -> u8 {
 
 /// An error row, a row with no reading at all, or a TLS row where neither dimension could be
 /// assessed.
-fn unreadable(row: &Row) -> bool {
+pub fn unreadable(row: &Row) -> bool {
     row.error.is_some()
         || (row.tls.is_none() && row.ssh.is_none())
         || row

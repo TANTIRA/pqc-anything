@@ -30,7 +30,7 @@ pub struct SshReading {
 }
 
 /// Protocol markers in the key-exchange list (decision 9). They are not key-exchange methods.
-const MARKERS: [&str; 4] = [
+pub(crate) const MARKERS: [&str; 4] = [
     "ext-info-s",
     "ext-info-c",
     "kex-strict-s-v00@openssh.com",
