@@ -217,6 +217,12 @@ impl<R: Read> Reader<R> {
                 what: "block length below 12 or not a multiple of 4",
             });
         }
+        if is_shb && total < 28 {
+            return Err(FileError::Malformed {
+                at,
+                what: "section header block too short",
+            });
+        }
         let mut left = u64::from(total) - 12 - if is_shb { 4 } else { 0 };
         let mut packet = None;
         match u32_at(&kind, big) {
@@ -257,7 +263,7 @@ impl<R: Read> Reader<R> {
                     u32_at(&f[16..], big),
                 );
                 let link = self.link_of(id as usize, at)?;
-                if u64::from(cap.next_multiple_of(4)) > left {
+                if u64::from(cap).next_multiple_of(4) > left {
                     return Err(FileError::Malformed {
                         at,
                         what: "captured length beyond the block",
@@ -517,6 +523,50 @@ mod tests {
         }
         f.extend(epb(false, 0, &[1], 1));
         assert_eq!(ok(&f).len(), 1);
+    }
+
+    #[test]
+    fn short_section_header_is_malformed() {
+        for be in [false, true] {
+            for total in [12u32, 16, 24] {
+                let mut f = vec![0x0a, 0x0d, 0x0d, 0x0a];
+                w32(&mut f, total, be);
+                w32(&mut f, 0x1a2b_3c4d, be);
+                f.extend([0; 32]);
+                assert!(
+                    matches!(last_err(&f), FileError::Malformed { .. }),
+                    "be={be} total={total}"
+                );
+                // A later section header, not only the first block.
+                let mut g = shb(be);
+                g.extend(&f[..12]);
+                g.extend([0; 32]);
+                assert!(matches!(last_err(&g), FileError::Malformed { .. }));
+            }
+        }
+        // The 16-byte file from the review.
+        let f = [
+            0x0a, 0x0d, 0x0d, 0x0a, 0x0c, 0, 0, 0, 0x4d, 0x3c, 0x2b, 0x1a, 0, 0, 0, 0,
+        ];
+        assert!(matches!(last_err(&f), FileError::Malformed { .. }));
+    }
+
+    #[test]
+    fn enhanced_packet_captured_length_near_u32_max_is_malformed() {
+        for cap in [0xffff_fffdu32, 0xffff_fffe, 0xffff_ffff] {
+            let mut g = shb(false);
+            g.extend(idb(false, 1));
+            w32(&mut g, 6, false);
+            w32(&mut g, 32, false);
+            for x in [0, 0, 0, cap, cap] {
+                w32(&mut g, x, false);
+            }
+            w32(&mut g, 32, false);
+            assert!(
+                matches!(last_err(&g), FileError::Malformed { .. }),
+                "cap {cap:#x}"
+            );
+        }
     }
 
     #[test]
