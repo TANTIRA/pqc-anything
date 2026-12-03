@@ -207,14 +207,14 @@ fn what_was_not_assessed_is_listed() {
     assert!(names(not_assessed(&v, "too large"), "vendor/big.min.js"));
     assert!(names(not_assessed(&v, "binary"), "logo.png"));
     assert!(names(
-        not_assessed(&v, "only screened: Java"),
-        "src/storage/Legacy.java"
+        not_assessed(&v, "only screened: Kotlin"),
+        "src/storage/Legacy.kt"
     ));
     for n in v["not_assessed"].as_array().unwrap() {
         assert!(!n["closes_with"].as_str().unwrap().is_empty(), "{n}");
     }
     let screened = v["screened_only"].as_array().unwrap();
-    assert!(screened.iter().any(|p| p == "src/storage/Legacy.java"));
+    assert!(screened.iter().any(|p| p == "src/storage/Legacy.kt"));
 
     drop_endpoints(t.path());
     let v = scan_json(t.path(), &[]);

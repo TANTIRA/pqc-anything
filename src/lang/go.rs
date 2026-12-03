@@ -24,7 +24,8 @@ pub fn extract(source: &[u8]) -> SourceFacts {
     };
     ex.collect_imports(root, 0);
     ex.walk(root, &None, None, 0);
-    ex.facts.partial |= ex.too_deep.get();
+    ex.facts.too_deep = ex.too_deep.get();
+    ex.facts.partial |= ex.facts.too_deep;
     ex.facts
 }
 

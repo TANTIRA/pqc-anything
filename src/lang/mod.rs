@@ -3,7 +3,10 @@
 use crate::rules::Lang;
 use tree_sitter::{Language, Node, Parser, Tree};
 
+pub mod c;
+pub mod csharp;
 pub mod go;
+pub mod java;
 pub mod javascript;
 pub mod python;
 pub mod rust;
@@ -40,6 +43,7 @@ fn push_use(
         kind,
         symbol,
         canonical,
+        also: vec![],
         args: vec![],
         kwargs: vec![],
         function: func.clone(),
@@ -73,6 +77,9 @@ pub struct Use {
     pub symbol: String,
     /// What a reader would write with no alias: "rsa.GenerateKey".
     pub canonical: String,
+    /// Other names the use may stand for, tried in order after `symbol`: one per wildcard import
+    /// that could have brought the written name ("javax.crypto.Cipher.getInstance").
+    pub also: Vec<String>,
     pub args: Vec<Arg>,
     pub kwargs: Vec<(String, Arg)>,
     pub function: Option<String>,
@@ -105,7 +112,11 @@ pub struct SourceFacts {
     pub fields: Vec<Field>,
     pub strings: Vec<StrLit>,
     pub directives: Vec<(String, u32)>,
+    /// Some of the file is not read: syntax the parser does not read, or nesting past `MAX_DEPTH`.
     pub partial: bool,
+    /// The walk stopped at `MAX_DEPTH` somewhere; `partial` without it means a syntax the parser
+    /// does not read (a macro, a syntax error).
+    pub too_deep: bool,
 }
 
 pub fn lang_of(path: &str) -> Option<Lang> {
@@ -115,6 +126,10 @@ pub fn lang_of(path: &str) -> Option<Lang> {
         "js" | "mjs" | "cjs" | "jsx" => Lang::JavaScript,
         "ts" | "tsx" => Lang::TypeScript,
         "rs" => Lang::Rust,
+        "java" => Lang::Java,
+        "c" | "h" => Lang::C,
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Lang::Cpp,
+        "cs" => Lang::CSharp,
         _ => return None,
     })
 }
@@ -125,5 +140,8 @@ pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
         Lang::Python => python::extract(source),
         Lang::JavaScript | Lang::TypeScript => javascript::extract(lang, source),
         Lang::Rust => rust::extract(source),
+        Lang::Java => java::extract(source),
+        Lang::C | Lang::Cpp => c::extract(lang, source),
+        Lang::CSharp => csharp::extract(source),
     }
 }
