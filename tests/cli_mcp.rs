@@ -1,3 +1,5 @@
+mod support;
+
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -135,7 +137,7 @@ fn legacy_initialize_then_tools_list() {
     assert_eq!(out[0]["result"]["protocolVersion"], "2025-11-25");
     assert_eq!(out[0]["result"]["serverInfo"]["name"], "pqc-anything");
     let tools = out[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1);
+    assert_eq!(tools.len(), 2);
     assert_eq!(tools[0]["name"], "scan");
     assert_eq!(tools[0]["inputSchema"]["additionalProperties"], false);
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
@@ -496,4 +498,178 @@ fn a_bad_root_is_a_startup_error() {
         assert!(out.stdout.is_empty(), "{root}");
         assert!(!out.stderr.is_empty(), "{root}");
     }
+}
+
+// The `probe` tool.
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// A git repository on `branch` with a neutral local identity and no commit.
+fn repo(branch: &str) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    git(d.path(), &["init", "-q", "-b", branch]);
+    git(d.path(), &["config", "user.name", "test"]);
+    git(d.path(), &["config", "user.email", "test@example.invalid"]);
+    git(d.path(), &["config", "commit.gpgsign", "false"]);
+    d
+}
+
+fn commit_all(dir: &Path, msg: &str) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", msg]);
+}
+
+/// A config.yaml with one asset and these endpoints, each trusting `ca.pem`.
+fn config_with(addrs: &[String]) -> String {
+    let mut c = String::from("assets:\n  - name: svc\n    endpoints:\n");
+    for a in addrs {
+        c += &format!("      - address: \"{a}\"\n        ca: \"ca.pem\"\n");
+    }
+    c
+}
+
+fn write_config(dir: &Path, text: &str) {
+    std::fs::create_dir_all(dir.join(".pqc-anything")).unwrap();
+    std::fs::write(dir.join(".pqc-anything/config.yaml"), text).unwrap();
+}
+
+/// A listener that never accepts on its own: `contacted` says whether anything connected.
+struct Watch(std::net::TcpListener);
+
+impl Watch {
+    fn new() -> Self {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        Watch(l)
+    }
+    fn addr(&self) -> String {
+        self.0.local_addr().unwrap().to_string()
+    }
+    fn contacted(&self) -> bool {
+        self.0.accept().is_ok()
+    }
+}
+
+fn call_probe(id: u64, args: Option<Value>) -> String {
+    let mut p = json!({"name": "probe"});
+    if let Some(a) = args {
+        p["arguments"] = a;
+    }
+    req(id, "tools/call", p)
+}
+
+#[test]
+fn tools_list_has_probe() {
+    let d = fixture();
+    let (out, _, _) = session(d.path(), &[req(1, "tools/list", json!({}))]);
+    let tools = out[0]["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["scan", "probe"]);
+    let probe = &tools[1];
+    let props = &probe["inputSchema"]["properties"];
+    assert!(
+        props.is_null() || props.as_object().is_some_and(|m| m.is_empty()),
+        "{probe}"
+    );
+    assert_eq!(probe["inputSchema"]["type"], "object");
+    assert_eq!(probe["annotations"]["readOnlyHint"], true);
+    assert_eq!(probe["annotations"]["openWorldHint"], true);
+}
+
+#[test]
+fn probe_uses_the_config_at_the_merge_base() {
+    use rustls::crypto::aws_lc_rs::kx_group;
+    let p = support::pki(
+        &rcgen::PKCS_ECDSA_P256_SHA256,
+        &rcgen::PKCS_ECDSA_P256_SHA256,
+    );
+    let a = support::tls_server(
+        vec![kx_group::X25519MLKEM768, kx_group::X25519],
+        &p,
+        support::ServerOpts::default(),
+    )
+    .to_string();
+    let (b, c) = (Watch::new(), Watch::new());
+    let d = repo("main");
+    // Only the CA certificate is written and committed; the keys stay in memory.
+    support::write_ca(d.path(), &p);
+    // Forced: a global excludes file may ignore `*.pem`.
+    git(d.path(), &["add", "-f", "ca.pem"]);
+    write_config(d.path(), &config_with(std::slice::from_ref(&a)));
+    commit_all(d.path(), "A");
+    let base = git_out(d.path(), &["rev-parse", "HEAD"]);
+    git(d.path(), &["checkout", "-q", "-b", "work"]);
+    write_config(d.path(), &config_with(&[a.clone(), b.addr()]));
+    commit_all(d.path(), "B");
+    write_config(d.path(), &config_with(&[a.clone(), b.addr(), c.addr()]));
+
+    let (out, _, _) = session(d.path(), &[call_probe(1, None)]);
+    let r = &out[0]["result"];
+    assert_eq!(r["isError"], false, "{r}");
+    let sc = &r["structuredContent"];
+    assert_eq!(sc["untrusted"], true);
+    assert!(sc["note"].as_str().unwrap().contains("config.yaml"));
+    assert_eq!(sc["base"], base.as_str());
+    assert!(sc["as_of"].is_string());
+    let rows = sc["endpoints"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{sc}");
+    assert_eq!(rows[0]["endpoint"], a.as_str());
+    assert_eq!(rows[0]["tls"]["key_exchange"]["posture"], "pq-preferred");
+    let text: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(&text, sc);
+    assert!(!b.contacted() && !c.contacted());
+}
+
+#[test]
+fn probe_refuses_arguments() {
+    let w = Watch::new();
+    let d = repo("main");
+    write_config(d.path(), &config_with(&[w.addr()]));
+    std::fs::write(d.path().join("ca.pem"), "").unwrap();
+    commit_all(d.path(), "c");
+    for args in [json!({"endpoint": "1.2.3.4:443"}), json!({"path": "."})] {
+        let (out, _, _) = session(d.path(), &[call_probe(1, Some(args))]);
+        let r = &out[0]["result"];
+        assert_eq!(r["isError"], true, "{r}");
+        assert!(r.get("structuredContent").is_none());
+    }
+    assert!(!w.contacted());
+    // `arguments` that is not an object stays a protocol error.
+    let (out, _, _) = session(d.path(), &[call_probe(1, Some(json!("x")))]);
+    assert_eq!(out[0]["error"]["code"], -32602);
+}
+
+#[test]
+fn probe_without_a_default_branch_is_an_error_result() {
+    let w = Watch::new();
+    let d = repo("trunk");
+    write_config(d.path(), &config_with(&[w.addr()]));
+    std::fs::write(d.path().join("ca.pem"), "").unwrap();
+    commit_all(d.path(), "c");
+    let (out, _, _) = session(d.path(), &[call_probe(1, None)]);
+    let r = &out[0]["result"];
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(!w.contacted());
 }

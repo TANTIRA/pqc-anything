@@ -446,6 +446,42 @@ fn resolve_lexical(link_path: &str, target: &str) -> Option<String> {
     }
 }
 
+/// The target of refs/remotes/origin/HEAD; else "main"; else "master", if that ref exists.
+pub fn default_branch(repo: &Path) -> Result<String> {
+    if let Ok(out) = git(
+        repo,
+        &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
+    ) {
+        let name = String::from_utf8_lossy(&out).trim().to_string();
+        if !name.is_empty() {
+            return Ok(name);
+        }
+    }
+    for name in ["main", "master"] {
+        let r = format!("refs/heads/{name}");
+        if git(repo, &["rev-parse", "-q", "--verify", &r]).is_ok() {
+            return Ok(name.to_string());
+        }
+    }
+    bail!(
+        "no default branch in {}: no origin/HEAD, main or master",
+        repo.display()
+    )
+}
+
+/// The commit id of the best common ancestor of `a` and `b`.
+pub fn merge_base(repo: &Path, a: &str, b: &str) -> Result<String> {
+    if a.starts_with('-') || b.starts_with('-') {
+        bail!("invalid revision");
+    }
+    let out = git(repo, &["merge-base", a, b])?;
+    let sha = String::from_utf8_lossy(&out).trim().to_string();
+    if sha.is_empty() {
+        bail!("no merge base of {a} and {b}");
+    }
+    Ok(sha)
+}
+
 pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
     if rev.starts_with('-') {
         bail!("invalid revision {rev}");
@@ -1113,5 +1149,35 @@ mod tests {
         let abs = outer.path().join("secret.pem");
         assert!(t.read(abs.to_str().unwrap()).is_err());
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn default_branch_order() {
+        let td = tempfile::tempdir().unwrap();
+        let d = td.path();
+        git_in(d, &["init", "-q", "-b", "trunk"]);
+        fs::write(d.join("a"), "a").unwrap();
+        commit_all(d, "one");
+        assert!(default_branch(d).is_err(), "neither main nor master");
+        git_in(d, &["branch", "master"]);
+        assert_eq!(default_branch(d).unwrap(), "master");
+        git_in(d, &["branch", "main"]);
+        assert_eq!(default_branch(d).unwrap(), "main");
+        git_in(d, &["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+        git_in(
+            d,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/dev",
+            ],
+        );
+        assert_eq!(default_branch(d).unwrap(), "origin/dev");
+
+        let head = String::from_utf8(git(d, &["rev-parse", "HEAD"]).unwrap());
+        fs::write(d.join("b"), "b").unwrap();
+        commit_all(d, "two");
+        assert_eq!(merge_base(d, "HEAD", "main").unwrap(), head.unwrap().trim());
+        assert!(merge_base(d, "-x", "main").is_err());
     }
 }
