@@ -100,79 +100,79 @@ fn key_spec(spec: &str) -> Result<Option<(&'static str, Option<u32>)>, ()> {
     }))
 }
 
-/// One line with its comments taken out, and whether a `/* */` comment runs on past it. Braces
-/// inside a string, and a `${ }` or `%{ }` template in one, are left to the string.
-fn strip(line: &str, mut in_comment: bool) -> (String, bool) {
+/// One line, read once: its text without comments, its braces opened minus closed outside
+/// strings, whether it ends inside a string, and whether a `/* */` comment runs on past it.
+struct Scanned {
+    text: String,
+    depth: i64,
+    open_string: bool,
+    in_comment: bool,
+}
+
+/// Where the scanner is: in a string, or in a `${ }`/`%{ }` template (or a `{` inside one). A
+/// template can hold strings of its own (`"${replace(x, "}", "")}"`), so this is a stack.
+#[derive(Clone, Copy, PartialEq)]
+enum Ctx {
+    Str,
+    Tmpl,
+}
+
+fn scan_line(line: &str, mut in_comment: bool) -> Scanned {
     let c: Vec<char> = line.chars().collect();
-    let (mut out, mut i, mut in_str, mut tmpl) = (String::new(), 0, false, 0usize);
+    let (mut text, mut depth, mut stack) = (String::new(), 0i64, Vec::<Ctx>::new());
+    let mut i = 0;
     while i < c.len() {
-        let next = c.get(i + 1).copied();
+        let (ch, next) = (c[i], c.get(i + 1).copied());
         if in_comment {
-            if c[i] == '*' && next == Some('/') {
+            if ch == '*' && next == Some('/') {
                 in_comment = false;
                 i += 1;
             }
-        } else if in_str {
-            out.push(c[i]);
-            match c[i] {
-                '\\' if tmpl == 0 => {
-                    out.extend(next);
-                    i += 1;
-                }
-                '$' | '%' if next == Some('{') => {
-                    tmpl += 1;
-                    out.push('{');
-                    i += 1;
-                }
-                '{' if tmpl > 0 => tmpl += 1,
-                '}' if tmpl > 0 => tmpl -= 1,
-                '"' if tmpl == 0 => in_str = false,
-                _ => {}
-            }
-        } else {
-            match (c[i], next) {
-                ('#', _) | ('/', Some('/')) => break,
-                ('/', Some('*')) => {
-                    in_comment = true;
-                    i += 1;
-                }
-                ('"', _) => {
-                    in_str = true;
-                    out.push('"');
-                }
-                (ch, _) => out.push(ch),
-            }
+            i += 1;
+            continue;
         }
+        match (stack.last(), ch, next) {
+            (None, '#', _) | (None, '/', Some('/')) => break,
+            (None, '/', Some('*')) => {
+                in_comment = true;
+                i += 2;
+                continue;
+            }
+            (None, '{', _) => depth += 1,
+            (None, '}', _) => depth -= 1,
+            (None | Some(Ctx::Tmpl), '"', _) => stack.push(Ctx::Str),
+            (Some(Ctx::Str), '\\', _) | (Some(Ctx::Str), '$' | '%', Some('$' | '%')) => {
+                // An escape, or `$${`/`%%{` (a literal `${`): the next character is text.
+                text.push(ch);
+                text.extend(next);
+                i += 2;
+                continue;
+            }
+            (Some(Ctx::Str), '$' | '%', Some('{')) => {
+                stack.push(Ctx::Tmpl);
+                text.push(ch);
+                text.push('{');
+                i += 2;
+                continue;
+            }
+            (Some(Ctx::Str), '"', _) => {
+                stack.pop();
+            }
+            (Some(Ctx::Tmpl), '{', _) => stack.push(Ctx::Tmpl),
+            (Some(Ctx::Tmpl), '}', _) => {
+                stack.pop();
+            }
+            _ => {}
+        }
+        text.push(ch);
         i += 1;
     }
-    (out, in_comment)
-}
-
-/// Braces opened minus braces closed, outside strings (the line is already stripped).
-fn depth_change(line: &str) -> i64 {
-    let (mut d, mut in_str, mut tmpl, mut esc) = (0i64, false, 0usize, false);
-    let mut prev = ' ';
-    for ch in line.chars() {
-        if in_str {
-            match ch {
-                _ if esc => esc = false,
-                '\\' if tmpl == 0 => esc = true,
-                '{' if matches!(prev, '$' | '%') || tmpl > 0 => tmpl += 1,
-                '}' if tmpl > 0 => tmpl -= 1,
-                '"' if tmpl == 0 => in_str = false,
-                _ => {}
-            }
-        } else {
-            match ch {
-                '"' => in_str = true,
-                '{' => d += 1,
-                '}' => d -= 1,
-                _ => {}
-            }
-        }
-        prev = ch;
+    Scanned {
+        text,
+        depth,
+        open_string: !stack.is_empty(),
+        in_comment,
     }
-    d
 }
 
 /// `resource "<type>" "<name>" {` (a line that opens the block and holds nothing after it).
@@ -217,8 +217,9 @@ pub fn terraform_findings(path: &str, text: &str, ont: &Ontology) -> Outcome {
             }
             continue;
         }
-        let (l, still) = strip(raw, in_comment);
-        in_comment = still;
+        let scanned = scan_line(raw, in_comment);
+        in_comment = scanned.in_comment;
+        let l = scanned.text;
         if let Some((_, tag)) = l.split_once("<<") {
             let tag = tag.trim().trim_start_matches('-');
             if !tag.is_empty() && tag.chars().all(|c| c.is_alphanumeric() || c == '_') {
@@ -274,40 +275,39 @@ pub fn terraform_findings(path: &str, text: &str, ont: &Ontology) -> Outcome {
                         }),
                         None => Err("not a string literal".to_string()),
                     };
-                    let (alg, bits) = match spec {
-                        Ok(Some(k)) => k,
-                        Ok(None) => continue,
+                    let found = match spec {
+                        Ok(k) => k,
                         Err(why) => {
                             unreadable.push(format!(
                                 "resource {ty}.{name}: customer_master_key_spec {why}"
                             ));
-                            continue;
+                            None
                         }
                     };
-                    let Some(a) = ont.algorithm(alg) else {
-                        continue;
-                    };
-                    let Some(kind) = use_kind(a) else {
-                        continue;
-                    };
-                    let c = CapabilityValue::Unknown;
-                    out.push(Finding {
-                        kind,
-                        algorithm: Some(a.name.clone()),
-                        primitive: a.primitive.clone(),
-                        key_size: bits.map(KeySize::Bits),
-                        category: a.category,
-                        capability: None,
-                        capability_source: None,
-                        long_lived: true,
-                        ..capability(
-                            &at(&[Observer::Command]),
-                            "terraform-kms-key-spec",
-                            lit.unwrap_or(""),
-                            c,
-                            "",
-                        )
+                    let known = found.and_then(|(alg, bits)| {
+                        let a = ont.algorithm(alg)?;
+                        Some((a, use_kind(a)?, bits))
                     });
+                    if let Some((a, kind, bits)) = known {
+                        let c = CapabilityValue::Unknown;
+                        out.push(Finding {
+                            kind,
+                            algorithm: Some(a.name.clone()),
+                            primitive: a.primitive.clone(),
+                            key_size: bits.map(KeySize::Bits),
+                            category: a.category,
+                            capability: None,
+                            capability_source: None,
+                            long_lived: true,
+                            ..capability(
+                                &at(&[Observer::Command]),
+                                "terraform-kms-key-spec",
+                                lit.unwrap_or(""),
+                                c,
+                                "",
+                            )
+                        });
+                    }
                 }
                 (_, Some(s)) => {
                     read.insert(line);
@@ -322,7 +322,18 @@ pub fn terraform_findings(path: &str, text: &str, ont: &Ontology) -> Outcome {
                 _ => {}
             }
         }
-        depth = (depth + depth_change(&l)).max(0);
+        if scanned.open_string {
+            unreadable.push(format!(
+                "line {line}: a string not closed on its line; the blocks after it may be misread"
+            ));
+        }
+        depth += scanned.depth;
+        if depth < 0 {
+            unreadable.push(format!(
+                "line {line}: a `}}` with no block open; the blocks after it may be misread"
+            ));
+            depth = 0;
+        }
         if depth == 0 {
             resource = None;
         }
@@ -547,6 +558,56 @@ mod tests {
         );
         assert!(o.findings[1].observers.is_empty());
         assert!(o.unreadable.is_empty(), "{:?}", o.unreadable);
+    }
+
+    #[test]
+    fn a_quoted_brace_in_a_template_keeps_the_block() {
+        let t = "resource \"aws_lb_listener\" \"a\" {\n  name = \"${replace(var.x, \"}\", \"\")}\"\n  ssl_policy = \"ELBSecurityPolicy-2016-08\"\n}\n";
+        let o = run(t);
+        assert_eq!(
+            caps(&o.findings),
+            [(
+                "terraform-tls-policy",
+                3,
+                Some(CapabilityValue::ClassicalOnly),
+                Some("ELBSecurityPolicy-2016-08")
+            )],
+            "{:?}",
+            o.findings
+        );
+        assert!(o.unreadable.is_empty(), "{:?}", o.unreadable);
+        // `$${` is a literal `${`, not a template.
+        let o = run(&listener(
+            "  name = \"$${x\"\n  ssl_policy = \"ELBSecurityPolicy-2016-08\"\n",
+        ));
+        assert_eq!(caps(&o.findings).len(), 1, "{:?}", o.findings);
+        assert!(o.unreadable.is_empty(), "{:?}", o.unreadable);
+    }
+
+    #[test]
+    fn a_brace_count_that_goes_wrong_is_a_note() {
+        let o = run(
+            "}\nresource \"aws_kms_key\" \"k\" {\n  customer_master_key_spec = \"RSA_2048\"\n}\n",
+        );
+        assert_eq!(
+            o.unreadable,
+            ["line 1: a `}` with no block open; the blocks after it may be misread"]
+        );
+        assert_eq!(o.findings.len(), 1, "{:?}", o.findings);
+        let o = run(&listener(
+            "  name = \"open\n  ssl_policy = \"ELBSecurityPolicy-2016-08\"\n",
+        ));
+        let want = "line 5: a string not closed on its line; the blocks after it may be misread";
+        assert!(o.unreadable.iter().any(|u| u == want), "{:?}", o.unreadable);
+    }
+
+    #[test]
+    fn a_kms_key_with_no_finding_still_closes_its_block() {
+        // A SYMMETRIC_DEFAULT key gives nothing; the next resource is still read at depth 1.
+        let t = "resource \"aws_kms_key\" \"k\" {\n  customer_master_key_spec = \"SYMMETRIC_DEFAULT\"\n}\nresource \"aws_kms_key\" \"r\" {\n  customer_master_key_spec = \"RSA_2048\"\n}\n";
+        let f = run(t).findings;
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].function.as_deref(), Some("resource aws_kms_key.r"));
     }
 
     #[test]
