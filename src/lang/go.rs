@@ -1,8 +1,12 @@
 //! Go extractor: one walk of the tree-sitter tree, import table built first.
 
 use super::{Arg, Field, SourceFacts, StrLit, Use, UseKind};
+use std::cell::Cell;
 use std::collections::HashMap;
 use tree_sitter::{Node, Parser};
+
+/// Deeper nesting is not read: the walk stops and the facts are marked partial.
+const MAX_DEPTH: u32 = 256;
 
 pub fn extract(source: &[u8]) -> SourceFacts {
     let mut parser = Parser::new();
@@ -19,13 +23,15 @@ pub fn extract(source: &[u8]) -> SourceFacts {
     let mut ex = Ex {
         src: source,
         imports: HashMap::new(),
+        too_deep: Cell::new(false),
         facts: SourceFacts {
             partial: root.has_error(),
             ..Default::default()
         },
     };
-    ex.collect_imports(root);
-    ex.walk(root, &None, None);
+    ex.collect_imports(root, 0);
+    ex.walk(root, &None, None, 0);
+    ex.facts.partial |= ex.too_deep.get();
     ex.facts
 }
 
@@ -33,6 +39,7 @@ struct Ex<'a> {
     src: &'a [u8],
     /// Local package name to import path.
     imports: HashMap<String, String>,
+    too_deep: Cell<bool>,
     facts: SourceFacts,
 }
 
@@ -66,7 +73,7 @@ fn is_string(n: Node) -> bool {
 /// `literal_element` and parentheses wrap the real expression.
 fn unwrap(mut n: Node) -> Node {
     while matches!(n.kind(), "literal_element" | "parenthesized_expression")
-        || (n.kind() == "unary_expression" && n.named_child_count() == 1)
+        || (n.kind() == "unary_expression" && Some("&") == op_of(n))
     {
         match n.named_child(0) {
             Some(c) => n = c,
@@ -76,12 +83,21 @@ fn unwrap(mut n: Node) -> Node {
     n
 }
 
+/// The operator of a unary expression.
+fn op_of<'a>(n: Node<'a>) -> Option<&'a str> {
+    n.child_by_field_name("operator").map(|o| o.kind())
+}
+
 impl<'a> Ex<'a> {
     fn text(&self, n: Node) -> String {
         String::from_utf8_lossy(&self.src[n.byte_range()]).into_owned()
     }
 
-    fn collect_imports(&mut self, n: Node) {
+    fn collect_imports(&mut self, n: Node, d: u32) {
+        if d > MAX_DEPTH {
+            self.too_deep.set(true);
+            return;
+        }
         if n.kind() == "import_spec" {
             if let Some(p) = n.child_by_field_name("path") {
                 let path = self.unquote(p);
@@ -96,7 +112,7 @@ impl<'a> Ex<'a> {
             return;
         }
         for c in named(n) {
-            self.collect_imports(c);
+            self.collect_imports(c, d + 1);
         }
     }
 
@@ -123,22 +139,29 @@ impl<'a> Ex<'a> {
         self.qualified(op, f)
     }
 
-    fn arg(&self, n: Node) -> Arg {
+    fn arg(&self, n: Node, d: u32) -> Arg {
+        if d > MAX_DEPTH {
+            self.too_deep.set(true);
+            return Arg::Other;
+        }
         let n = unwrap(n);
         match n.kind() {
             _ if is_string(n) => Arg::Str(self.unquote(n)),
-            "int_literal" => {
-                let t = self.text(n).replace('_', "");
-                let v = match t.get(..2) {
-                    Some("0x" | "0X") => i64::from_str_radix(&t[2..], 16),
-                    _ => t.parse(),
-                };
-                v.map_or(Arg::Other, Arg::Int)
+            "int_literal" => self
+                .text(n)
+                .replace('_', "")
+                .parse()
+                .map_or(Arg::Other, Arg::Int),
+            "unary_expression" if op_of(n) == Some("-") => {
+                match n.child_by_field_name("operand").map(|o| self.arg(o, d + 1)) {
+                    Some(Arg::Int(v)) => Arg::Int(-v),
+                    _ => Arg::Other,
+                }
             }
             "selector_expression" => self
                 .selector(n)
                 .map_or(Arg::Other, |(p, s)| Arg::Name(format!("{p}.{s}"))),
-            "composite_literal" => self.composite_arg(n),
+            "composite_literal" => self.composite_arg(n, d + 1),
             _ => Arg::Other,
         }
     }
@@ -160,17 +183,17 @@ impl<'a> Ex<'a> {
         Some((self.text(unwrap(e.named_child(0)?)), e.named_child(1)?))
     }
 
-    fn composite_arg(&self, n: Node) -> Arg {
+    fn composite_arg(&self, n: Node, d: u32) -> Arg {
         let ty = n.child_by_field_name("type").map(|t| t.kind());
         let els = Self::elements(n);
         match ty {
             Some("slice_type" | "array_type") => {
-                Arg::List(els.into_iter().map(|e| self.arg(e)).collect())
+                Arg::List(els.into_iter().map(|e| self.arg(e, d + 1)).collect())
             }
             Some("qualified_type") => Arg::Obj(
                 els.into_iter()
                     .filter_map(|e| self.keyed(e))
-                    .map(|(k, v)| (k, self.arg(v)))
+                    .map(|(k, v)| (k, self.arg(v, d + 1)))
                     .collect(),
             ),
             _ => Arg::Other,
@@ -197,7 +220,11 @@ impl<'a> Ex<'a> {
         self.facts.uses.len() - 1
     }
 
-    fn walk(&mut self, n: Node, func: &Option<String>, in_use: Option<usize>) {
+    fn walk(&mut self, n: Node, func: &Option<String>, in_use: Option<usize>, d: u32) {
+        if d > MAX_DEPTH {
+            self.too_deep.set(true);
+            return;
+        }
         match n.kind() {
             "comment" => {
                 if let Some(d) = self.text(n).strip_prefix("//go:") {
@@ -224,7 +251,7 @@ impl<'a> Ex<'a> {
                     None => nm,
                 });
                 for c in named(n) {
-                    self.walk(c, &f, None);
+                    self.walk(c, &f, None, d + 1);
                 }
                 return;
             }
@@ -242,11 +269,10 @@ impl<'a> Ex<'a> {
                 if let (Some(p), Some(nm)) = (
                     n.child_by_field_name("package"),
                     n.child_by_field_name("name"),
-                ) {
-                    if let Some((path, name)) = self.qualified(p, nm) {
-                        let c = format!("{}.{name}", pkg_name(&path));
-                        self.push_use(UseKind::Ref, format!("{path}.{name}"), c, n, func);
-                    }
+                ) && let Some((path, name)) = self.qualified(p, nm)
+                {
+                    let c = format!("{}.{name}", pkg_name(&path));
+                    self.push_use(UseKind::Ref, format!("{path}.{name}"), c, n, func);
                 }
                 return;
             }
@@ -257,7 +283,7 @@ impl<'a> Ex<'a> {
                     return;
                 }
             }
-            "call_expression" => return self.call(n, func),
+            "call_expression" => return self.call(n, func, d),
             "composite_literal" => {
                 if let Some(t) = n
                     .child_by_field_name("type")
@@ -270,7 +296,7 @@ impl<'a> Ex<'a> {
                     if let Some((path, ty)) = q {
                         for e in Self::elements(n) {
                             if let Some((key, v)) = self.keyed(e) {
-                                let value = self.arg(v);
+                                let value = self.arg(v, d + 1);
                                 self.facts.fields.push(Field {
                                     name: format!("{path}.{ty}.{key}"),
                                     value,
@@ -285,11 +311,11 @@ impl<'a> Ex<'a> {
             _ => {}
         }
         for c in named(n) {
-            self.walk(c, func, None);
+            self.walk(c, func, None, d + 1);
         }
     }
 
-    fn call(&mut self, n: Node, func: &Option<String>) {
+    fn call(&mut self, n: Node, func: &Option<String>, d: u32) {
         let f = n.child_by_field_name("function");
         let sel = f.filter(|f| f.kind() == "selector_expression");
         let target = sel.and_then(|s| {
@@ -311,7 +337,7 @@ impl<'a> Ex<'a> {
             let vals = args
                 .iter()
                 .filter(|a| a.kind() != "comment")
-                .map(|a| self.arg(*a))
+                .map(|a| self.arg(*a, d + 1))
                 .collect();
             self.facts.uses[i].args = vals;
         }
@@ -320,14 +346,19 @@ impl<'a> Ex<'a> {
             (Some(_), Some(s)) if self.selector(s).is_some() => {}
             (Some(_), Some(s)) => {
                 if let Some(op) = s.child_by_field_name("operand") {
-                    self.walk(op, func, None);
+                    self.walk(op, func, None, d + 1);
                 }
             }
-            (Some(f), None) => self.walk(f, func, None),
+            (Some(f), None) => self.walk(f, func, None, d + 1),
             _ => {}
         }
         for a in args {
-            self.walk(a, func, if is_string(unwrap(a)) { idx } else { None });
+            self.walk(
+                a,
+                func,
+                if is_string(unwrap(a)) { idx } else { None },
+                d + 1,
+            );
         }
     }
 
@@ -468,6 +499,36 @@ func (s *Server) Start() {
     fn bytes_that_are_not_utf8_do_not_panic() {
         let f = extract(Lang::Go, b"package k\nvar s = \"\xff\xfe\"\n");
         assert_eq!(f.strings.len(), 1);
+    }
+
+    #[test]
+    fn a_call_on_a_local_has_an_unknown_type_symbol() {
+        let f = extract(
+            Lang::Go,
+            b"package k\nimport \"crypto/rsa\"\nfunc f(c T) { c.Do(1); rsa.GenerateKey(nil, -1); rsa.GenerateKey(nil, ^1) }",
+        );
+        let u = f.uses.iter().find(|u| u.symbol == "?.Do").unwrap();
+        assert!(matches!(u.kind, UseKind::Call));
+        assert_eq!(u.canonical, "?.Do");
+        assert_eq!(u.args, vec![Arg::Int(1)]);
+        let g: Vec<_> = f
+            .uses
+            .iter()
+            .filter(|u| u.symbol == "crypto/rsa.GenerateKey")
+            .collect();
+        assert_eq!(g[0].args[1], Arg::Int(-1));
+        assert_eq!(g[1].args[1], Arg::Other);
+    }
+
+    #[test]
+    fn deep_nesting_stops_and_is_partial() {
+        let src = format!(
+            "package k\nvar x = {}1{}",
+            "(".repeat(100_000),
+            ")".repeat(100_000)
+        );
+        let f = extract(Lang::Go, src.as_bytes());
+        assert!(f.partial);
     }
 
     #[test]
