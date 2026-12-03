@@ -452,14 +452,82 @@ fn a_dropped_large_hello_reads_classical_with_a_note() {
         "{:?}",
         r.key_exchange.notes
     );
+    // The signature hellos lead with a classical group, so they pass the middlebox.
+    assert_eq!(r.signature.posture, Some(Posture::Classical));
 }
 
 #[test]
 fn a_dead_host_is_an_error_after_one_retry() {
     let start = Instant::now();
     let r = probe_tls(&trusted(dead_addr(), &ec()), &Control::defaults(), T);
-    assert!(r.is_err(), "{r:?}");
+    let err = r.unwrap_err();
+    assert!(err.starts_with("cannot connect: "), "{err}");
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn a_silent_host_is_an_error_after_four_timeouts() {
+    let t = Duration::from_millis(200);
+    let start = Instant::now();
+    let r = probe_tls(&trusted(silent_server(), &ec()), &Control::defaults(), t);
+    assert_eq!(r.unwrap_err(), "no reply");
+    // Four timeouts are 800 ms; nine handshakes with retries would be 3.6 s.
+    assert!(
+        start.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// A proxy that forwards the first `n` connections to `server` and is silent to the rest.
+fn silent_after(server: SocketAddr, n: usize) -> SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for (i, client) in listener.incoming().flatten().enumerate() {
+            std::thread::spawn(move || {
+                let mut client = client;
+                if i >= n {
+                    let _ = std::io::copy(&mut client, &mut std::io::sink());
+                    return;
+                }
+                let mut up = TcpStream::connect(server).unwrap();
+                let (mut c2, mut u2) = (client.try_clone().unwrap(), up.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut u2, &mut c2);
+                    let _ = c2.shutdown(std::net::Shutdown::Write);
+                });
+                let _ = std::io::copy(&mut client, &mut up);
+                let _ = up.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+    addr
+}
+
+#[test]
+fn lowest_version_is_unknown_when_the_tls12_run_gets_no_reply() {
+    let p = ec();
+    let opts = ServerOpts {
+        tls12: true,
+        ..Default::default()
+    };
+    let server = tls_server(vec![kx_group::X25519], &p, opts);
+    // Eight posture handshakes complete or are refused at once; the ninth (TLS 1.2) is silent.
+    let addr = silent_after(server, 8);
+    let r = probe_tls(
+        &trusted(addr, &p),
+        &Control::defaults(),
+        Duration::from_millis(300),
+    )
+    .unwrap();
+    assert_eq!(r.lowest_version, None);
+    assert!(
+        r.notes
+            .contains(&"the TLS 1.2 handshake did not complete: no reply".to_string()),
+        "{:?}",
+        r.notes
+    );
 }
 
 #[test]

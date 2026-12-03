@@ -2,7 +2,7 @@
 //! All TLS work is done by rustls with the aws-lc-rs provider.
 
 use super::Endpoint;
-use super::offer::{Offer, groups, offers, scheme_of, schemes};
+use super::offer::{Group, Offer, groups, offers, scheme_of, schemes};
 use super::posture::{Seen, read_posture};
 use crate::config::Control;
 use crate::model::Posture;
@@ -355,45 +355,32 @@ fn dimension(
         Outcome::NoReply => Seen::NoReply,
         _ => Seen::Failed,
     };
+    let mut four = [pqc, classical, both, reversed];
+    if dim == Dim::Sig {
+        // A classical group first keeps the hello small: a middlebox that drops large hellos
+        // then does not hide the signature reading. A PQC-only server answers with a retry.
+        let is_classical = |g: &Group| {
+            o.algorithm(g.ontology_name)
+                .is_some_and(|a| a.quantum_vulnerable)
+        };
+        for offer in &mut four {
+            offer.groups.sort_by_key(|g| !is_classical(g));
+        }
+    }
     let mut outs = Vec::new();
-    for offer in [&pqc, &classical, &both, &reversed] {
+    for offer in &four {
         outs.push(run(offer)?);
+        // Silent to both single-kind key-exchange hellos: the host does not answer at all.
+        if dim == Dim::Kx && outs.len() == 2 && outs.iter().all(|x| *x == Outcome::NoReply) {
+            return Err("no reply".to_string());
+        }
     }
     let s: Vec<Seen> = outs.iter().map(seen).collect();
     r.handshakes = s.iter().map(|x| label(*x).to_string()).collect();
-    // The server's own preference shows only if both orders give the same kind.
-    let combined = match (s[2], s[3]) {
-        (a, b) if a == b => a,
-        (Seen::Pqc, Seen::Classical) => {
-            r.notes.push(
-                match dim {
-                    Dim::Kx => "the server follows the client's order of groups",
-                    Dim::Sig => "the server follows the client's order of signature schemes",
-                }
-                .to_string(),
-            );
-            Seen::Classical
-        }
-        (a, _) => {
-            r.notes.push(format!(
-                "the reversed handshake gave a different result: {}",
-                r.handshakes[3]
-            ));
-            a
-        }
-    };
-    match read_posture(s[0], s[1], combined) {
-        Ok((p, notes)) => {
-            r.posture = Some(p);
-            r.notes.extend(notes);
-        }
-        // A handshake completed, but none in the shape read_posture needs: nothing showed PQC.
-        Err(_) if s.iter().any(|x| matches!(x, Seen::Pqc | Seen::Classical)) => {
-            r.posture = Some(Posture::Classical)
-        }
-        Err(e) => r.notes.push(e),
-    }
-    let first_is_pure = both
+    let (posture, notes) = assess(&s, dim);
+    r.posture = posture;
+    r.notes.extend(notes);
+    let first_is_pure = four[2]
         .groups
         .first()
         .and_then(|g| o.algorithm(g.ontology_name))
@@ -415,6 +402,51 @@ fn dimension(
         chain = Some(d.chain.clone());
     }
     Ok((r, chain))
+}
+
+/// Combines the two both-kinds runs and reads the posture from the four results
+/// (PQC only, classical only, both with PQC first, both with classical first).
+fn assess(s: &[Seen], dim: Dim) -> (Option<Posture>, Vec<String>) {
+    let mut notes = Vec::new();
+    // The server's own preference shows only if both orders give the same kind.
+    let combined = match (s[2], s[3]) {
+        (a, b) if a == b => a,
+        (Seen::Pqc, Seen::Classical) => {
+            notes.push(
+                match dim {
+                    Dim::Kx => "the server follows the client's order of groups",
+                    Dim::Sig => "the server follows the client's order of signature schemes",
+                }
+                .to_string(),
+            );
+            Seen::Classical
+        }
+        (a, b) => {
+            notes.push(format!(
+                "the reversed handshake gave a different result: {}",
+                label(b)
+            ));
+            // An unconfirmed preference for PQC must not read pq-preferred.
+            if a == Seen::Pqc { Seen::Classical } else { a }
+        }
+    };
+    match read_posture(s[0], s[1], combined) {
+        Ok((p, more)) => {
+            notes.extend(more);
+            (Some(p), notes)
+        }
+        // A handshake completed and none read PQC: classical is all that was observed.
+        Err(_) if s.contains(&Seen::Classical) && !s.contains(&Seen::Pqc) => {
+            notes.push(
+                "no single-kind handshake succeeded; only classical was observed".to_string(),
+            );
+            (Some(Posture::Classical), notes)
+        }
+        Err(e) => {
+            notes.push(e);
+            (None, notes)
+        }
+    }
 }
 
 fn label(s: Seen) -> &'static str {
@@ -599,6 +631,46 @@ impl ResolvesClientCert for NoClientCert {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flaky_endpoint_that_read_pqc_is_not_assessed() {
+        use Seen::*;
+        let (p, notes) = assess(&[Failed, Failed, Pqc, Pqc], Dim::Kx);
+        assert_eq!(p, None);
+        assert_eq!(notes, ["no handshake succeeded"]);
+    }
+
+    #[test]
+    fn only_classical_observed_reads_classical_with_a_note() {
+        use Seen::*;
+        let (p, notes) = assess(&[Classical, Refused, Classical, Classical], Dim::Sig);
+        assert_eq!(p, Some(Posture::Classical));
+        assert_eq!(
+            notes,
+            ["no single-kind handshake succeeded; only classical was observed"]
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_pqc_preference_is_not_pq_preferred() {
+        use Seen::*;
+        for rev in [Refused, Failed, NoReply] {
+            let (p, notes) = assess(&[Pqc, Classical, Pqc, rev], Dim::Kx);
+            assert_eq!(p, Some(Posture::PqOffered), "{rev:?}");
+            assert_eq!(
+                notes,
+                [format!(
+                    "the reversed handshake gave a different result: {}",
+                    label(rev)
+                )]
+            );
+        }
+        // Confirmed in both orders: pq-preferred.
+        assert_eq!(
+            assess(&[Pqc, Classical, Pqc, Pqc], Dim::Kx).0,
+            Some(Posture::PqPreferred)
+        );
+    }
 
     #[test]
     fn a_signature_with_an_unadvertised_scheme_is_refused() {
