@@ -1,4 +1,5 @@
 //! Certificates, public keys and trust stores.
+use super::Outcome;
 use super::screen::use_kind;
 use crate::model::{Evidence, Finding, KeySize, Kind, PathClass, Primitive};
 use crate::ontology::{Algorithm, Ontology};
@@ -28,13 +29,6 @@ pub fn is_cert_or_key(path: &str, head: &[u8]) -> bool {
 
 pub fn is_key_store(path: &str) -> bool {
     ext_in(path, STORE_EXT)
-}
-
-/// What was read from one file: a finding for each certificate or key that was understood,
-/// and one short fixed text for each block that was not. N is the 1-based block position.
-pub struct CertOutcome {
-    pub findings: Vec<Finding>,
-    pub unreadable: Vec<String>,
 }
 
 /// What one certificate or key says, before it becomes a finding.
@@ -78,7 +72,7 @@ impl<'a> Acc<'a> {
     }
 }
 
-pub fn cert_findings(path: &str, bytes: &[u8], ont: &Ontology) -> CertOutcome {
+pub fn cert_findings(path: &str, bytes: &[u8], ont: &Ontology) -> Outcome {
     let mut out = if bytes.starts_with(b"ssh-") || bytes.starts_with(b"ecdsa-sha2-") {
         ssh_finding(path, bytes, ont)
     } else {
@@ -88,7 +82,7 @@ pub fn cert_findings(path: &str, bytes: &[u8], ont: &Ontology) -> CertOutcome {
         } else {
             acc.add(1, "certificate", cert_read(bytes, ont));
         }
-        CertOutcome {
+        Outcome {
             findings: findings(path, &acc),
             unreadable: acc.unreadable,
         }
@@ -192,7 +186,7 @@ fn key_facts<'a>(spki: &SubjectPublicKeyInfo, ont: &'a Ontology) -> Read<'a> {
     })
 }
 
-fn ssh_finding(path: &str, bytes: &[u8], ont: &Ontology) -> CertOutcome {
+fn ssh_finding(path: &str, bytes: &[u8], ont: &Ontology) -> Outcome {
     let word = bytes
         .split(|b| b.is_ascii_whitespace())
         .next()
@@ -204,7 +198,7 @@ fn ssh_finding(path: &str, bytes: &[u8], ont: &Ontology) -> CertOutcome {
             .flatten()
     });
     let Some(a) = algorithm else {
-        return CertOutcome {
+        return Outcome {
             findings: vec![],
             unreadable: vec!["key 1: type not known".into()],
         };
@@ -216,7 +210,7 @@ fn ssh_finding(path: &str, bytes: &[u8], ont: &Ontology) -> CertOutcome {
         sig: None,
         ca: false,
     };
-    CertOutcome {
+    Outcome {
         findings: one(path, "ssh-key", &f).into_iter().collect(),
         unreadable: vec![],
     }
@@ -308,7 +302,7 @@ mod tests {
     use super::*;
     use crate::model::{Evidence, KeySize, Kind, Primitive};
 
-    fn run(name: &str) -> CertOutcome {
+    fn run(name: &str) -> Outcome {
         let p = format!("{}/tests/fixtures/certs/{name}", env!("CARGO_MANIFEST_DIR"));
         cert_findings(name, &std::fs::read(p).unwrap(), &Ontology::embedded())
     }
@@ -404,7 +398,7 @@ mod tests {
         let p = format!("{}/tests/fixtures/certs/{name}", env!("CARGO_MANIFEST_DIR"));
         std::fs::read(p).unwrap()
     }
-    fn on(bytes: &[u8]) -> CertOutcome {
+    fn on(bytes: &[u8]) -> Outcome {
         cert_findings("x.pem", bytes, &Ontology::embedded())
     }
 

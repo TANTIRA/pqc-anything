@@ -1,7 +1,7 @@
 //! The built-in `chooses_in` rule: algorithm names in YAML, JSON, TOML and `.env` files.
 use crate::model::{Evidence, Finding};
 use crate::ontology::Ontology;
-use crate::scan::cert::CertOutcome;
+use crate::scan::Outcome;
 use crate::scan::screen::Words;
 use serde_json::Value;
 
@@ -52,7 +52,7 @@ fn env_pairs(text: &str) -> Vec<(String, String)> {
 
 /// A file that does not parse gives no finding and one `unreadable` entry, so the caller can
 /// list it as not assessed. Each algorithm name in a value is a finding whose function is its key.
-pub fn chooses_in_findings(path: &str, text: &str, ont: &Ontology) -> CertOutcome {
+pub fn chooses_in_findings(path: &str, text: &str, ont: &Ontology) -> Outcome {
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
     // The reason is a fixed text: a parser's message could quote the file.
@@ -70,7 +70,7 @@ pub fn chooses_in_findings(path: &str, text: &str, ont: &Ontology) -> CertOutcom
         match parsed {
             Ok(v) => leaves(&v, "", 0, &mut pairs),
             Err(why) => {
-                return CertOutcome {
+                return Outcome {
                     findings: vec![],
                     unreadable: vec![why.to_string()],
                 };
@@ -98,7 +98,7 @@ pub fn chooses_in_findings(path: &str, text: &str, ont: &Ontology) -> CertOutcom
             ..f
         }));
     }
-    CertOutcome {
+    Outcome {
         findings,
         unreadable: vec![],
     }

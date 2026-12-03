@@ -3,9 +3,10 @@
 //! `value_of_list` of that list, so the policy and the minimum category apply here too.
 use crate::model::{CapabilityValue, Evidence, Finding};
 use crate::ontology::{Ontology, Policy};
+use crate::scan::Outcome;
 use crate::scan::groups::{At, capability, value_of_list};
 use crate::scan::screen::decode;
-use crate::tree::{EntryKind, SIZE_CAP, Tree};
+use crate::tree::{Entry, EntryKind, SIZE_CAP, Tree};
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -157,13 +158,26 @@ fn is_dockerfile(name: &str) -> bool {
         || name.ends_with(".dockerfile")
 }
 
+/// The text of a file, or why it was not read.
+fn read_text(tree: &dyn Tree, e: &Entry) -> Result<String, &'static str> {
+    if e.size > SIZE_CAP {
+        return Err("over the size cap");
+    }
+    let bytes = tree.read(&e.path).map_err(|_| "not read")?;
+    if bytes.len() as u64 > SIZE_CAP {
+        return Err("over the size cap");
+    }
+    decode(&bytes).ok_or("binary file")
+}
+
+/// Findings, and `unreadable`: "<path>: <reason>" for each file that was looked for and not read.
 pub fn stack_findings(
     tree: &dyn Tree,
     uses_go_tls: bool,
     ont: &Ontology,
     policy: &Policy,
     min_category: u8,
-) -> Vec<Finding> {
+) -> Outcome {
     let t = Stacks::embedded();
     let cx = Ctx {
         t: &t,
@@ -171,35 +185,49 @@ pub fn stack_findings(
         policy,
         min: min_category,
     };
-    let (mut out, mut roots, mut docker_env) = (vec![], vec![], vec![]);
+    let (mut out, mut roots, mut docker_env, mut unreadable) = (vec![], vec![], vec![], vec![]);
     for e in tree.entries() {
         let name = file_name(&e.path);
         let wanted = matches!(
             name,
             "go.mod" | "go.work" | "Cargo.toml" | ".nvmrc" | "package.json"
         ) || is_dockerfile(name);
-        if !wanted || e.kind != EntryKind::File || e.size > SIZE_CAP {
+        if !wanted || e.kind != EntryKind::File {
             continue;
         }
-        let Some(text) = tree.read(&e.path).ok().and_then(|b| decode(&b)) else {
-            continue;
+        let text = match read_text(tree, e) {
+            Ok(t) => t,
+            Err(why) => {
+                unreadable.push(format!("{}: {why}", e.path));
+                continue;
+            }
         };
-        match name {
-            "go.mod" | "go.work" => roots.push(go_root(&e.path, &text)),
-            "Cargo.toml" => out.extend(rustls(&cx, &e.path, &text)),
-            ".nvmrc" => out.extend(nvmrc(&cx, &e.path, &text)),
-            "package.json" => out.extend(engines_node(&cx, &e.path, &text)),
+        let read = match name {
+            "go.mod" | "go.work" => {
+                roots.push(go_root(&e.path, &text));
+                Ok(vec![])
+            }
+            "Cargo.toml" => rustls(&cx, &e.path, &text),
+            ".nvmrc" => Ok(nvmrc(&cx, &e.path, &text)),
+            "package.json" => engines_node(&cx, &e.path, &text),
             _ => {
                 let (found, env) = dockerfile(&cx, &e.path, &text);
-                out.extend(found);
                 docker_env.extend(env);
+                Ok(found)
             }
+        };
+        match read {
+            Ok(found) => out.extend(found),
+            Err(why) => unreadable.push(format!("{}: {why}", e.path)),
         }
     }
     if uses_go_tls {
-        out.extend(go_findings(&cx, tree, roots, &docker_env));
+        out.extend(go_findings(&cx, tree, roots, &docker_env, &mut unreadable));
     }
-    out
+    Outcome {
+        findings: out,
+        unreadable,
+    }
 }
 
 struct Setting {
@@ -273,7 +301,7 @@ fn go_debug_lines(path: &str, text: &str) -> Vec<Setting> {
         let l = raw.trim();
         if let Some(rest) = l.strip_prefix("//go:debug ") {
             let kv = rest.split_whitespace().next().unwrap_or("");
-            found.extend(setting(kv, path, i as u32 + 1, l));
+            found.extend(setting(kv, path, i as u32 + 1, &format!("//go:debug {kv}")));
         } else if let Some(name) = l.strip_prefix("package ") {
             return if name.trim() == "main" { found } else { vec![] };
         } else if !(l.is_empty()
@@ -299,6 +327,7 @@ fn go_findings(
     tree: &dyn Tree,
     roots: Vec<GoRoot>,
     docker_env: &[Setting],
+    unreadable: &mut Vec<String>,
 ) -> Vec<Finding> {
     let works: Vec<String> = roots
         .iter()
@@ -310,7 +339,7 @@ fn go_findings(
         .filter(|r| r.work || !works.iter().any(|w| covers(w, &r.dir)))
         .collect();
     for e in tree.entries() {
-        if !e.path.ends_with(".go") || e.kind != EntryKind::File || e.size > SIZE_CAP {
+        if !e.path.ends_with(".go") || e.kind != EntryKind::File {
             continue;
         }
         let dir = dir_of(&e.path);
@@ -321,8 +350,9 @@ fn go_findings(
         else {
             continue;
         };
-        if let Some(text) = tree.read(&e.path).ok().and_then(|b| decode(&b)) {
-            root.settings.extend(go_debug_lines(&e.path, &text));
+        match read_text(tree, e) {
+            Ok(text) => root.settings.extend(go_debug_lines(&e.path, &text)),
+            Err(why) => unreadable.push(format!("{}: {why}", e.path)),
         }
     }
     roots
@@ -379,9 +409,9 @@ pub(super) fn key_lines(text: &str) -> HashMap<&str, u32> {
 /// `rustls` in `[dependencies]` and `[workspace.dependencies]`.
 /// shortcut: a feature that another crate (tokio-rustls, reqwest) switches on for rustls is not
 /// seen, nor are `[target.*.dependencies]`, Cargo.lock or a member that says `workspace = true`.
-fn rustls(cx: &Ctx, path: &str, text: &str) -> Vec<Finding> {
+fn rustls(cx: &Ctx, path: &str, text: &str) -> Result<Vec<Finding>, &'static str> {
     let Ok(doc) = text.parse::<toml::Table>() else {
-        return vec![];
+        return Err("not parsed");
     };
     let tables = [
         doc.get("dependencies"),
@@ -393,13 +423,12 @@ fn rustls(cx: &Ctx, path: &str, text: &str) -> Vec<Finding> {
         .filter_map(|t| t.get("rustls"))
         .next()
     else {
-        return vec![];
+        return Ok(vec![]);
     };
     let line = key_lines(text).get("rustls").copied().unwrap_or(1);
-    let source = text.lines().nth(line as usize - 1).unwrap_or("").trim();
     let (req, default, feats) = match dep {
         toml::Value::String(s) => (Some(s.as_str()), true, vec![]),
-        toml::Value::Table(d) if d.contains_key("workspace") => return vec![],
+        toml::Value::Table(d) if d.contains_key("workspace") => return Ok(vec![]),
         toml::Value::Table(d) => (
             d.get("version").and_then(|v| v.as_str()),
             !["default-features", "default_features"]
@@ -410,7 +439,7 @@ fn rustls(cx: &Ctx, path: &str, text: &str) -> Vec<Finding> {
                 .map(|a| a.iter().filter_map(|f| f.as_str()).collect())
                 .unwrap_or_default(),
         ),
-        _ => return vec![],
+        _ => return Ok(vec![]),
     };
     let has = |f: &str| feats.contains(&f);
     let aws = default || has("aws_lc_rs") || has("prefer-post-quantum");
@@ -426,7 +455,12 @@ fn rustls(cx: &Ctx, path: &str, text: &str) -> Vec<Finding> {
         .zip(req.and_then(|r| version(r, &['^', '='], u32::MAX)))
         .and_then(|(var, v)| pick(&cx.t.rustls, v, Some(var)));
     let value = cx.value(row.map(|r| r.groups.as_slice()));
-    vec![cx.finding("rustls", (path, line), value, source)]
+    // Built from what was read, not copied from the line, which may hold a git URL or a path.
+    let source = format!(
+        "version {}, default-features {default}, features {feats:?}",
+        req.unwrap_or("none")
+    );
+    Ok(vec![cx.finding("rustls", (path, line), value, &source)])
 }
 
 fn nvmrc(cx: &Ctx, path: &str, text: &str) -> Vec<Finding> {
@@ -437,12 +471,12 @@ fn nvmrc(cx: &Ctx, path: &str, text: &str) -> Vec<Finding> {
     vec![cx.finding("node", (path, i as u32 + 1), value, l.trim())]
 }
 
-fn engines_node(cx: &Ctx, path: &str, text: &str) -> Vec<Finding> {
+fn engines_node(cx: &Ctx, path: &str, text: &str) -> Result<Vec<Finding>, &'static str> {
     let Ok(doc) = serde_json::from_str::<serde_json::Value>(text) else {
-        return vec![];
+        return Err("not parsed");
     };
     let Some(range) = doc["engines"]["node"].as_str() else {
-        return vec![];
+        return Ok(vec![]);
     };
     let from = text
         .lines()
@@ -455,7 +489,7 @@ fn engines_node(cx: &Ctx, path: &str, text: &str) -> Vec<Finding> {
         .find(|(_, l)| l.contains("\"node\""))
         .map_or(1, |(i, _)| i as u32 + 1);
     let value = cx.node(version(range, &[], u32::MAX));
-    vec![cx.finding("node", (path, line), value, range)]
+    Ok(vec![cx.finding("node", (path, line), value, range)])
 }
 
 /// The runtime image of a Dockerfile (shortcut: the last `FROM`, resolved through the stage names
@@ -484,11 +518,13 @@ fn dockerfile(cx: &Ctx, path: &str, text: &str) -> (Vec<Finding>, Vec<Setting>) 
                 last = Some((n, l, image));
             }
             "ENV" => {
-                for kv in words.filter_map(|w| w.strip_prefix("GODEBUG=")) {
+                // Only the GODEBUG word is kept: the line may hold other variables, even secrets.
+                for w in words.filter(|w| w.starts_with("GODEBUG=")) {
+                    let kv = &w["GODEBUG=".len()..];
                     env.extend(
                         kv.trim_matches('"')
                             .split(',')
-                            .filter_map(|s| setting(s, path, n, l)),
+                            .filter_map(|s| setting(s, path, n, w)),
                     );
                 }
             }
@@ -545,7 +581,7 @@ mod tests {
     use super::*;
     use crate::model::CapabilityValue::*;
 
-    fn run(files: &[(&str, &str)], go_tls: bool, policy: &str, min: u8) -> Vec<Finding> {
+    fn outcome(files: &[(&str, &str)], go_tls: bool, policy: &str, min: u8) -> Outcome {
         let td = tempfile::tempdir().unwrap();
         for (p, c) in files {
             let f = td.path().join(p);
@@ -555,6 +591,10 @@ mod tests {
         let tree = crate::tree::open_dir(td.path()).unwrap();
         let ont = Ontology::embedded();
         stack_findings(&*tree, go_tls, &ont, ont.policy(policy).unwrap(), min)
+    }
+
+    fn run(files: &[(&str, &str)], go_tls: bool, policy: &str, min: u8) -> Vec<Finding> {
+        outcome(files, go_tls, policy, min).findings
     }
 
     fn nist(files: &[(&str, &str)]) -> Vec<Finding> {
@@ -677,7 +717,7 @@ mod tests {
                 ("go.mod", "go 1.25\n"),
                 ("Dockerfile", "FROM scratch\nENV GODEBUG=tlsmlkem=0\n"),
             ]),
-            "ENV GODEBUG=tlsmlkem=0",
+            "GODEBUG=tlsmlkem=0",
             "Dockerfile",
         );
         let src = "//go:debug tlsmlkem=0\npackage main\n";
@@ -718,7 +758,10 @@ mod tests {
             )
         };
         assert_eq!(at("rustls = \"0.23\"").0, PqOn);
-        assert_eq!(at("rustls = \"0.23\"").1, "rustls = \"0.23\"");
+        assert_eq!(
+            at("rustls = \"0.23\"").1,
+            "version 0.23, default-features true, features []"
+        );
         assert_eq!(
             at("rustls = { version = \"0.23\", default-features = false, features = [\"ring\"] }")
                 .0,
@@ -861,5 +904,87 @@ mod tests {
             ("go.mod", "go 99999999999999.1\n"),
             (".nvmrc", "99999999999\n"),
         ]);
+    }
+
+    #[test]
+    fn capability_source_holds_only_what_was_read() {
+        let env = "FROM scratch\nENV API_TOKEN=s3cr3t-value GODEBUG=tlsmlkem=0 OTHER=x\n";
+        let f = nist(&[("go.mod", "go 1.24\n"), ("Dockerfile", env)]);
+        let (v, src, _) = one(&f, "stack-go");
+        assert_eq!(v, PqAvailable);
+        assert!(src.contains("GODEBUG=tlsmlkem=0"), "{src}");
+        assert!(!src.contains("s3cr3t") && !src.contains("OTHER"), "{src}");
+        let f = nist(&[
+            ("Dockerfile", "ENV A=b GODEBUG=\"default=go1.23,x=1\" C=d\n"),
+            ("go.mod", "go 1.25\n"),
+        ]);
+        assert_eq!(one(&f, "stack-go").1, "GODEBUG=\"default=go1.23,x=1\"");
+        // A comment after a //go:debug line is not copied.
+        let src = "//go:debug tlsmlkem=0 // key=hunter2\npackage main\n";
+        let f = nist(&[("go.mod", "go 1.25\n"), ("m.go", src)]);
+        assert_eq!(one(&f, "stack-go").1, "//go:debug tlsmlkem=0");
+        // A dependency line with a URL or path is not copied.
+        let dep = "rustls = { git = \"https://user:tok3n@host/r\", version = \"0.23\" }";
+        let f = nist(&[("Cargo.toml", &format!("[dependencies]\n{dep}\n"))]);
+        let (_, src, _) = one(&f, "stack-rustls");
+        assert!(!src.contains("tok3n") && !src.contains("host"), "{src}");
+    }
+
+    #[test]
+    fn what_could_not_be_read_is_reported() {
+        let big = "#".repeat(SIZE_CAP as usize + 1);
+        let files: &[(&str, &str)] = &[
+            ("go.mod", "go 1.24\n"),
+            ("a/Cargo.toml", "[dependencies\nrustls = 1"),
+            ("b/package.json", "{\"engines\": "),
+            ("c/Dockerfile", "FROM alpine:3.22\n\u{0}"),
+            ("d/go.mod", &big),
+            ("e/main.go", &big),
+            ("f/.nvmrc", "22\n"),
+        ];
+        let o = outcome(files, true, "nist", 1);
+        let mut u = o.unreadable.clone();
+        u.sort();
+        assert_eq!(
+            u,
+            [
+                "a/Cargo.toml: not parsed",
+                "b/package.json: not parsed",
+                "c/Dockerfile: binary file",
+                "d/go.mod: over the size cap",
+                "e/main.go: over the size cap",
+            ]
+        );
+        // What could be read is still reported.
+        assert_eq!(one(&o.findings, "stack-go").0, PqOn);
+        assert_eq!(one(&o.findings, "stack-node").2, "f/.nvmrc");
+        assert!(
+            outcome(&[("go.mod", "go 1.24\n")], true, "nist", 1)
+                .unreadable
+                .is_empty()
+        );
+        // A .go file is not read when Go TLS is not in use.
+        assert!(
+            outcome(&[("e/main.go", &big)], false, "nist", 1)
+                .unreadable
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn go_1_26_under_a_strict_policy() {
+        let at = |policy: &str, min: u8, extra: &str| {
+            let go = format!("go 1.26\n{extra}");
+            one(&run(&[("go.mod", &go)], true, policy, min), "stack-go").0
+        };
+        // cnsa-2.0 asks a human about every hybrid, so none counts: the default is classical-only
+        // with or without the setting.
+        assert_eq!(at("cnsa-2.0", 5, ""), ClassicalOnly);
+        assert_eq!(at("cnsa-2.0", 5, "godebug tlssecpmlkem=0\n"), ClassicalOnly);
+        // Where hybrids are allowed and the minimum is 5, only SecP384r1MLKEM1024 counts. It is
+        // second in the 1.26 list, so the default is pq-available, and the setting removes it.
+        assert_eq!(at("nist", 5, ""), PqAvailable);
+        assert_eq!(at("nist", 5, "godebug tlssecpmlkem=0\n"), ClassicalOnly);
+        assert_eq!(at("nist", 1, ""), PqOn);
     }
 }

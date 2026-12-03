@@ -17,21 +17,24 @@ pub struct Dep {
 /// Direct dependencies of go.mod (without `// indirect`), Cargo.toml (`dependencies`,
 /// `dev-dependencies`, `build-dependencies`, `workspace.dependencies`), package.json
 /// (`dependencies`, `devDependencies`), requirements*.txt and pyproject.toml (`[project]
-/// dependencies`). Lock files are never read. A manifest that does not parse gives an empty list,
-/// the same as one with no dependencies.
+/// dependencies`). Lock files are never read. A manifest that does not parse gives `Err` with a
+/// fixed text, so it is not taken for one with no dependencies.
 /// shortcut: `[target.*.dependencies]`, Poetry tables and optional dependencies are not read;
 /// add them when a repository needs it.
-pub fn direct_dependencies(path: &str, text: &str) -> Vec<Dep> {
+pub fn direct_dependencies(path: &str, text: &str) -> Result<Vec<Dep>, String> {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let (eco, found): (&str, Vec<(String, u32)>) = match name {
-        "go.mod" => ("go", go_mod(text)),
+    let (eco, found): (&str, Option<Vec<(String, u32)>>) = match name {
+        "go.mod" => ("go", Some(go_mod(text))),
         "Cargo.toml" => ("crates", cargo(text)),
         "package.json" => ("npm", npm(text)),
         "pyproject.toml" => ("pypi", pyproject(text)),
-        n if n.starts_with("requirements") && n.ends_with(".txt") => ("pypi", requirements(text)),
-        _ => return vec![],
+        n if n.starts_with("requirements") && n.ends_with(".txt") => {
+            ("pypi", Some(requirements(text)))
+        }
+        _ => return Ok(vec![]),
     };
-    found
+    let found = found.ok_or_else(|| "manifest not parsed".to_string())?;
+    Ok(found
         .into_iter()
         .map(|(package, line)| Dep {
             ecosystem: eco.to_string(),
@@ -39,7 +42,7 @@ pub fn direct_dependencies(path: &str, text: &str) -> Vec<Dep> {
             path: path.to_string(),
             line,
         })
-        .collect()
+        .collect())
 }
 
 fn go_mod(text: &str) -> Vec<(String, u32)> {
@@ -71,9 +74,9 @@ fn go_mod(text: &str) -> Vec<(String, u32)> {
     out
 }
 
-fn cargo(text: &str) -> Vec<(String, u32)> {
+fn cargo(text: &str) -> Option<Vec<(String, u32)>> {
     let Ok(doc) = text.parse::<toml::Table>() else {
-        return vec![];
+        return None;
     };
     let lines = key_lines(text);
     let tables = ["dependencies", "dev-dependencies", "build-dependencies"]
@@ -88,20 +91,22 @@ fn cargo(text: &str) -> Vec<(String, u32)> {
             lines.get(key.as_str()).copied().unwrap_or(1),
         ));
     }
-    out
+    Some(out)
 }
 
-fn npm(text: &str) -> Vec<(String, u32)> {
+fn npm(text: &str) -> Option<Vec<(String, u32)>> {
     let Ok(doc) = serde_json::from_str::<serde_json::Value>(text) else {
-        return vec![];
+        return None;
     };
     let lines = key_lines(text);
-    ["dependencies", "devDependencies"]
-        .iter()
-        .filter_map(|k| doc.get(*k)?.as_object())
-        .flatten()
-        .map(|(name, _)| (name.clone(), lines.get(name.as_str()).copied().unwrap_or(1)))
-        .collect()
+    Some(
+        ["dependencies", "devDependencies"]
+            .iter()
+            .filter_map(|k| doc.get(*k)?.as_object())
+            .flatten()
+            .map(|(name, _)| (name.clone(), lines.get(name.as_str()).copied().unwrap_or(1)))
+            .collect(),
+    )
 }
 
 /// The package name at the start of a PEP 508 requirement such as `paramiko[gssapi]==3.4`.
@@ -116,20 +121,22 @@ fn pep508_name(s: &str) -> &str {
     &s[..end]
 }
 
-fn pyproject(text: &str) -> Vec<(String, u32)> {
+fn pyproject(text: &str) -> Option<Vec<(String, u32)>> {
     let Ok(doc) = text.parse::<toml::Table>() else {
-        return vec![];
+        return None;
     };
     let lines = key_lines(text);
-    doc.get("project")
-        .and_then(|p| p.get("dependencies")?.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|d| d.as_str())
-        .map(|d| pep508_name(d.trim()))
-        .filter(|n| !n.is_empty())
-        .map(|n| (n.to_string(), lines.get(n).copied().unwrap_or(1)))
-        .collect()
+    Some(
+        doc.get("project")
+            .and_then(|p| p.get("dependencies")?.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.as_str())
+            .map(|d| pep508_name(d.trim()))
+            .filter(|n| !n.is_empty())
+            .map(|n| (n.to_string(), lines.get(n).copied().unwrap_or(1)))
+            .collect(),
+    )
 }
 
 fn requirements(text: &str) -> Vec<(String, u32)> {
@@ -145,6 +152,7 @@ fn requirements(text: &str) -> Vec<(String, u32)> {
         .collect()
 }
 
+// Go packages are found by the source rules, because go.mod names modules, not packages.
 /// A finding for each dependency the ontology lists: `dep-pqc-library` or `dep-legacy-bearing`.
 pub fn dependency_findings(deps: &[Dep], ont: &Ontology) -> Vec<Finding> {
     let mut out = vec![];
@@ -190,6 +198,7 @@ mod tests {
 
     fn names(path: &str, text: &str) -> Vec<(String, u32)> {
         direct_dependencies(path, text)
+            .unwrap()
             .into_iter()
             .map(|d| (d.package, d.line))
             .collect()
@@ -238,43 +247,66 @@ mod tests {
             names("pyproject.toml", py),
             [pair("PyJWT", 4), pair("cryptography", 5)]
         );
-        let d = &direct_dependencies("a/go.mod", gomod)[0];
+        let d = &direct_dependencies("a/go.mod", gomod).unwrap()[0];
         assert_eq!((d.ecosystem.as_str(), d.path.as_str()), ("go", "a/go.mod"));
         assert_eq!(
-            direct_dependencies("a/Cargo.toml", cargo)[0].ecosystem,
+            direct_dependencies("a/Cargo.toml", cargo).unwrap()[0].ecosystem,
             "crates"
         );
-        assert_eq!(direct_dependencies("package.json", pkg)[0].ecosystem, "npm");
         assert_eq!(
-            direct_dependencies("requirements.txt", req)[0].ecosystem,
+            direct_dependencies("package.json", pkg).unwrap()[0].ecosystem,
+            "npm"
+        );
+        assert_eq!(
+            direct_dependencies("requirements.txt", req).unwrap()[0].ecosystem,
             "pypi"
         );
     }
 
     #[test]
-    fn lock_files_and_broken_manifests_give_nothing() {
+    fn lock_files_and_broken_manifests_are_told_apart() {
         assert!(names("Cargo.lock", "[[package]]\nname = \"x\"\n").is_empty());
         assert!(names("package-lock.json", "{\"dependencies\": {\"a\": {}}}").is_empty());
-        for p in [
-            "Cargo.toml",
-            "package.json",
-            "pyproject.toml",
-            "go.mod",
-            "requirements.txt",
+        // No dependencies is `Ok` and empty; text that does not parse is `Err` with a fixed text.
+        for (p, ok) in [
+            ("Cargo.toml", "[package]\nname = \"a\"\n"),
+            ("package.json", "{}"),
+            ("pyproject.toml", "[project]\nname = \"a\"\n"),
         ] {
-            for junk in [
-                "",
-                "[[[",
-                "{\"dependencies\": 3",
-                "\u{0}\u{0}",
-                "require (\n(\n",
-                "-",
-                "==",
-            ] {
-                let _ = names(p, junk);
+            assert_eq!(direct_dependencies(p, ok), Ok(vec![]), "{p}");
+        }
+        for (p, junk) in [
+            ("Cargo.toml", "[dependencies\nserde = 1"),
+            ("package.json", "{\"dependencies\": 3"),
+            ("pyproject.toml", "[[["),
+            ("sub/Cargo.toml", "\u{0}"),
+        ] {
+            assert_eq!(
+                direct_dependencies(p, junk),
+                Err("manifest not parsed".to_string()),
+                "{p}"
+            );
+        }
+        // go.mod and requirements.txt are read line by line and never fail; none of it panics.
+        for p in ["go.mod", "requirements.txt"] {
+            for junk in ["", "\u{0}\u{0}", "require (\n(\n", "-", "=="] {
+                assert!(direct_dependencies(p, junk).is_ok(), "{p}");
             }
         }
-        assert!(names("Cargo.toml", "[dependencies\nserde = 1").is_empty());
+    }
+
+    #[test]
+    fn go_modules_do_not_match_package_entries() {
+        let ont = Ontology::embedded();
+        let deps = direct_dependencies("go.mod", "require golang.org/x/crypto v0.30.0\n").unwrap();
+        assert_eq!(deps[0].package, "golang.org/x/crypto");
+        assert!(dependency_findings(&deps, &ont).is_empty());
+        // The ontology entry is a package, so it matches when a package is named.
+        let ssh = Dep {
+            package: "golang.org/x/crypto/ssh".into(),
+            ..deps[0].clone()
+        };
+        assert_eq!(dependency_findings(&[ssh], &ont).len(), 1);
     }
 
     #[test]
