@@ -98,6 +98,17 @@ skill that teaches the loop.
 This project is not part of, or endorsed by, the Post-Quantum Cryptography
 Alliance (PQCA) of the Linux Foundation.
 
+## Support the project
+
+Donations are welcome and optional. Send SOL or SPL tokens on Solana to:
+
+```
+GPf6gMQWDxPwADKdAbz39JV2owoz3ZyjnamMCEKmENSx
+```
+
+Check every character of the address before you send. A transfer cannot be
+undone.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
