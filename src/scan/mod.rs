@@ -411,13 +411,19 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
             findings.extend(screen::screen_text(p, &text, ont));
             screened_only.push(p.to_string());
             let ext = p.rsplit_once('.').map_or("", |(_, x)| x);
-            if let Some((_, l)) = SCREENED_LANGS.iter().find(|(x, _)| *x == ext) {
-                note(
+            match SCREENED_LANGS.iter().find(|(x, _)| *x == ext) {
+                Some((_, l)) => note(
                     &mut na,
                     format!("only screened: {l}"),
                     p,
                     &format!("syntax rules for {l}; until then, {BY_HAND}"),
-                );
+                ),
+                None => note(
+                    &mut na,
+                    "only screened: no syntax or configuration rules for this file type",
+                    p,
+                    BY_HAND,
+                ),
             }
             continue;
         }
@@ -583,7 +589,10 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
         stage1_unclassified: findings
             .iter()
             .filter(|f| {
-                f.path_class == PathClass::Product && f.dimension.is_some() && f.asset.is_none()
+                // Design, stage 1: legacy uses other than hashes, and capabilities.
+                let counted = f.kind == Kind::Capability
+                    || (f.kind == Kind::LegacyUse && f.primitive != Primitive::Hash);
+                counted && f.path_class == PathClass::Product && f.asset.is_none()
             })
             .count(),
         stage2: states(Dimension::KeyExchange),
@@ -622,6 +631,78 @@ mod tests {
 
     fn of<'a>(r: &'a ScanResult, path: &str) -> Vec<&'a Finding> {
         r.findings.iter().filter(|f| f.path == path).collect()
+    }
+
+    #[test]
+    fn a_file_type_with_no_rules_is_not_assessed() {
+        let files = [
+            ("lib/a.dart", "final k = RSAKeyGenerator();\n"),
+            (
+                "infra/main.tf",
+                "ssl_policy = \"ELBSecurityPolicy-2016-08\"\n",
+            ),
+            ("run.sh", "openssl genrsa 2048\n"),
+        ];
+        let r = scan_files(&files);
+        let n = r
+            .not_assessed
+            .iter()
+            .find(|n| {
+                n.what
+                    .starts_with("only screened: no syntax or configuration rules")
+            })
+            .unwrap_or_else(|| panic!("{:#?}", r.not_assessed));
+        for (p, _) in files {
+            assert!(n.paths.iter().any(|x| x == p), "{p}");
+        }
+        let text = crate::report::text::render(&r);
+        assert!(!text.contains("Not assessed\n  none"));
+        // every screened-only file is in the text report
+        for p in &r.screened_only {
+            assert!(text.contains(&format!("    {p}\n")), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_go_ssh_client_and_server_are_found() {
+        use crate::model::Observer;
+        let client = "package main\n\nimport \"golang.org/x/crypto/ssh\"\n\nfunc main() {\n\tssh.Dial(\"tcp\", \"h:22\", &ssh.ClientConfig{})\n}\n";
+        let server = "package main\n\nimport \"golang.org/x/crypto/ssh\"\n\nfunc s(c net.Conn) {\n\tssh.NewServerConn(c, &ssh.ServerConfig{})\n}\n";
+        let r = scan_files(&[("cmd/c.go", client), ("cmd/s.go", server)]);
+        let c = of(&r, "cmd/c.go");
+        assert!(!c.is_empty(), "{:#?}", r.findings);
+        assert!(
+            c.iter()
+                .all(|f| f.kind == Kind::LegacyUse && f.observers == [Observer::Command]),
+            "{c:#?}"
+        );
+        assert!(c.iter().any(|f| f.matched == "ssh.Dial"), "{c:#?}");
+        let s = of(&r, "cmd/s.go");
+        assert!(
+            s.iter()
+                .any(|f| f.rule == "go-x-ssh-server" && f.observers.contains(&Observer::SshProbe)),
+            "{s:#?}"
+        );
+        assert!(!s.iter().any(|f| f.observers.contains(&Observer::TlsProbe)));
+    }
+
+    #[test]
+    fn stage_1_counts_legacy_uses_other_than_hashes_and_capabilities() {
+        let r = scan_files(&[("settings.yaml", "cipher: aes-128-cbc\n")]);
+        assert!(
+            r.findings
+                .iter()
+                .any(|f| f.algorithm.as_deref() == Some("AES-128"))
+        );
+        assert_eq!(r.stages.stage1_unclassified, 1);
+        // PQC uses and hashes need no asset for stage 1
+        let r = scan_files(&[(
+            "pq.toml",
+            "kem = \"Kyber768\"\nsig = \"ML-DSA-44\"\nh = \"MD5\"\n",
+        )]);
+        assert!(r.findings.iter().any(|f| f.kind == Kind::PqcUse));
+        assert!(r.findings.iter().any(|f| f.primitive == Primitive::Hash));
+        assert_eq!(r.stages.stage1_unclassified, 0, "{:#?}", r.findings);
     }
 
     #[test]

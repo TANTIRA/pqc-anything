@@ -85,3 +85,11 @@ rules:
   - {id: go-mldsa, kind: pqc-use, primitive: signature, lang: go, imports: [crypto/mldsa], observers: [command]}
   # The key length (16, 24 or 32 bytes) picks AES-128, -192 or -256 and is not readable here.
   - {id: go-aes-new-cipher, kind: selection, algorithm: AES, primitive: symmetric-cipher, lang: go, symbols: [crypto/aes.NewCipher], key_size: unknown, observers: [command]}
+  # golang.org/x/crypto/ssh brings SSH key exchange and host and user key signatures that the code
+  # may never name. The algorithm is left unknown: the package also offers mlkem768x25519-sha256
+  # (KeyExchangeMLKEM768X25519, from Go 1.24), and its default list was not confirmed.
+  # A client is seen by no TLS probe and no SSH server probe; a server is seen by an SSH probe.
+  # Confirmed at https://pkg.go.dev/golang.org/x/crypto/ssh (v0.59.0) on 2026-12-04.
+  - {id: go-x-ssh, kind: legacy-use, primitive: key-establishment, lang: go, symbols: ["golang.org/x/crypto/ssh.*"], imports: [golang.org/x/crypto/ssh], observers: [command]}
+  - {id: go-x-ssh-server, kind: legacy-use, primitive: key-establishment, lang: go, symbols: [golang.org/x/crypto/ssh.NewServerConn, golang.org/x/crypto/ssh.ServerConfig], observers: [command, ssh-probe]}
+  - {id: go-x-ssh-keys, kind: legacy-use, primitive: signature, lang: go, symbols: [golang.org/x/crypto/ssh.ParsePrivateKey, golang.org/x/crypto/ssh.NewSignerFromKey, golang.org/x/crypto/ssh.PublicKeys, golang.org/x/crypto/ssh.ParsePublicKey, golang.org/x/crypto/ssh.ParseAuthorizedKey, golang.org/x/crypto/ssh.NewPublicKey, golang.org/x/crypto/ssh.FixedHostKey], observers: [command]}

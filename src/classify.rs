@@ -90,8 +90,9 @@ pub fn classify(f: &mut Finding, control: &Control, as_of: &str) {
     {
         add(f, Label::Deprecated);
     }
-    // Overdue is decided on debt: every finding of tier 1 to 4.
-    if f.tier.is_some_and(|t| t <= 4)
+    // Overdue is decided on debt: every finding of tier 1 to 4. A capability is not debt.
+    if f.kind != Kind::Capability
+        && f.tier.is_some_and(|t| t <= 4)
         && let Some((x, y)) = asset.and_then(|a| a.secret_for_years.zip(a.migration_years))
         && i64::try_from(u64::from(x) + u64::from(y))
             .is_ok_and(|n| n > years_left(as_of, &control.policy.deadline))
@@ -139,7 +140,7 @@ pub(crate) fn blank(
 mod tests {
     use super::*;
     use crate::config::{Asset, Waiver};
-    use crate::model::KeySize;
+    use crate::model::{CapabilityValue, KeySize};
     use Dimension::{KeyExchange, StoredData};
     use Kind::*;
     use Primitive::*;
@@ -312,6 +313,12 @@ mod tests {
         assert!(labels(&c, pqc, "2026-12-03").is_empty());
         let md5 = blank(LegacyUse, Hash, Some("MD5"), "src/pers/a.rs");
         assert!(labels(&c, md5, "2026-12-03").is_empty());
+        // a capability is not debt, whatever its value
+        for v in [CapabilityValue::PqOn, CapabilityValue::ClassicalOnly] {
+            let mut cap = blank(Capability, KeyEstablishment, None, "src/pers/a.rs");
+            cap.capability = Some(v);
+            assert!(labels(&c, cap, "2026-12-03").is_empty());
+        }
         // the largest values do not overflow
         c.assets[0].secret_for_years = Some(u32::MAX);
         c.assets[0].migration_years = Some(u32::MAX);
