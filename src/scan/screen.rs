@@ -24,9 +24,6 @@ const EXTRA_WORDS: &[(&str, &str)] = &[
     ("ffdhe*", "DH"),
 ];
 
-/// `counts_as_pqc` needs a policy; the default one with the lowest category floor.
-const PQC_POLICY: &str = "nist";
-
 const MANIFESTS: &[&str] = &[
     "go.mod",
     "go.sum",
@@ -71,12 +68,15 @@ pub fn screen_strings(
     ont: &Ontology,
 ) -> Vec<Finding> {
     let words = Words::new(ont);
-    let unclaimed = (0..facts.strings.len()).filter(|i| !claimed.contains(i));
+    let mut skip = vec![false; facts.strings.len()];
+    for &i in claimed {
+        if let Some(x) = skip.get_mut(i) {
+            *x = true;
+        }
+    }
+    let unclaimed = facts.strings.iter().zip(skip).filter(|(_, s)| !s);
     unclaimed
-        .flat_map(|i| {
-            let s = &facts.strings[i];
-            words.screen(path, &s.value, s.line, s.function.as_deref())
-        })
+        .flat_map(|(s, _)| words.screen(path, &s.value, s.line, s.function.as_deref()))
         .collect()
 }
 
@@ -89,7 +89,6 @@ struct Node {
 
 /// A trie over the word list, with case and the separators `-` and `_` dropped.
 struct Words<'a> {
-    ont: &'a Ontology,
     algorithms: &'a [Algorithm],
     nodes: Vec<Node>,
 }
@@ -102,7 +101,6 @@ impl<'a> Words<'a> {
     fn new(ont: &'a Ontology) -> Self {
         let algorithms = ont.algorithms();
         let mut w = Words {
-            ont,
             algorithms,
             nodes: vec![Node::default()],
         };
@@ -202,13 +200,9 @@ impl<'a> Words<'a> {
         line: u32,
         function: Option<&str>,
     ) -> Option<Finding> {
-        let pqc = self
-            .ont
-            .policy(PQC_POLICY)
-            .is_some_and(|p| self.ont.counts_as_pqc(&a.name, p, 1));
         let kind = if a.quantum_vulnerable || a.weak {
             Kind::LegacyUse
-        } else if pqc {
+        } else if a.is_asymmetric() {
             Kind::PqcUse
         } else {
             return None;
@@ -287,7 +281,9 @@ mod tests {
             assert_eq!(names(&f), [n], "{t}");
             assert_eq!(f[0].kind, Kind::LegacyUse, "{t}");
         }
-        assert!(screen("kyber768").is_empty()); // pre-standard: counts_as_pqc says no
+        let f = screen("kyber768 dilithium3");
+        assert_eq!(names(&f), ["Kyber768", "Dilithium3"]); // pre-standard: still PQC
+        assert!(f.iter().all(|f| f.kind == Kind::PqcUse));
         assert_eq!(names(&screen("alg: RS256")), ["RSA"]);
         assert_eq!(names(&screen("kex: mldsa65")), ["ML-DSA-65"]);
         assert!(screen("WIDTH = 3; padding = 4").is_empty());
@@ -387,6 +383,19 @@ mod tests {
         let f = screen("token = \"rs256-secret-value\"");
         assert_eq!(names(&f), ["RSA"]);
         assert_eq!(f[0].algorithm.as_deref(), Some("RSA"));
+    }
+
+    #[test]
+    fn many_claimed_strings_stay_linear() {
+        let ont = Ontology::embedded();
+        let src = "const crypto = require('crypto');\n".to_string()
+            + &"crypto.createHash('md5');\n".repeat(100_000);
+        let facts = extract(Lang::JavaScript, src.as_bytes());
+        let all: Vec<usize> = (0..facts.strings.len()).collect();
+        assert!(all.len() >= 100_000);
+        let t = std::time::Instant::now();
+        assert!(screen_strings("a.js", &facts, &all, &ont).is_empty());
+        assert!(t.elapsed().as_secs() < 5);
     }
 
     #[test]

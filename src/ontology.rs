@@ -36,6 +36,16 @@ pub struct Algorithm {
     pub weak: bool,
 }
 
+impl Algorithm {
+    /// Key establishment, signature or public-key encryption: where a PQC name can exist.
+    pub fn is_asymmetric(&self) -> bool {
+        matches!(
+            self.primitive,
+            Primitive::KeyEstablishment | Primitive::Signature | Primitive::PublicKeyEncryption
+        )
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Policy {
     pub name: String,
@@ -166,10 +176,8 @@ impl Ontology {
         let Some(a) = self.algorithm(algorithm) else {
             return false;
         };
-        if !matches!(
-            a.primitive,
-            Primitive::KeyEstablishment | Primitive::Signature | Primitive::PublicKeyEncryption
-        ) || a.quantum_vulnerable
+        if !a.is_asymmetric()
+            || a.quantum_vulnerable
             || a.pre_standard
             || !self.allows(policy, algorithm)
         {
