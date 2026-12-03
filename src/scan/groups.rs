@@ -1,0 +1,332 @@
+//! Group lists and protocol settings as capability findings.
+use crate::lang::{Arg, SourceFacts};
+use crate::model::{CapabilityValue, Evidence, Finding, Kind, PathClass, Primitive};
+use crate::ontology::{Ontology, Policy};
+use crate::rules::Lang;
+use crate::scan::screen::use_kind;
+
+pub const GO_GROUP_FIELDS: &[&str] = &["crypto/tls.Config.CurvePreferences"];
+
+/// `PqOn` when the first group counts as PQC, `PqAvailable` when a later one does. A name that
+/// is not a literal (empty, or a `$` or `{` variable) makes the whole list `Unknown`.
+pub fn value_of_list(
+    groups: &[&str],
+    ont: &Ontology,
+    policy: &Policy,
+    min_category: u8,
+) -> CapabilityValue {
+    if groups.is_empty()
+        || groups
+            .iter()
+            .any(|g| g.is_empty() || g.contains(['$', '{']))
+    {
+        return CapabilityValue::Unknown;
+    }
+    match groups
+        .iter()
+        .position(|g| ont.counts_as_pqc(g, policy, min_category))
+    {
+        Some(0) => CapabilityValue::PqOn,
+        Some(_) => CapabilityValue::PqAvailable,
+        None => CapabilityValue::ClassicalOnly,
+    }
+}
+
+/// Where a setting was read: the fields every finding of that setting shares.
+pub(super) struct At<'a> {
+    pub path: &'a str,
+    pub line: u32,
+    pub function: Option<String>,
+    pub evidence: Evidence,
+}
+
+/// A capability finding; `matched` is the setting's name, `source` the list as written.
+pub(super) fn capability(
+    at: &At,
+    rule: &str,
+    matched: &str,
+    value: CapabilityValue,
+    source: &str,
+) -> Finding {
+    Finding {
+        id: String::new(),
+        kind: Kind::Capability,
+        rule: rule.to_string(),
+        algorithm: None,
+        algorithms: vec![],
+        primitive: if rule == "tls-protocols" {
+            Primitive::Protocol
+        } else {
+            Primitive::KeyEstablishment
+        },
+        key_size: None,
+        category: None,
+        capability: Some(value),
+        capability_source: Some(source.to_string()),
+        long_lived: false,
+        path: at.path.to_string(),
+        line: at.line,
+        function: at.function.clone(),
+        matched: matched.to_string(),
+        evidence: at.evidence.clone(),
+        path_class: PathClass::Product,
+        asset: None,
+        dimension: None,
+        tier: None,
+        stage: None,
+        labels: vec![],
+        observers: vec![],
+    }
+}
+
+/// One capability finding for the list, then one PQC use per PQC group in it.
+pub(super) fn list_findings(
+    at: &At,
+    rule: &str,
+    matched: &str,
+    groups: &[&str],
+    source: &str,
+    (ont, policy, min_category): (&Ontology, &Policy, u8),
+) -> Vec<Finding> {
+    let value = value_of_list(groups, ont, policy, min_category);
+    let cap = capability(at, rule, matched, value, source);
+    let pqc = groups
+        .iter()
+        .filter_map(|g| ont.algorithm(g))
+        .filter(|a| use_kind(a) == Some(Kind::PqcUse))
+        .map(|a| Finding {
+            kind: Kind::PqcUse,
+            algorithm: Some(a.name.clone()),
+            primitive: a.primitive.clone(),
+            category: a.category,
+            capability: None,
+            capability_source: None,
+            matched: a.name.clone(),
+            ..cap.clone()
+        })
+        .collect::<Vec<_>>();
+    std::iter::once(cap).chain(pqc).collect()
+}
+
+/// A Go `tls.Name` constant without its package; "" for anything the tool cannot read.
+fn go_name(a: &Arg) -> &str {
+    match a {
+        Arg::Name(n) => n.strip_prefix("crypto/tls.").unwrap_or(""),
+        _ => "",
+    }
+}
+
+/// Go `CurvePreferences` and `MaxVersion`, Node `ecdhCurve`, Python `set_ecdh_curve`.
+pub fn source_group_findings(
+    path: &str,
+    lang: Lang,
+    facts: &SourceFacts,
+    ont: &Ontology,
+    policy: &Policy,
+    min_category: u8,
+) -> Vec<Finding> {
+    let o = (ont, policy, min_category);
+    let at = |line, function: &Option<String>| At {
+        path,
+        line,
+        function: function.clone(),
+        evidence: Evidence::Source,
+    };
+    let mut out = vec![];
+    match lang {
+        Lang::Go => {
+            for f in &facts.fields {
+                let at = at(f.line, &f.function);
+                if GO_GROUP_FIELDS.contains(&f.name.as_str()) {
+                    let groups: Vec<&str> = match &f.value {
+                        Arg::List(l) => l.iter().map(go_name).collect(),
+                        _ => vec![""],
+                    };
+                    let source = groups.join(", ");
+                    out.extend(list_findings(
+                        &at,
+                        "tls-groups",
+                        "CurvePreferences",
+                        &groups,
+                        &source,
+                        o,
+                    ));
+                } else if f.name == "crypto/tls.Config.MaxVersion" {
+                    let v = go_name(&f.value);
+                    let value = match v {
+                        "VersionTLS13" => continue,
+                        "VersionSSL30" | "VersionTLS10" | "VersionTLS11" | "VersionTLS12" => {
+                            CapabilityValue::ClassicalOnly
+                        }
+                        _ => CapabilityValue::Unknown,
+                    };
+                    out.push(capability(&at, "tls-protocols", "MaxVersion", value, v));
+                }
+            }
+        }
+        Lang::JavaScript | Lang::TypeScript => {
+            for u in &facts.uses {
+                let objects = u.args.iter().filter_map(|a| match a {
+                    Arg::Obj(kv) => Some(kv),
+                    _ => None,
+                });
+                for (_, v) in objects.flatten().filter(|(k, _)| k == "ecdhCurve") {
+                    let s = match v {
+                        Arg::Str(s) => s.as_str(),
+                        _ => "",
+                    };
+                    let groups: Vec<&str> = s.split(':').collect();
+                    out.extend(list_findings(
+                        &at(u.line, &u.function),
+                        "tls-groups",
+                        "ecdhCurve",
+                        &groups,
+                        s,
+                        o,
+                    ));
+                }
+            }
+        }
+        Lang::Python => {
+            for u in facts
+                .uses
+                .iter()
+                .filter(|u| u.symbol.ends_with(".set_ecdh_curve"))
+            {
+                let s = match u.args.first() {
+                    Some(Arg::Str(s)) => s.as_str(),
+                    _ => "",
+                };
+                out.extend(list_findings(
+                    &at(u.line, &u.function),
+                    "tls-groups",
+                    "set_ecdh_curve",
+                    &[s],
+                    s,
+                    o,
+                ));
+            }
+        }
+        Lang::Rust => {}
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::extract;
+    use crate::model::{Evidence, Kind};
+
+    #[test]
+    fn value_of_a_list() {
+        let o = Ontology::embedded();
+        let nist = o.policy("nist").unwrap();
+        let cnsa = o.policy("cnsa-2.0").unwrap();
+        use CapabilityValue::*;
+        assert_eq!(
+            value_of_list(&["X25519MLKEM768", "X25519"], &o, nist, 1),
+            PqOn
+        );
+        assert_eq!(
+            value_of_list(&["X25519", "X25519MLKEM768"], &o, nist, 1),
+            PqAvailable
+        ); // the PQC group is not first
+        assert_eq!(
+            value_of_list(&["X25519", "prime256v1"], &o, nist, 1),
+            ClassicalOnly
+        );
+        assert_eq!(
+            value_of_list(&["X25519MLKEM768", "X25519"], &o, cnsa, 5),
+            ClassicalOnly
+        ); // below the minimum category
+        assert_eq!(value_of_list(&["MLKEM1024"], &o, cnsa, 5), PqOn);
+        assert_eq!(value_of_list(&[], &o, nist, 1), Unknown);
+        assert_eq!(value_of_list(&["$curves"], &o, nist, 1), Unknown); // a name the tool cannot read
+    }
+
+    fn run(lang: Lang, src: &str) -> Vec<Finding> {
+        let o = Ontology::embedded();
+        let facts = extract(lang, src.as_bytes());
+        source_group_findings("a", lang, &facts, &o, o.policy("nist").unwrap(), 1)
+    }
+
+    #[test]
+    fn go_source() {
+        let f = run(
+            Lang::Go,
+            "package k\nimport \"crypto/tls\"\nfunc s() { _ = tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}} }",
+        );
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].kind, Kind::Capability);
+        assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly));
+        assert_eq!(
+            (f[0].rule.as_str(), f[0].evidence.clone()),
+            ("tls-groups", Evidence::Source)
+        );
+        assert_eq!(f[0].matched, "CurvePreferences");
+        assert_eq!(f[0].function.as_deref(), Some("s"));
+        let f = run(
+            Lang::Go,
+            "package k\nimport \"crypto/tls\"\nvar c = tls.Config{MaxVersion: tls.VersionTLS12}",
+        );
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly));
+        assert_eq!(
+            (f[0].rule.as_str(), f[0].matched.as_str()),
+            ("tls-protocols", "MaxVersion")
+        );
+        let f = run(
+            Lang::Go,
+            "package k\nimport \"crypto/tls\"\nvar c = tls.Config{MaxVersion: tls.VersionTLS13}",
+        );
+        assert!(f.is_empty(), "{f:?}");
+    }
+
+    #[test]
+    fn go_multi_line_list_is_one_capability_and_not_counted_twice() {
+        use crate::rules::load_rules;
+        use crate::scan::source::source_findings;
+        let src = "package k\nimport \"crypto/tls\"\nvar c = tls.Config{\n\tCurvePreferences: []tls.CurveID{\n\t\ttls.X25519MLKEM768,\n\t\ttls.X25519,\n\t},\n}\n";
+        let f = run(Lang::Go, src);
+        let kinds: Vec<_> = f.iter().map(|f| f.kind.clone()).collect();
+        assert_eq!(kinds, [Kind::Capability, Kind::PqcUse], "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::PqOn));
+        assert_eq!(f[1].matched, "X25519MLKEM768");
+        // A user rule on a group name: the skip, not a missing rule, keeps it out of the source findings.
+        let o = Ontology::embedded();
+        let user = "rules:\n  - {id: mine, kind: legacy-use, algorithm: X25519, primitive: key-establishment, lang: go, symbols: [crypto/tls.X25519]}\n";
+        let rules =
+            load_rules(&[(".pqc-anything/rules/mine.yaml".into(), user.into())], &o).unwrap();
+        let facts = extract(Lang::Go, src.as_bytes());
+        let r = source_findings("a", Lang::Go, &facts, &rules, &o, GO_GROUP_FIELDS);
+        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        assert_eq!(
+            source_findings("a", Lang::Go, &facts, &rules, &o, &[])
+                .findings
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn node_and_python_source() {
+        let f = run(
+            Lang::JavaScript,
+            "const tls = require('tls');\ntls.createServer({ ecdhCurve: 'X25519' });",
+        );
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly));
+        assert_eq!((f[0].matched.as_str(), f[0].line), ("ecdhCurve", 2));
+        let f = run(
+            Lang::Python,
+            "import ssl\nctx = ssl.create_default_context()\nctx.set_ecdh_curve(\"prime256v1\")\n",
+        );
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly));
+        assert_eq!(
+            (f[0].matched.as_str(), f[0].evidence.clone()),
+            ("set_ecdh_curve", Evidence::Source)
+        );
+    }
+}

@@ -1,0 +1,372 @@
+//! The nginx and sshd configuration packs. Neither follows `include`.
+use crate::model::{CapabilityValue, Evidence, Finding, Primitive};
+use crate::ontology::{Ontology, Policy};
+use crate::scan::groups::{At, capability, list_findings};
+use crate::scan::screen::Words;
+
+/// shortcut: blocks nested deeper than this stop the nginx read (findings so far are kept);
+/// real configurations nest three or four levels, raise it if one needs more.
+const MAX_DEPTH: usize = 32;
+
+fn name_and_parent(path: &str) -> (&str, Option<&str>, &str) {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let parent = (!dir.is_empty()).then(|| dir.rsplit('/').next().unwrap_or(dir));
+    (name, parent, dir)
+}
+
+/// nginx*.conf, **/nginx/**/*.conf, **/sites-available/*, **/sites-enabled/*, **/conf.d/*.conf
+pub fn is_nginx(path: &str) -> bool {
+    let (name, parent, dir) = name_and_parent(path);
+    let conf = name.ends_with(".conf");
+    (conf && name.starts_with("nginx"))
+        || (conf && dir.split('/').any(|d| d == "nginx"))
+        || matches!(parent, Some("sites-available" | "sites-enabled"))
+        || (conf && parent == Some("conf.d"))
+}
+
+/// sshd_config, **/sshd_config.d/*.conf
+pub fn is_sshd(path: &str) -> bool {
+    let (name, parent, _) = name_and_parent(path);
+    name == "sshd_config" || (parent == Some("sshd_config.d") && name.ends_with(".conf"))
+}
+
+/// One directive: its words, its line, and the index of the server block it sits in.
+struct Directive {
+    words: Vec<String>,
+    line: u32,
+    server: Option<usize>,
+}
+
+/// Directives and the first `server_name` of each server block. One pass over the text.
+fn nginx_directives(text: &str) -> (Vec<Directive>, Vec<Option<String>>) {
+    let (mut out, mut names): (_, Vec<Option<String>>) = (vec![], vec![]);
+    let mut stack: Vec<Option<usize>> = vec![];
+    let (mut words, mut word, mut line, mut start) = (vec![], None::<String>, 1, 1);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if !matches!(c, '#' | ';' | '{' | '}') && !c.is_whitespace() {
+            if words.is_empty() && word.is_none() {
+                start = line;
+            }
+            let w = word.get_or_insert_with(String::new);
+            if c == '"' || c == '\'' {
+                for q in chars.by_ref() {
+                    line += u32::from(q == '\n');
+                    if q == c {
+                        break;
+                    }
+                    w.push(q);
+                }
+            } else {
+                w.push(c);
+            }
+            continue;
+        }
+        words.extend(word.take());
+        match c {
+            '\n' => line += 1,
+            '#' => {
+                chars.by_ref().find(|&x| x == '\n');
+                line += 1;
+            }
+            ';' => {
+                let server = stack.last().copied().flatten();
+                if let (Some(i), [d, n, ..]) = (server, words.as_slice())
+                    && d == "server_name"
+                    && names[i].is_none()
+                {
+                    names[i] = Some(n.clone());
+                }
+                let words = std::mem::take(&mut words);
+                out.push(Directive {
+                    words,
+                    line: start,
+                    server,
+                });
+            }
+            '{' => {
+                if stack.len() >= MAX_DEPTH {
+                    break;
+                }
+                let server = if words == ["server"] {
+                    names.push(None);
+                    Some(names.len() - 1)
+                } else {
+                    stack.last().copied().flatten()
+                };
+                stack.push(server);
+                words.clear();
+            }
+            '}' => {
+                stack.pop();
+                words.clear();
+            }
+            _ => {}
+        }
+    }
+    (out, names)
+}
+
+/// `ssl_ecdh_curve` and `ssl_conf_command Groups` lists; `ssl_protocols` without TLS 1.3.
+pub fn nginx_findings(
+    path: &str,
+    text: &str,
+    ont: &Ontology,
+    policy: &Policy,
+    min_category: u8,
+) -> Vec<Finding> {
+    let (directives, names) = nginx_directives(text);
+    let mut out = vec![];
+    for d in directives {
+        let at = At {
+            path,
+            line: d.line,
+            function: d.server.map(|i| match &names[i] {
+                Some(n) => format!("server {n}"),
+                None => "server".to_string(),
+            }),
+            evidence: Evidence::Config,
+        };
+        let w: Vec<&str> = d.words.iter().map(String::as_str).collect();
+        let (matched, list) = match w.as_slice() {
+            ["ssl_ecdh_curve", "auto"] => continue, // the library default, not a list
+            ["ssl_ecdh_curve", rest @ ..] => ("ssl_ecdh_curve".to_string(), rest.join(" ")),
+            ["ssl_conf_command", c @ ("Groups" | "Curves"), rest @ ..] => {
+                (format!("ssl_conf_command {c}"), rest.join(" "))
+            }
+            ["ssl_protocols", rest @ ..] if !rest.contains(&"TLSv1.3") => {
+                let v = CapabilityValue::ClassicalOnly;
+                out.push(capability(
+                    &at,
+                    "tls-protocols",
+                    "ssl_protocols",
+                    v,
+                    &rest.join(" "),
+                ));
+                continue;
+            }
+            _ => continue,
+        };
+        let groups: Vec<&str> = list.split(':').collect();
+        let o = (ont, policy, min_category);
+        out.extend(list_findings(
+            &at,
+            "tls-groups",
+            &matched,
+            &groups,
+            &list,
+            o,
+        ));
+    }
+    out
+}
+
+/// `KexAlgorithms` as one capability finding; the other `*Algorithms` lists name signature
+/// algorithms, and each legacy or PQC name in them is a use finding.
+pub fn sshd_findings(
+    path: &str,
+    text: &str,
+    ont: &Ontology,
+    policy: &Policy,
+    min_category: u8,
+) -> Vec<Finding> {
+    let words = Words::new(ont);
+    let mut out = vec![];
+    for (n, l) in text.lines().enumerate() {
+        let l = l.trim();
+        let Some((key, value)) = l.split_once(|c: char| c.is_whitespace() || c == '=') else {
+            continue;
+        };
+        if key.starts_with('#') {
+            continue;
+        }
+        let value = value.trim_matches(|c: char| c.is_whitespace() || c == '=' || c == '"');
+        let at = At {
+            path,
+            line: n as u32 + 1,
+            function: None,
+            evidence: Evidence::Config,
+        };
+        // `+`, `-` and `^` edit the built-in default set, which the file does not show.
+        let edits_default = value.starts_with(['+', '-', '^']);
+        if key.eq_ignore_ascii_case("KexAlgorithms") {
+            let list = value.trim_start_matches(['+', '-', '^']);
+            let groups: Vec<&str> = list.split(',').collect();
+            let o = (ont, policy, min_category);
+            let mut f = list_findings(&at, "ssh-kex", "KexAlgorithms", &groups, value, o);
+            if edits_default {
+                f[0].capability = Some(CapabilityValue::Unknown);
+            }
+            if value.starts_with('-') {
+                f.truncate(1); // removed names are not uses
+            }
+            out.extend(f);
+        } else if key.to_ascii_lowercase().ends_with("algorithms") && !value.starts_with('-') {
+            let hits = words.screen(path, value, at.line, None);
+            out.extend(hits.into_iter().map(|f| Finding {
+                rule: "ssh-signature".to_string(),
+                primitive: Primitive::Signature,
+                evidence: Evidence::Config,
+                ..f
+            }));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{CapabilityValue, Evidence, Kind, Primitive};
+
+    fn nginx(text: &str) -> Vec<Finding> {
+        let o = Ontology::embedded();
+        nginx_findings("nginx.conf", text, &o, o.policy("nist").unwrap(), 1)
+    }
+    fn ssh(text: &str) -> Vec<Finding> {
+        let o = Ontology::embedded();
+        sshd_findings("sshd_config", text, &o, o.policy("nist").unwrap(), 1)
+    }
+    fn of(f: &[Finding], k: Kind) -> Vec<&Finding> {
+        f.iter().filter(|f| f.kind == k).collect()
+    }
+    const BLOCK: &str = "server {\n  server_name a;\n  ssl_ecdh_curve LIST;\n}";
+
+    #[test]
+    fn nginx_group_list_is_one_finding() {
+        let f = nginx(&BLOCK.replace("LIST", "X25519MLKEM768:X25519"));
+        let c = of(&f, Kind::Capability);
+        assert_eq!(c.len(), 1, "{f:?}");
+        assert_eq!(c[0].capability, Some(CapabilityValue::PqOn));
+        assert_eq!(c[0].rule, "tls-groups");
+        assert_eq!(c[0].matched, "ssl_ecdh_curve");
+        assert_eq!(c[0].function.as_deref(), Some("server a"));
+        assert_eq!(
+            c[0].capability_source.as_deref(),
+            Some("X25519MLKEM768:X25519")
+        );
+        assert_eq!((c[0].line, c[0].evidence.clone()), (3, Evidence::Config));
+        let p = of(&f, Kind::PqcUse);
+        assert_eq!(p.len(), 1, "{f:?}");
+        assert_eq!(p[0].algorithm.as_deref(), Some("X25519MLKEM768"));
+        assert!(of(&f, Kind::LegacyUse).is_empty());
+    }
+
+    #[test]
+    fn changing_the_list_keeps_rule_function_and_matched() {
+        let a = nginx(&BLOCK.replace("LIST", "X25519MLKEM768:X25519"));
+        let b = nginx(&BLOCK.replace("LIST", "X25519"));
+        let (a, b) = (of(&a, Kind::Capability)[0], of(&b, Kind::Capability)[0]);
+        assert_eq!(
+            (&a.rule, &a.function, &a.matched),
+            (&b.rule, &b.function, &b.matched)
+        );
+        assert_eq!(b.capability, Some(CapabilityValue::ClassicalOnly));
+    }
+
+    #[test]
+    fn nginx_protocols() {
+        let f = nginx("ssl_protocols TLSv1.2;");
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly));
+        assert_eq!(
+            (f[0].rule.as_str(), f[0].function.clone()),
+            ("tls-protocols", None)
+        );
+        assert!(nginx("ssl_protocols TLSv1.2 TLSv1.3;").is_empty());
+    }
+
+    #[test]
+    fn a_second_list_in_one_block_is_a_second_finding() {
+        let f = nginx(
+            "server {\n  ssl_ecdh_curve X25519;\n  ssl_conf_command Groups X25519:X25519MLKEM768;\n}",
+        );
+        let c = of(&f, Kind::Capability);
+        assert_eq!(c.len(), 2, "{f:?}");
+        assert_eq!(c[0].matched, "ssl_ecdh_curve");
+        assert_eq!(c[1].matched, "ssl_conf_command Groups");
+        assert_eq!(c[1].capability, Some(CapabilityValue::PqAvailable));
+        assert_eq!(c[1].function.as_deref(), Some("server"));
+    }
+
+    #[test]
+    fn nginx_reader_handles_comments_quotes_and_nesting() {
+        let f = nginx(
+            "# ssl_ecdh_curve X25519;\nhttp {\n server {\n  location / { ssl_ecdh_curve 'X25519'; }\n  server_name b c;\n }\n}\ninclude other.conf;",
+        );
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].function.as_deref(), Some("server b"));
+        assert_eq!(f[0].line, 4);
+        assert!(nginx("ssl_ecdh_curve auto;").is_empty()); // not an explicit list
+    }
+
+    #[test]
+    fn sshd() {
+        let f = ssh("# comment\nKexAlgorithms mlkem768x25519-sha256,curve25519-sha256\n");
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::PqOn));
+        assert_eq!(
+            (f[0].rule.as_str(), f[0].matched.as_str(), f[0].line),
+            ("ssh-kex", "KexAlgorithms", 2)
+        );
+        assert_eq!(f[1].kind, Kind::PqcUse);
+        let f = ssh("KexAlgorithms sntrup761x25519-sha512,curve25519-sha256");
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::ClassicalOnly)); // not in either policy
+        let f = ssh("HostKeyAlgorithms ssh-rsa");
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].kind, Kind::LegacyUse);
+        assert_eq!(f[0].algorithm.as_deref(), Some("RSA"));
+        assert_eq!(
+            (f[0].primitive.clone(), f[0].evidence.clone()),
+            (Primitive::Signature, Evidence::Config)
+        );
+        // A list that edits the default set cannot be read without the default.
+        let f = ssh("KexAlgorithms -mlkem768x25519-sha256");
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::Unknown));
+    }
+
+    #[test]
+    fn file_names() {
+        for p in [
+            "nginx.conf",
+            "etc/nginx-site.conf",
+            "etc/nginx/x/y.conf",
+            "a/sites-enabled/default",
+            "a/sites-available/x",
+            "a/conf.d/x.conf",
+        ] {
+            assert!(is_nginx(p), "{p}");
+        }
+        for p in ["a/conf.d/x.txt", "nginx/readme.md", "x.conf"] {
+            assert!(!is_nginx(p), "{p}");
+        }
+        for p in [
+            "sshd_config",
+            "etc/ssh/sshd_config",
+            "etc/ssh/sshd_config.d/10.conf",
+        ] {
+            assert!(is_sshd(p), "{p}");
+        }
+        assert!(!is_sshd("etc/ssh/ssh_config"));
+    }
+
+    #[test]
+    fn hostile_input_stays_linear_and_does_not_panic() {
+        let t = std::time::Instant::now();
+        for s in [
+            "{".repeat(1_000_000),
+            "}".repeat(1_000_000),
+            "server {".repeat(200_000),
+            format!("ssl_ecdh_curve {};", "X25519:".repeat(200_000)),
+            "\"".repeat(1_000_001),
+            "é\u{0}#;'".repeat(200_000),
+        ] {
+            nginx(&s);
+            ssh(&s);
+        }
+        ssh(&format!("KexAlgorithms {}", "a,".repeat(500_000)));
+        assert!(t.elapsed().as_secs() < 5);
+    }
+}

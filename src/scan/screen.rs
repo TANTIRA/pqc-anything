@@ -88,7 +88,7 @@ struct Node {
 }
 
 /// A trie over the word list, with case and the separators `-` and `_` dropped.
-struct Words<'a> {
+pub(super) struct Words<'a> {
     algorithms: &'a [Algorithm],
     nodes: Vec<Node>,
 }
@@ -98,7 +98,7 @@ fn is_sep(c: char) -> bool {
 }
 
 impl<'a> Words<'a> {
-    fn new(ont: &'a Ontology) -> Self {
+    pub(super) fn new(ont: &'a Ontology) -> Self {
         let algorithms = ont.algorithms();
         let mut w = Words {
             algorithms,
@@ -169,7 +169,7 @@ impl<'a> Words<'a> {
     }
 
     /// One finding per word found. `first_line` is the line of the first character.
-    fn screen(
+    pub(super) fn screen(
         &self,
         path: &str,
         text: &str,

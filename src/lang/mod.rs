@@ -86,6 +86,8 @@ pub struct Field {
     pub value: Arg,
     pub function: Option<String>,
     pub line: u32,
+    /// The last line of the value, so a list over several lines is known.
+    pub end_line: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]

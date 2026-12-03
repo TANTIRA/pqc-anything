@@ -4,10 +4,13 @@
 # Also RSASSA-PSS (1.2.840.113549.1.1.10) and sha224WithRSAEncryption (.14) https://www.rfc-editor.org/rfc/rfc4055;
 # DSA (id-dsa, id-dsa-with-sha1) and ecdsa-with-SHA1 https://www.rfc-editor.org/rfc/rfc3279; ecdsa-with-SHA224 https://www.rfc-editor.org/rfc/rfc5758.
 # Left out: SLH-DSA (not confirmed here).
+# TLS group names MLKEM512, MLKEM768, MLKEM1024 (values 512-514): IANA TLS Supported Groups,
+# https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8.
+# sntrup761x25519-sha512 (OpenSSH, https://man.openbsd.org/sshd_config) is left out: no policy allows it.
 algorithms:
-  - {name: 'ML-KEM-512', primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 1}
-  - {name: 'ML-KEM-768', primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 3}
-  - {name: 'ML-KEM-1024', primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 5}
+  - {name: 'ML-KEM-512', aliases: ['MLKEM512'], primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 1}
+  - {name: 'ML-KEM-768', aliases: ['MLKEM768'], primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 3}
+  - {name: 'ML-KEM-1024', aliases: ['MLKEM1024'], primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 5}
   - {name: 'ML-DSA-44', primitive: signature, standard: 'FIPS 204', oid: ['2.16.840.1.101.3.4.3.17'], quantum_vulnerable: false, category: 2}
   - {name: 'ML-DSA-65', primitive: signature, standard: 'FIPS 204', oid: ['2.16.840.1.101.3.4.3.18'], quantum_vulnerable: false, category: 3}
   - {name: 'ML-DSA-87', primitive: signature, standard: 'FIPS 204', oid: ['2.16.840.1.101.3.4.3.19'], quantum_vulnerable: false, category: 5}

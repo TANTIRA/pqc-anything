@@ -87,11 +87,11 @@ pub fn source_findings(
     }
 }
 
-/// A reference that is one of the names in a group-list field on the same line.
+/// A reference that is one of the names in a group-list field, within the lines of that field.
 fn in_group_list(u: &Use, facts: &SourceFacts, group_fields: &[&str]) -> bool {
     u.kind == UseKind::Ref
         && facts.fields.iter().any(|f| {
-            f.line == u.line
+            (f.line..=f.end_line).contains(&u.line)
                 && group_fields.contains(&f.name.as_str())
                 && matches!(&f.value, Arg::List(l) if l.iter().any(|a| matches!(a, Arg::Name(n) if *n == u.symbol)))
         })

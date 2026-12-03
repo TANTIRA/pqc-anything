@@ -288,6 +288,7 @@ impl<'a> Ex<'a> {
                                     value,
                                     function: func.clone(),
                                     line: line(e),
+                                    end_line: e.end_position().row as u32 + 1,
                                 });
                             }
                         }
