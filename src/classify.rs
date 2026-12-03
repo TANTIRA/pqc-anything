@@ -86,20 +86,22 @@ pub fn classify(f: &mut Finding, control: &Control, as_of: &str) {
             ),
             |a| a.quantum_vulnerable,
         );
-    if vulnerable {
-        if control
+    if vulnerable
+        && control
             .policy
             .deprecated_after
             .as_deref()
             .is_some_and(|d| as_of > d)
-        {
-            add(f, Label::Deprecated);
-        }
-        if let Some((x, y)) = asset.and_then(|a| a.secret_for_years.zip(a.migration_years))
-            && i64::from(x + y) > years_left(as_of, &control.policy.deadline)
-        {
-            add(f, Label::Overdue);
-        }
+    {
+        add(f, Label::Deprecated);
+    }
+    // Overdue is decided on debt: every finding of tier 1 to 4.
+    if f.tier.is_some_and(|t| t <= 4)
+        && let Some((x, y)) = asset.and_then(|a| a.secret_for_years.zip(a.migration_years))
+        && i64::try_from(u64::from(x) + u64::from(y))
+            .is_ok_and(|n| n > years_left(as_of, &control.policy.deadline))
+    {
+        add(f, Label::Overdue);
     }
 }
 
@@ -287,6 +289,30 @@ mod tests {
         c.assets[0].secret_for_years = None;
         c.assets[0].migration_years = None;
         assert!(labels(&c, f, "2026-12-03").is_empty());
+        // debt of any kind is overdue; a tier 5 finding never is
+        c.assets[1].secret_for_years = Some(10);
+        c.assets[1].migration_years = Some(2);
+        let mut aes = blank(LegacyUse, SymmetricCipher, Some("AES"), "src/pers/a.rs");
+        aes.key_size = Some(KeySize::Bits(128));
+        assert_eq!(labels(&c, aes, "2026-12-03"), vec![Label::Overdue]);
+        let mut pqc = blank(
+            PqcUse,
+            KeyEstablishment,
+            Some("ML-KEM-768"),
+            "src/pers/a.rs",
+        );
+        pqc.category = Some(3);
+        c.min_category = 5;
+        assert_eq!(labels(&c, pqc.clone(), "2026-12-03"), vec![Label::Overdue]);
+        c.min_category = 3; // not below the minimum: not debt
+        assert!(labels(&c, pqc, "2026-12-03").is_empty());
+        let md5 = blank(LegacyUse, Hash, Some("MD5"), "src/pers/a.rs");
+        assert!(labels(&c, md5, "2026-12-03").is_empty());
+        // the largest values do not overflow
+        c.assets[0].secret_for_years = Some(u32::MAX);
+        c.assets[0].migration_years = Some(u32::MAX);
+        let f = lu(KeyEstablishment, "src/np/a.rs");
+        assert_eq!(labels(&c, f, "2026-12-03"), vec![Label::Overdue]);
         assert_eq!(years_left("2026-12-03", "2035-12-31"), 9);
         assert_eq!(years_left("2026-12-03", "2035-12-03"), 9);
         assert_eq!(years_left("2026-12-03", "2035-12-02"), 8);
