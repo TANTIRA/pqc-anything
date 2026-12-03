@@ -8,7 +8,7 @@ use pqc_anything::report::cbom::{cbom, check_cbom_target};
 use pqc_anything::report::{json, text};
 use pqc_anything::scan::{load_checked_control, scan};
 use pqc_anything::targets::{add_not_assessed, check_targets};
-use pqc_anything::tree::{open_commit, open_dir};
+use pqc_anything::tree::{open_commit, open_dir, open_on_demand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -92,6 +92,14 @@ enum Cmd {
     },
 }
 
+/// Writes the report. A reader that closed the pipe early (`| head -1`) is not an error.
+fn emit(w: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
+    match w.write_all(text.as_bytes()).and_then(|()| w.flush()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        r => r,
+    }
+}
+
 fn as_of_or_today(as_of: Option<String>) -> Result<String> {
     match as_of {
         Some(d) if is_date(&d) => Ok(d),
@@ -124,10 +132,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
             bail!("--expect compares TLS endpoints with config.yaml and cannot be used with --ssh");
         }
         let as_of = as_of_or_today(as_of)?;
-        let tree = open_dir(Path::new("."))?;
+        // Read on demand: no walk of the directory, no git, git-ignored files visible.
+        let tree = open_on_demand(Path::new("."))?;
         if let Some(file) = &cbom_file {
             check_cbom_target(Path::new("."), file)?;
         }
+        // This tree lists nothing, so the loader is given the in-tree config file by path.
+        let in_tree = Path::new(".pqc-anything/config.yaml");
+        let config = match config {
+            None if in_tree.symlink_metadata().is_ok() => {
+                // Through the tree first: a link that leaves the directory is refused.
+                tree.read(".pqc-anything/config.yaml")
+                    .with_context(|| format!("cannot read {}", in_tree.display()))?;
+                Some(in_tree.to_path_buf())
+            }
+            c => c,
+        };
         let control = load_checked_control(tree.as_ref(), config.as_deref())?;
         let input = ListInput {
             typed: &typed,
@@ -143,14 +163,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         let mut rows = probe::run(&list, &control, &opts);
         check::add_checks(&mut rows, &control, &as_of);
         let policy = &control.policy.name;
-        print!(
-            "{}",
-            if as_json {
-                json::render_probe(&rows, &as_of, policy)
-            } else {
-                text::render_probe(&rows, &as_of, policy)
-            }
-        );
+        let out = if as_json {
+            json::render_probe(&rows, &as_of, policy)
+        } else {
+            text::render_probe(&rows, &as_of, policy)
+        };
+        emit(&mut std::io::stdout(), &out)?;
         return Ok(ExitCode::from(check::exit_code(&rows, expect)));
     }
     let Cmd::Scan {
@@ -180,27 +198,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
         std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))?;
     }
     if !check {
-        print!(
-            "{}",
-            if as_json {
-                json::render(&r)
-            } else {
-                text::render(&r)
-            }
-        );
+        let out = if as_json {
+            json::render(&r)
+        } else {
+            text::render(&r)
+        };
+        emit(&mut std::io::stdout(), &out)?;
         return Ok(ExitCode::SUCCESS);
     }
     // Written after the CBOM, so that the flag changes only what is printed.
     let checked = check_targets(&r, &control, &as_of);
     add_not_assessed(&mut r, &control, &checked);
     if as_json {
-        print!("{}", json::render_with_targets(&r, &checked));
+        emit(
+            &mut std::io::stdout(),
+            &json::render_with_targets(&r, &checked),
+        )?;
     } else {
-        print!(
-            "{}{}",
-            text::render(&r),
-            text::render_targets(&control, &checked)
-        );
+        let out = text::render(&r) + &text::render_targets(&control, &checked);
+        emit(&mut std::io::stdout(), &out)?;
     }
     Ok(if checked.iter().any(|c| !c.missed.is_empty()) {
         ExitCode::from(1)
@@ -224,5 +240,29 @@ fn main() -> ExitCode {
             eprintln!("error: {e:#}");
             ExitCode::from(3)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::emit;
+    use std::io::{self, Write};
+
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_closed_pipe_is_not_an_error() {
+        assert!(emit(&mut Closed, "text\n").is_ok());
+        let mut out = Vec::new();
+        emit(&mut out, "text\n").unwrap();
+        assert_eq!(out, b"text\n");
     }
 }

@@ -84,7 +84,7 @@ pub fn cbom(r: &ScanResult) -> Value {
     })
 }
 
-/// The tool writes nothing into the scanned tree: refuse a `--cbom` file that would land in it.
+/// The tool writes nothing into the directory it reads: refuse a `--cbom` file that would land in it.
 pub fn check_cbom_target(root: &Path, file: &Path) -> anyhow::Result<()> {
     let parent = match file.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -106,7 +106,7 @@ pub fn check_cbom_target(root: &Path, file: &Path) -> anyhow::Result<()> {
     }
     if parent.join(name).starts_with(std::fs::canonicalize(root)?) {
         bail!(
-            "--cbom {}: is inside the scanned tree, which the tool never writes to",
+            "--cbom {}: is inside the directory being read, which the tool never writes to",
             file.display()
         );
     }

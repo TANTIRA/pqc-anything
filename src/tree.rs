@@ -128,6 +128,70 @@ impl Tree for Snapshot {
     }
 }
 
+/// Files under a directory, read from disk only when asked. It lists nothing and never runs
+/// git, so it sees git-ignored files and costs nothing in a large directory. `probe` uses it.
+pub struct OnDemand {
+    /// Canonical.
+    root: PathBuf,
+}
+
+/// An `OnDemand` tree rooted at `root`.
+pub fn open_on_demand(root: &Path) -> Result<Box<dyn Tree>> {
+    let root =
+        std::fs::canonicalize(root).with_context(|| format!("cannot open {}", root.display()))?;
+    if !root.is_dir() {
+        bail!("{} is not a directory", root.display());
+    }
+    Ok(Box::new(OnDemand { root }))
+}
+
+impl Tree for OnDemand {
+    /// Always empty: this tree does not list.
+    fn entries(&self) -> &[Entry] {
+        &[]
+    }
+
+    fn is_git(&self) -> bool {
+        false
+    }
+
+    /// `path` is relative, with plain names only: no `/` at the start, no `.` or `..`.
+    /// The file, links resolved, must lie inside the root and be at most `SIZE_CAP` bytes.
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        use std::path::Component;
+        let plain = Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        if path.is_empty() || !plain {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "must be a relative path inside the directory, without . or ..",
+            ));
+        }
+        let real = std::fs::canonicalize(self.root.join(path))?;
+        if !real.starts_with(&self.root) {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "link leaves the root",
+            ));
+        }
+        let file = std::fs::File::open(&real)?;
+        if !file.metadata()?.is_file() {
+            return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
+        }
+        let mut bytes = Vec::new();
+        file.take(SIZE_CAP + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > SIZE_CAP {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "larger than the 1 MiB size cap: not read",
+            ));
+        }
+        Ok(bytes)
+    }
+}
+
 /// The context of the error when git cannot be started; `open_dir` matches it.
 const NO_GIT: &str = "cannot run git";
 
@@ -1011,5 +1075,43 @@ mod tests {
         assert_eq!(t.entries()[0].kind, EntryKind::Unreadable);
         assert!(t.entries()[0].path.contains('\u{FFFD}'));
         assert!(t.read(&t.entries()[0].path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn on_demand_reads_inside_and_lists_nothing() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let outer = tempfile::tempdir().unwrap();
+        fs::write(outer.path().join("secret.pem"), "OUT").unwrap();
+        let root = outer.path().join("root");
+        fs::create_dir_all(root.join("certs")).unwrap();
+        fs::write(root.join("certs/ca.pem"), "CA").unwrap();
+        symlink("../secret.pem", root.join("out.pem")).unwrap();
+        symlink("certs/ca.pem", root.join("in.pem")).unwrap();
+        // A directory that cannot be listed: a walk would meet it, this tree never does.
+        let locked = root.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::write(root.join("big.pem"), vec![b'a'; SIZE_CAP as usize + 1]).unwrap();
+
+        let t = open_on_demand(&root).unwrap();
+        assert!(t.entries().is_empty() && !t.is_git());
+        assert_eq!(t.read("certs/ca.pem").unwrap(), b"CA");
+        assert_eq!(t.read("in.pem").unwrap(), b"CA");
+        for bad in [
+            "out.pem",
+            "../secret.pem",
+            "certs/../../secret.pem",
+            "./certs/ca.pem",
+            "",
+            "big.pem",
+            "certs",
+            "missing.pem",
+        ] {
+            assert!(t.read(bad).is_err(), "{bad:?} was read");
+        }
+        let abs = outer.path().join("secret.pem");
+        assert!(t.read(abs.to_str().unwrap()).is_err());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     }
 }

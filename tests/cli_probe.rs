@@ -284,7 +284,73 @@ fn bad_jobs_and_timeout_exit_3() {
     ] {
         let o = run(d.path(), &[&args[..], &["h.test:443"]].concat());
         assert_eq!(code(&o), 3, "{args:?}: {}", stderr(&o));
+        // Refused while the arguments are read: nothing was probed or printed.
+        assert!(o.stdout.is_empty(), "{args:?}: {}", stdout(&o));
+        assert!(stderr(&o).contains(args[0]), "{args:?}: {}", stderr(&o));
     }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+#[test]
+fn a_git_ignored_ca_is_read() {
+    let p = ec();
+    let h = hybrid(&p);
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("certs")).unwrap();
+    write_ca(&d.path().join("certs"), &p);
+    let config = expecting(h, "pq-preferred").replace("\"ca.pem\"", "\"certs/ca.pem\"");
+    std::fs::create_dir_all(d.path().join(".pqc-anything")).unwrap();
+    std::fs::write(d.path().join(".pqc-anything/config.yaml"), config).unwrap();
+    std::fs::write(d.path().join(".gitignore"), "certs/\n").unwrap();
+    git(d.path(), &["init", "-q"]);
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-q", "-m", "c"]);
+    let o = run(d.path(), &["--expect"]);
+    assert_eq!(code(&o), 0, "{}{}", stdout(&o), stderr(&o));
+    assert!(
+        stdout(&o).contains("key_exchange pq-preferred"),
+        "{}",
+        stdout(&o)
+    );
+}
+
+#[test]
+fn a_ca_outside_the_directory_is_refused() {
+    let p = ec();
+    let h = hybrid(&p);
+    let outer = tempfile::tempdir().unwrap();
+    write_ca(outer.path(), &p);
+    let d = outer.path().join("work");
+    std::fs::create_dir_all(d.join(".pqc-anything")).unwrap();
+    let config = expecting(h, "pq-preferred").replace("\"ca.pem\"", "\"../ca.pem\"");
+    std::fs::write(d.join(".pqc-anything/config.yaml"), config).unwrap();
+    let o = run(&d, &[]);
+    assert_eq!(code(&o), 3, "{}{}", stdout(&o), stderr(&o));
+    assert!(stderr(&o).contains("../ca.pem"), "{}", stderr(&o));
+    assert!(o.stdout.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_config_linked_outside_the_directory_is_refused() {
+    let outer = tempfile::tempdir().unwrap();
+    std::fs::write(outer.path().join("config.yaml"), "policy: nist\n").unwrap();
+    let d = outer.path().join("work");
+    std::fs::create_dir_all(d.join(".pqc-anything")).unwrap();
+    std::os::unix::fs::symlink("../../config.yaml", d.join(".pqc-anything/config.yaml")).unwrap();
+    let o = run(&d, &["h.test:443"]);
+    assert_eq!(code(&o), 3, "{}{}", stdout(&o), stderr(&o));
+    assert!(stderr(&o).contains("leaves the root"), "{}", stderr(&o));
 }
 
 #[test]
@@ -322,5 +388,9 @@ fn cbom_inside_the_directory_is_refused() {
     let d = tempfile::tempdir().unwrap();
     let o = run(d.path(), &["--cbom", "out.json", "h.test:443"]);
     assert_eq!(code(&o), 3, "{}", stderr(&o));
-    assert!(stderr(&o).contains("--cbom"), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("inside the directory being read"),
+        "{}",
+        stderr(&o)
+    );
 }

@@ -73,9 +73,11 @@ pub fn exit_code(rows: &[Row], expect: bool) -> u8 {
     }
 }
 
-/// An error row, or a TLS row where neither dimension could be assessed.
+/// An error row, a row with no reading at all, or a TLS row where neither dimension could be
+/// assessed.
 fn unreadable(row: &Row) -> bool {
     row.error.is_some()
+        || (row.tls.is_none() && row.ssh.is_none())
         || row
             .tls
             .as_ref()
@@ -250,5 +252,11 @@ mod tests {
         // Nothing could be read, with no error text: still 3, never 0.
         let silent = tls_row("s:1", None, None, None);
         assert_eq!(run(&[silent], false), (3, 3));
+        // No error and no reading at all: the text says "nothing was read", so 3.
+        let empty = Row {
+            tls: None,
+            ..tls_row("n:1", None, None, None)
+        };
+        assert_eq!(run(&[empty], false), (3, 3));
     }
 }
