@@ -6,8 +6,8 @@ is a security problem.
 
 ## Supported versions
 
-No version is released yet. Until the first release, fixes go to the latest
-commit on the development branch only.
+Only the latest release gets security fixes. No version is released yet.
+Until the first release, fixes go to the latest commit on the `main` branch.
 
 ## Report a vulnerability
 
@@ -22,8 +22,14 @@ Include:
 - the smallest input or steps that show it;
 - the commit you tested.
 
-We aim to answer in 7 days. We will tell you when a fix is ready, and we will
-credit you unless you ask us not to.
+## What you get back
+
+The maintainers answer in 7 days. We tell you when a fix is ready. We credit
+you unless you ask us not to.
+
+The tool prints `error: internal error: ...; this is a bug, report it as
+SECURITY.md says` and exits with code 3 when it hits a bug it did not expect.
+Send that line with your report.
 
 ## What is a vulnerability here
 
@@ -32,7 +38,9 @@ credit you unless you ask us not to.
 - Key material or other secret text in the tool's output.
 - A change that adds legacy cryptography, or lowers a recorded posture, and
   still gets an **allow** verdict where the design says it must not. This
-  applies once the `gate` command is built.
+  covers the `gate` command. `gate` is not built yet, so the rule applies
+  from the release that includes it. The
+  [review brief](docs/review/cheat-the-gate.md) lists what we already test.
 - A file that makes the tool crash or hang, so that a check cannot finish.
 
 ## What is not

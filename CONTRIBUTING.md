@@ -64,6 +64,8 @@ All three must pass before review.
 - Commit subject in the form `feat: ...`, `fix: ...`, `docs: ...` or
   `test: ...`.
 - Say in the pull request what you tested and what you did not.
+- Add a line to [CHANGELOG.md](CHANGELOG.md) under `Unreleased` when a user
+  can see the change.
 
 ## License
 
