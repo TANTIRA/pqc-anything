@@ -121,12 +121,12 @@ fn a_workflow_file_is_screened() {
     );
     write(
         "chart/templates/certificate.yaml",
-        "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: {{ .Release.Name }}\nspec:\n  privateKey:\n    algorithm: RSA\n",
+        "{{- if .Values.tls }}\napiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: {{ .Release.Name }}\nspec:\n  privateKey:\n    algorithm: RSA\n{{- end }}\n",
     );
     let v = scan_json(t.path());
     assert_eq!(
         found(&v),
-        expect(&[("screen-RSA", 7, "RSA"), ("screen-RSA", 7, "RSA")]),
+        expect(&[("screen-RSA", 7, "RSA"), ("screen-RSA", 8, "RSA")]),
         "{v:#}"
     );
     let screened = v["screened_only"].to_string();

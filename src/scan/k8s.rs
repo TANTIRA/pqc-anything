@@ -8,16 +8,17 @@
 //! - https://cert-manager.io/docs/reference/api-docs/ (`Certificate`, `cert-manager.io/v1`;
 //!   `CertificatePrivateKey`: `RSA` 2048/4096/8192, default 2048; `ECDSA` 256/384/521, default
 //!   256; `Ed25519`, size ignored)
-//! - https://github.com/cert-manager/cert-manager/blob/master/pkg/apis/certmanager/v1/types_certificate.go
-//!   (`MLDSA` behind the `MLDSAPrivateKeys` feature gate, size 44/65/87, default 44) and
-//!   .../pkg/util/pki/generate.go (an unset algorithm generates RSA, size 2048).
+//! - https://github.com/cert-manager/cert-manager/blob/master/pkg/util/pki/generate.go (an unset
+//!   algorithm generates RSA, size 2048). The same branch's `types_certificate.go` adds `MLDSA`
+//!   behind the `MLDSAPrivateKeys` feature gate, in no release yet: it is a note, not a PQC use.
 
 use crate::model::{CapabilityValue, Evidence, Finding, KeySize, Kind, Primitive};
 use crate::ontology::{Ontology, Policy};
 use crate::scan::Outcome;
 use crate::scan::chooses_in::too_deep;
 use crate::scan::groups::{At, TLS_LISTENER, capability, list_findings};
-use crate::scan::screen::{Words, use_kind};
+use crate::scan::screen::Words;
+use crate::scan::stack::bound;
 use serde_yaml_ng::Value;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -71,16 +72,23 @@ fn kind_of(v: &Value) -> Option<(&str, &str)> {
     Some((v.get("apiVersion")?.as_str()?, v.get("kind")?.as_str()?))
 }
 
-/// A Helm template does not parse as YAML until it is rendered: `{{` and the two keys.
-pub fn is_helm_template(text: &str) -> bool {
-    let key = |k: &str| text.lines().any(|l| l.starts_with(k));
-    text.contains("{{") && key("apiVersion:") && key("kind:")
+/// `{{` and a document that does not parse.
+fn templated(text: &str, docs: &[Doc]) -> bool {
+    text.contains("{{") && docs.iter().any(|d| d.value.is_none())
 }
 
-/// Some document is a map with a string `apiVersion` and `kind`; a Helm template is not.
+/// A Helm template does not parse as YAML until it is rendered: `{{`, a document that does not
+/// parse, and the two keys. `{{` in a manifest that parses (a PrometheusRule's `$labels`) is not.
+pub fn is_helm_template(text: &str) -> bool {
+    let key = |k: &str| text.lines().any(|l| l.starts_with(k));
+    key("apiVersion:") && key("kind:") && templated(text, &documents(text))
+}
+
+/// Some document is a map with a string `apiVersion` and `kind`, and the file is no Helm template.
 pub fn is_kubernetes(text: &str) -> bool {
-    !text.contains("{{")
-        && documents(text)
+    let docs = documents(text);
+    !templated(text, &docs)
+        && docs
             .iter()
             .any(|d| d.value.as_ref().and_then(kind_of).is_some())
 }
@@ -118,25 +126,26 @@ fn strings<'v>(v: &'v Value, keys: &[&str]) -> Vec<(&'v str, &'v str)> {
         .collect()
 }
 
-/// The algorithm and key size cert-manager generates; `None` for a value it does not document.
-fn private_key(pk: Option<&Value>) -> Option<(&'static str, Option<u64>)> {
+/// The algorithm and key size a released cert-manager generates, or why the value is not read.
+fn private_key(pk: Option<&Value>) -> Result<(&'static str, Option<u64>), &'static str> {
+    const NOT_DOCUMENTED: &str = "privateKey not one cert-manager documents";
     let get = |k: &str| pk.and_then(|p| p.get(k));
     let size = match get("size") {
         None => None,
-        Some(s) => Some(s.as_u64()?),
+        Some(s) => Some(s.as_u64().ok_or(NOT_DOCUMENTED)?),
     };
     let algorithm = match get("algorithm") {
         None => "RSA",
-        Some(a) => a.as_str()?,
+        Some(a) => a.as_str().ok_or(NOT_DOCUMENTED)?,
     };
-    match (algorithm, size) {
-        ("RSA", s) => Some(("RSA", Some(s.unwrap_or(2048)))),
-        ("ECDSA", s) => Some(("ECDSA", Some(s.unwrap_or(256)))),
-        ("Ed25519", _) => Some(("Ed25519", None)),
-        ("MLDSA", None | Some(44)) => Some(("ML-DSA-44", None)),
-        ("MLDSA", Some(65)) => Some(("ML-DSA-65", None)),
-        ("MLDSA", Some(87)) => Some(("ML-DSA-87", None)),
-        _ => None,
+    match algorithm {
+        "RSA" => Ok(("RSA", Some(size.unwrap_or(2048)))),
+        "ECDSA" => Ok(("ECDSA", Some(size.unwrap_or(256)))),
+        "Ed25519" => Ok(("Ed25519", None)),
+        a if a.eq_ignore_ascii_case("MLDSA") => {
+            Err("privateKey MLDSA: behind a feature gate, not in a released cert-manager")
+        }
+        _ => Err(NOT_DOCUMENTED),
     }
 }
 
@@ -236,16 +245,25 @@ pub fn k8s_findings(
                     }
                 }
             }
-            "Certificate" if api.starts_with("cert-manager.io/") => {
+            "Certificate" if api.starts_with("cert-manager.io/") && api != "cert-manager.io/v1" => {
+                // Older versions name their fields differently: v1's defaults would be wrong.
+                read.borrow_mut().insert(line_of(&d, &["apiVersion"]));
+                unreadable.push(format!(
+                    "Certificate {}: apiVersion {} not read; v1 only",
+                    bound(name.unwrap_or("")),
+                    bound(api)
+                ));
+            }
+            "Certificate" if api == "cert-manager.io/v1" => {
                 let pk = v.get("spec").and_then(|s| s.get("privateKey"));
-                let Some((alg, size)) = private_key(pk) else {
-                    let line = line_of(&d, &["spec", "privateKey", "algorithm"]);
-                    read.borrow_mut().insert(line);
-                    unreadable.push(format!(
-                        "document {}: privateKey not one cert-manager documents",
-                        d.n
-                    ));
-                    continue;
+                let (alg, size) = match private_key(pk) {
+                    Ok(k) => k,
+                    Err(why) => {
+                        let line = line_of(&d, &["spec", "privateKey", "algorithm"]);
+                        read.borrow_mut().insert(line);
+                        unreadable.push(format!("document {}: {why}", d.n));
+                        continue;
+                    }
                 };
                 let keys: &[&str] = match pk.and_then(|p| p.get("algorithm")) {
                     Some(_) => &["spec", "privateKey", "algorithm"],
@@ -256,7 +274,7 @@ pub fn k8s_findings(
                 };
                 let c = CapabilityValue::Unknown;
                 out.push(Finding {
-                    kind: use_kind(a).unwrap_or(Kind::LegacyUse),
+                    kind: Kind::LegacyUse,
                     algorithm: Some(a.name.clone()),
                     primitive: Primitive::Signature,
                     key_size: size.map(|s| KeySize::Bits(s as u32)),
@@ -442,21 +460,42 @@ mod tests {
     }
 
     #[test]
-    fn certificate_ml_dsa() {
-        let f = run(&cert("  privateKey:\n    algorithm: MLDSA\n    size: 65\n")).findings;
-        assert_eq!(f.len(), 1, "{f:?}");
-        assert_eq!(
-            (f[0].kind.clone(), f[0].algorithm.as_deref()),
-            (Kind::PqcUse, Some("ML-DSA-65"))
-        );
-        let f = run(&cert("  privateKey:\n    algorithm: MLDSA\n")).findings;
-        assert_eq!(f[0].algorithm.as_deref(), Some("ML-DSA-44"));
-        let o = run(&cert("  privateKey:\n    algorithm: MLDSA\n    size: 50\n"));
-        assert!(o.findings.is_empty());
+    fn certificate_ml_dsa_is_a_note() {
+        // MLDSA is behind a feature gate on cert-manager's main branch, in no release.
+        for alg in ["MLDSA", "mldsa"] {
+            let o = run(&cert(&format!(
+                "  privateKey:\n    algorithm: {alg}\n    size: 65\n"
+            )));
+            assert!(o.findings.is_empty(), "{:?}", o.findings);
+            assert_eq!(
+                o.unreadable,
+                [
+                    "document 1: privateKey MLDSA: behind a feature gate, not in a released cert-manager"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn older_certificate_versions_are_a_note() {
+        let t = cert("").replace("cert-manager.io/v1", "cert-manager.io/v1alpha2");
+        let o = run(&t);
+        assert!(o.findings.is_empty(), "{:?}", o.findings);
         assert_eq!(
             o.unreadable,
-            ["document 1: privateKey not one cert-manager documents"]
+            ["Certificate web: apiVersion cert-manager.io/v1alpha2 not read; v1 only"]
         );
+    }
+
+    #[test]
+    fn templates_in_values_that_parse_are_read() {
+        let t = format!(
+            "apiVersion: monitoring.coreos.com/v1\nkind: PrometheusRule\nmetadata:\n  name: r\nspec:\n  groups:\n    - name: g\n      rules:\n        - alert: Down\n          annotations:\n            summary: \"{{{{ $labels.instance }}}} is down\"\n---\n{CM}  ssl-protocols: TLSv1.2\n"
+        );
+        assert!(is_kubernetes(&t) && !is_helm_template(&t));
+        let f = run(&t).findings;
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!((f[0].rule.as_str(), f[0].line), ("tls-protocols", 18));
     }
 
     #[test]
@@ -509,7 +548,7 @@ mod tests {
         assert!(!is_helm_template(wf));
         assert!(!is_kubernetes("cipher: aes-128-gcm\n"));
         assert!(!is_kubernetes("not: [yaml"));
-        let helm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}\n";
+        let helm = "{{- if .Values.tls }}\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}\n{{- end }}\n";
         assert!(!is_kubernetes(helm));
         assert!(is_helm_template(helm));
         assert!(is_kubernetes(&cert("")));
