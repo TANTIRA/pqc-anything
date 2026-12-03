@@ -232,6 +232,37 @@ fn sarif_inside_the_scanned_tree_is_refused() {
     assert!(!inside.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_hard_link_to_a_file_in_the_tree_is_refused() {
+    let t = fixture();
+    let inner = t.path().join("go.mod");
+    let before = std::fs::read(&inner).unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let link = out_dir.path().join("hl.sarif");
+    std::fs::hard_link(&inner, &link).unwrap();
+    let out = scan(t.path(), &["--sarif", link.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(3));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("--sarif") && err.contains("has other hard links"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&inner).unwrap(), before);
+}
+
+#[test]
+fn cbom_and_sarif_to_the_same_file_is_refused() {
+    let t = fixture();
+    let out_dir = tempfile::tempdir().unwrap();
+    let file = out_dir.path().join("x.json");
+    let f = file.to_str().unwrap();
+    let out = scan(t.path(), &["--cbom", f, "--sarif", f]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("same file"));
+    assert!(!file.exists());
+}
+
 #[test]
 fn schema_rejects_line_zero_and_a_log_without_runs() {
     let t = tempfile::tempdir().unwrap();

@@ -92,4 +92,9 @@ fn builds_scans_and_uploads_in_order() {
     let with = &s[upload]["with"];
     assert_eq!(with["sarif_file"], "${{ runner.temp }}/pqc-anything.sarif");
     assert_eq!(with["category"], "pqc-anything");
+    // A fork pull request has a read-only token, so the upload would fail there.
+    assert_eq!(
+        s[upload]["if"],
+        "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+    );
 }

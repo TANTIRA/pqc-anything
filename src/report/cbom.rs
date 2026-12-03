@@ -214,7 +214,12 @@ pub fn pcap_cbom(a: &Analysis, ont: &Ontology) -> Value {
 
 /// The tool writes nothing into the directory it reads: refuse an output file (`flag` names it
 /// in the messages) that would land in it.
-pub fn check_output_target(root: &Path, file: &Path, flag: &str) -> anyhow::Result<()> {
+/// Returns the canonical path of the file.
+pub fn check_output_target(
+    root: &Path,
+    file: &Path,
+    flag: &str,
+) -> anyhow::Result<std::path::PathBuf> {
     let target = check_target_file(file, flag)?;
     if target.starts_with(std::fs::canonicalize(root)?) {
         bail!(
@@ -222,7 +227,7 @@ pub fn check_output_target(root: &Path, file: &Path, flag: &str) -> anyhow::Resu
             file.display()
         );
     }
-    Ok(())
+    Ok(target)
 }
 
 /// `pcap` has no tree: the output file must not be the capture itself, by path or, when the
@@ -254,6 +259,19 @@ fn same_file(_: &Path, _: &Path) -> bool {
     false
 }
 
+/// An existing file with other hard links may be a name for a file inside the tree.
+#[cfg(unix)]
+fn has_other_links(file: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.nlink() > 1)
+}
+
+// shortcut: same limit as `same_file` above; add it with Windows CI (Plan 8).
+#[cfg(not(unix))]
+fn has_other_links(_: &Path) -> bool {
+    false
+}
+
 /// The file must have an existing parent directory and not be a symbolic link. Returns its
 /// canonical path.
 fn check_target_file(file: &Path, flag: &str) -> anyhow::Result<std::path::PathBuf> {
@@ -274,6 +292,12 @@ fn check_target_file(file: &Path, flag: &str) -> anyhow::Result<std::path::PathB
     // A symbolic link could point into the tree whatever its own directory is.
     if std::fs::symlink_metadata(file).is_ok_and(|m| m.is_symlink()) {
         bail!("{flag} {}: is a symbolic link", file.display());
+    }
+    if has_other_links(file) {
+        bail!(
+            "{flag} {}: has other hard links; write to a new file",
+            file.display()
+        );
     }
     Ok(parent.join(name))
 }

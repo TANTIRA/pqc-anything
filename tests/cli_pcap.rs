@@ -531,7 +531,11 @@ fn cbom_refuses_a_hard_link_to_the_capture() {
     std::fs::hard_link(&file, &link).unwrap();
     let o = run_cbom(&file, &link);
     assert_eq!(code(&o), 3);
-    assert!(stderr(&o).contains("capture file itself"), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("has other hard links"),
+        "{}",
+        stderr(&o)
+    );
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 

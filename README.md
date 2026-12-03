@@ -133,6 +133,7 @@ on:
 permissions:
   contents: read
   security-events: write
+  actions: read  # private repositories only
 jobs:
   scan:
     runs-on: ubuntu-latest

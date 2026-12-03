@@ -262,11 +262,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(rev) => open_commit(&path, rev)?,
         None => open_dir(&path)?,
     };
-    if let Some(file) = &cbom_file {
-        check_output_target(&path, file, "--cbom")?;
-    }
-    if let Some(file) = &sarif_file {
-        check_output_target(&path, file, "--sarif")?;
+    let cbom_target = match &cbom_file {
+        Some(file) => Some(check_output_target(&path, file, "--cbom")?),
+        None => None,
+    };
+    let sarif_target = match &sarif_file {
+        Some(file) => Some(check_output_target(&path, file, "--sarif")?),
+        None => None,
+    };
+    if cbom_target.is_some() && cbom_target == sarif_target {
+        bail!("--cbom and --sarif name the same file; give each its own file");
     }
     let control = load_checked_control(tree.as_ref(), config.as_deref())?;
     let mut r = scan(tree.as_ref(), &control, &as_of);
