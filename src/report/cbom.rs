@@ -7,9 +7,11 @@
 //! `evidence.occurrences[]` {`location`, `line`}.
 use crate::model::{KeySize, Kind, Primitive};
 use crate::ontology::Ontology;
+use crate::pcap::Analysis;
 use crate::probe::Row;
 use crate::probe::check::unreadable;
 use crate::probe::ssh::MARKERS;
+use crate::report::text::{counts, negotiated, word};
 use crate::scan::ScanResult;
 use anyhow::bail;
 use serde_json::{Value, json};
@@ -44,7 +46,7 @@ pub fn cbom(r: &ScanResult, ont: &Ontology) -> Value {
             component(ont, name, size, occurrences)
         })
         .collect();
-    bom(&r.as_of, components)
+    bom(Some(&r.as_of), components)
 }
 
 /// One component per algorithm a probe observed; occurrences "tls://host:port" or "ssh://host:port".
@@ -85,7 +87,7 @@ pub fn probe_cbom(rows: &[Row], as_of: &str, ont: &Ontology) -> Value {
             component(ont, name, None, occurrences)
         })
         .collect();
-    let mut bom = bom(as_of, components);
+    let mut bom = bom(Some(as_of), components);
     // Nothing is skipped silently: an endpoint that could not be read is named in the BOM.
     let props: Vec<Value> = rows
         .iter()
@@ -134,21 +136,109 @@ fn component(ont: &Ontology, name: &str, size: Option<u32>, occurrences: Vec<Val
     })
 }
 
-fn bom(as_of: &str, components: Vec<Value>) -> Value {
+fn bom(as_of: Option<&str>, components: Vec<Value>) -> Value {
     // No serialNumber (optional in the schema, and a random one would break repeatability); the
-    // timestamp is the `--as-of` date.
+    // timestamp is the `--as-of` date, and a capture has none.
+    let metadata = match as_of {
+        Some(d) => json!({ "timestamp": format!("{d}T00:00:00Z") }),
+        None => json!({}),
+    };
     json!({
         "bomFormat": "CycloneDX",
         "specVersion": "1.7",
         "version": 1,
-        "metadata": { "timestamp": format!("{as_of}T00:00:00Z") },
+        "metadata": metadata,
         "components": components,
     })
+}
+
+/// One component per name a capture negotiated (key exchange and signature), sorted by name.
+/// Offered-only names are not listed. Sessions and counts the tool could not read are named in
+/// `metadata.properties`, in the words of the text output.
+pub fn pcap_cbom(a: &Analysis, ont: &Ontology) -> Value {
+    let mut groups: BTreeMap<&str, BTreeSet<(String, u64)>> = BTreeMap::new();
+    for s in &a.sessions {
+        for n in [&s.key_exchange, &s.signature].into_iter().flatten() {
+            groups.entry(&n.name).or_default().insert((
+                format!("{}://{}", word(&s.protocol), s.server),
+                s.first_packet,
+            ));
+        }
+    }
+    let components = groups
+        .into_iter()
+        .map(|(name, places)| {
+            let occurrences = places
+                .into_iter()
+                .map(|(location, packet)| {
+                    json!({ "location": location, "additionalContext": format!("packet {packet}") })
+                })
+                .collect();
+            component(ont, name, None, occurrences)
+        })
+        .collect();
+    let mut bom = bom(None, components);
+    let mut gaps = Vec::new();
+    for s in &a.sessions {
+        for (what, n) in [
+            ("key_exchange", &s.key_exchange),
+            ("signature", &s.signature),
+        ] {
+            if n.is_none() {
+                gaps.push(format!(
+                    "#{} {} -> {}: {}",
+                    s.first_packet,
+                    s.client,
+                    s.server,
+                    negotiated(what, n, s).trim_start()
+                ));
+            }
+        }
+    }
+    // The first count is the packets read, which is not a gap.
+    gaps.extend(
+        counts(&a.counts)
+            .into_iter()
+            .skip(1)
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}")),
+    );
+    gaps.extend(a.error.iter().map(|e| format!("error: {e}")));
+    if !gaps.is_empty() {
+        let props: Vec<Value> = gaps
+            .into_iter()
+            .map(|g| json!({ "name": "pqc-anything:not-assessed", "value": g }))
+            .collect();
+        bom["metadata"]["properties"] = props.into();
+    }
+    bom
 }
 
 /// The tool writes nothing into the directory it reads: refuse an output file (`flag` names it
 /// in the messages) that would land in it.
 pub fn check_output_target(root: &Path, file: &Path, flag: &str) -> anyhow::Result<()> {
+    let target = check_target_file(file, flag)?;
+    if target.starts_with(std::fs::canonicalize(root)?) {
+        bail!(
+            "{flag} {}: is inside the directory being read, which the tool never writes to",
+            file.display()
+        );
+    }
+    Ok(())
+}
+
+/// `pcap` has no tree: the output file must not be the capture itself.
+pub fn check_pcap_output_target(capture: &Path, file: &Path) -> anyhow::Result<()> {
+    let target = check_target_file(file, "--cbom")?;
+    if std::fs::canonicalize(capture).is_ok_and(|c| c == target) {
+        bail!("--cbom {}: is the capture file itself", file.display());
+    }
+    Ok(())
+}
+
+/// The file must have an existing parent directory and not be a symbolic link. Returns its
+/// canonical path.
+fn check_target_file(file: &Path, flag: &str) -> anyhow::Result<std::path::PathBuf> {
     let parent = match file.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -167,11 +257,5 @@ pub fn check_output_target(root: &Path, file: &Path, flag: &str) -> anyhow::Resu
     if std::fs::symlink_metadata(file).is_ok_and(|m| m.is_symlink()) {
         bail!("{flag} {}: is a symbolic link", file.display());
     }
-    if parent.join(name).starts_with(std::fs::canonicalize(root)?) {
-        bail!(
-            "{flag} {}: is inside the directory being read, which the tool never writes to",
-            file.display()
-        );
-    }
-    Ok(())
+    Ok(parent.join(name))
 }

@@ -306,3 +306,178 @@ fn ssh_with_the_same_line_and_no_syn_keeps_the_client() {
     assert_eq!(a.sessions[0].client, "10.0.0.5:40003", "{a:?}");
     assert_eq!(a.sessions[0].server, "10.0.0.6:22", "{a:?}");
 }
+
+fn valid(b: &Value) {
+    if let Err(e) = support::schema::validate_cbom(b) {
+        panic!("not a valid CycloneDX 1.7 BOM: {e:#?}\n{b:#}");
+    }
+}
+
+fn run_cbom(file: &Path, out: &Path) -> Output {
+    run(&[file.as_os_str(), "--cbom".as_ref(), out.as_os_str()])
+}
+
+fn read_bom(out: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap()
+}
+
+fn names(b: &Value) -> Vec<&str> {
+    b["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect()
+}
+
+fn not_assessed(b: &Value) -> Vec<&str> {
+    b["metadata"]["properties"]
+        .as_array()
+        .map(|p| {
+            p.iter()
+                .filter(|p| p["name"] == "pqc-anything:not-assessed")
+                .map(|p| p["value"].as_str().unwrap())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn cbom_of_the_fixture_lists_what_was_negotiated() {
+    let d = temp();
+    for name in ["three-sessions.pcap", "three-sessions.pcapng"] {
+        let out = d.path().join("bom.json");
+        let o = run_cbom(&fixture(name), &out);
+        assert_eq!(code(&o), 0, "{}{}", stdout(&o), stderr(&o));
+        let b = read_bom(&out);
+        valid(&b);
+        assert!(b["metadata"].get("timestamp").is_none());
+        assert_eq!(
+            names(&b),
+            [
+                "ECDSA",
+                "P-256",
+                "X25519MLKEM768",
+                "mlkem768x25519-sha256",
+                "ssh-ed25519"
+            ]
+        );
+        let occ = |i: usize| b["components"][i]["evidence"]["occurrences"].clone();
+        let one = |loc: &str, n: u64| serde_json::json!([{ "location": loc, "additionalContext": format!("packet {n}") }]);
+        assert_eq!(occ(0), one("tls://10.0.0.4:8443", 2));
+        assert_eq!(occ(1), one("tls://10.0.0.4:8443", 2));
+        assert_eq!(occ(2), one("tls://10.0.0.2:443", 1));
+        assert_eq!(occ(3), one("ssh://10.0.0.6:22", 3));
+        assert_eq!(occ(4), one("ssh://10.0.0.6:22", 3));
+        // The text output still goes to stdout.
+        assert!(stdout(&o).contains("3 sessions"));
+    }
+}
+
+#[test]
+fn cbom_is_the_same_bytes_on_every_run() {
+    let d = temp();
+    let (a, b) = (d.path().join("a.json"), d.path().join("b.json"));
+    run_cbom(&fixture("three-sessions.pcap"), &a);
+    run_cbom(&fixture("three-sessions.pcap"), &b);
+    assert_eq!(std::fs::read(a).unwrap(), std::fs::read(b).unwrap());
+}
+
+#[test]
+fn a_cut_capture_still_writes_a_bom_with_the_error() {
+    let d = temp();
+    let bytes = std::fs::read(fixture("three-sessions.pcap")).unwrap();
+    let file = d.path().join("cut.pcap");
+    std::fs::write(&file, &bytes[..bytes.len() * 2 / 3]).unwrap();
+    let out = d.path().join("bom.json");
+    let o = run_cbom(&file, &out);
+    assert_eq!(code(&o), 3);
+    let b = read_bom(&out);
+    valid(&b);
+    assert!(!names(&b).is_empty(), "{b:#}");
+    assert!(
+        not_assessed(&b).iter().any(|v| v.contains("cut off")),
+        "{b:#}"
+    );
+}
+
+#[test]
+fn an_empty_capture_gives_no_components() {
+    let d = temp();
+    let file = d.path().join("empty.pcap");
+    std::fs::write(&file, write_pcap(&[], 1)).unwrap();
+    let out = d.path().join("bom.json");
+    let o = run_cbom(&file, &out);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let b = read_bom(&out);
+    valid(&b);
+    assert_eq!(b["components"], serde_json::json!([]));
+}
+
+#[test]
+fn an_unreadable_session_and_the_counts_are_named() {
+    let b = {
+        let d = temp();
+        let out = d.path().join("bom.json");
+        // The fixture's TLS 1.3 session has an encrypted certificate.
+        run_cbom(&fixture("three-sessions.pcap"), &out);
+        read_bom(&out)
+    };
+    let na = not_assessed(&b);
+    assert!(
+        na.iter()
+            .any(|v| v.contains("TLS 1.3 encrypts the certificate")),
+        "{na:?}"
+    );
+    // `packets were read` is not a gap.
+    assert!(
+        !na.iter().any(|v| v.contains("packets were read")),
+        "{na:?}"
+    );
+}
+
+#[test]
+fn cbom_refuses_the_capture_itself() {
+    let d = temp();
+    let file = d.path().join("cap.pcap");
+    std::fs::copy(fixture("three-sessions.pcap"), &file).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let o = run_cbom(&file, &file);
+    assert_eq!(code(&o), 3);
+    assert!(stderr(&o).contains("--cbom"), "{}", stderr(&o));
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    // The same file by another path.
+    let other = d.path().join(".").join("cap.pcap");
+    let o = run_cbom(&file, &other);
+    assert_eq!(code(&o), 3);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn cbom_refuses_a_symlink_and_a_missing_directory() {
+    let d = temp();
+    let file = d.path().join("cap.pcap");
+    std::fs::copy(fixture("three-sessions.pcap"), &file).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let link = d.path().join("link.json");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let o = run_cbom(&file, &link);
+    assert_eq!(code(&o), 3);
+    assert!(stderr(&o).contains("symbolic link"), "{}", stderr(&o));
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let o = run_cbom(&file, &d.path().join("nope").join("bom.json"));
+    assert_eq!(code(&o), 3);
+    assert!(stderr(&o).contains("does not exist"), "{}", stderr(&o));
+}
+
+#[test]
+fn a_hostile_server_name_leaves_a_valid_bom() {
+    let d = temp();
+    let file = d.path().join("sni.pcap");
+    std::fs::write(&file, three_frames_with_sni(b"\x1b[31mxx.test")).unwrap();
+    let out = d.path().join("bom.json");
+    let o = run_cbom(&file, &out);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    valid(&read_bom(&out));
+}

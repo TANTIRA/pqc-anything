@@ -220,13 +220,18 @@ the network.
 `pcap <FILE>` reads the TLS and SSH handshakes in a capture file and
 reports what each connection negotiated. It reads classic pcap and pcapng
 files, for example from `tcpdump -w` or Wireshark. It finds TLS and SSH on
-any port, by their first bytes. It never connects to anything and never
-writes a file. It uses the built-in algorithm list, so `--config` does not
+any port, by their first bytes. It never connects to anything and writes a
+file only with `--cbom`. It uses the built-in algorithm list, so `--config` does not
 apply.
 
 ```bash
 pqc-anything pcap capture.pcapng
 ```
+
+`--cbom FILE` also writes a CycloneDX 1.7 CBOM of the algorithms the
+connections negotiated, with the session and packet of each. FILE must not be
+the capture itself. The capture has no date, so the BOM has no timestamp.
+Sessions and counts that could not be read go into `metadata.properties`.
 
 Each session gets a block. The first line is the number of its first
 packet, the client and the server, the protocol and, for TLS, the version

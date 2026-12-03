@@ -4,7 +4,9 @@ use pqc_anything::config::is_date;
 use pqc_anything::probe::list::{ListInput, endpoints};
 use pqc_anything::probe::{self, check};
 use pqc_anything::record::today;
-use pqc_anything::report::cbom::{cbom, check_output_target, probe_cbom};
+use pqc_anything::report::cbom::{
+    cbom, check_output_target, check_pcap_output_target, pcap_cbom, probe_cbom,
+};
 use pqc_anything::report::{json, text};
 use pqc_anything::scan::{load_checked_control, scan};
 use pqc_anything::targets::{add_not_assessed, check_targets};
@@ -92,6 +94,10 @@ enum Cmd {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
+        /// Also write a CycloneDX 1.7 CBOM of the negotiated algorithms to FILE, which must not
+        /// be the capture itself.
+        #[arg(long, value_name = "FILE")]
+        cbom: Option<PathBuf>,
     },
     /// Serve the scan and probe tools over MCP on stdin and stdout.
     Mcp {
@@ -126,7 +132,7 @@ impl<R: std::io::Read> std::io::Read for Watched<R> {
 }
 
 /// `pcap`: reads one named file with the embedded ontology; never connects, never writes.
-fn run_pcap(file: &Path, as_json: bool) -> Result<ExitCode> {
+fn run_pcap(file: &Path, as_json: bool, cbom_file: Option<&Path>) -> Result<ExitCode> {
     let shown = file.display().to_string();
     let cannot = |e: &std::io::Error| {
         anyhow::anyhow!(
@@ -134,12 +140,16 @@ fn run_pcap(file: &Path, as_json: bool) -> Result<ExitCode> {
             text::escape(&shown)
         )
     };
+    if let Some(out) = cbom_file {
+        check_pcap_output_target(file, out)?;
+    }
     let f = std::fs::File::open(file).map_err(|e| cannot(&e))?;
     let mut r = Watched {
         inner: f,
         error: None,
     };
-    let a = pqc_anything::pcap::analyze(&mut r, &pqc_anything::ontology::Ontology::embedded());
+    let ont = pqc_anything::ontology::Ontology::embedded();
+    let a = pqc_anything::pcap::analyze(&mut r, &ont);
     // A read error after some packets: print what was read, then the error (exit 3).
     if r.error.is_none() || a.counts.packets > 0 {
         let out = if as_json {
@@ -148,6 +158,12 @@ fn run_pcap(file: &Path, as_json: bool) -> Result<ExitCode> {
             text::render_pcap(&shown, &a)
         };
         emit(&mut std::io::stdout(), &out)?;
+    }
+    if let Some(out) = cbom_file
+        && (r.error.is_none() || a.counts.packets > 0)
+    {
+        let text = serde_json::to_string_pretty(&pcap_cbom(&a, &ont))? + "\n";
+        std::fs::write(out, text).with_context(|| format!("cannot write {}", out.display()))?;
     }
     if let Some(e) = &r.error {
         return Err(cannot(e));
@@ -168,8 +184,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         pqc_anything::mcp::serve(root, std::io::stdin().lock(), std::io::stdout().lock())?;
         return Ok(ExitCode::SUCCESS);
     }
-    if let Cmd::Pcap { file, json } = &cli.command {
-        return run_pcap(file, *json);
+    if let Cmd::Pcap { file, json, cbom } = &cli.command {
+        return run_pcap(file, *json, cbom.as_deref());
     }
     if let Cmd::Probe {
         endpoints: typed,
