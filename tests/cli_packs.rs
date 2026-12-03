@@ -316,7 +316,7 @@ fn list_rules_prints_every_rule() {
         })
     };
     let mut trees = vec![t];
-    for name in ["lang", "packs", "corpus", "etc"] {
+    for name in ["lang", "packs", "corpus", "etc", "certs"] {
         trees.push(tree(name));
     }
     for t in &trees {
