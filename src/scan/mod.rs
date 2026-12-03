@@ -142,7 +142,9 @@ fn group_literals(lang: Lang, facts: &SourceFacts) -> Vec<usize> {
     let mut out = vec![];
     for (i, u) in facts.uses.iter().enumerate() {
         match lang {
-            Lang::JavaScript | Lang::TypeScript => {
+            Lang::JavaScript | Lang::TypeScript
+                if groups::NODE_TLS_CALLS.contains(&u.symbol.as_str()) =>
+            {
                 let curves = u.args.iter().flat_map(|a| match a {
                     Arg::Obj(kv) => kv.as_slice(),
                     _ => &[],
@@ -664,6 +666,10 @@ mod tests {
             let want: &[&str] = if path == "a.js" { &["RSA"] } else { &[] };
             assert_eq!(screened, want, "{path}");
         }
+        // Options of a call that is not TLS are not a group list: the screen keeps the name.
+        let r = scan_files(&[("c.js", "checkCompat({ ecdhCurve: 'X25519' });\n")]);
+        let names: Vec<&str> = of(&r, "c.js").iter().map(|f| f.matched.as_str()).collect();
+        assert_eq!(names, ["X25519"]);
     }
 
     #[test]

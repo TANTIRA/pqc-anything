@@ -125,6 +125,24 @@ fn go_name(a: &Arg) -> &str {
     }
 }
 
+/// The Node calls whose options object takes `ecdhCurve` and `maxVersion` (the `tls`, `https` and
+/// `http2` modules, https://nodejs.org/api/tls.html#tlscreatesecurecontextoptions); a method on
+/// an object of unknown type is written `?.name`. Options of any other call are not TLS settings.
+pub(crate) const NODE_TLS_CALLS: &[&str] = &[
+    "tls.createSecureContext",
+    "tls.createServer",
+    "tls.connect",
+    "tls.Server",
+    "tls.TLSSocket",
+    "https.createServer",
+    "https.request",
+    "https.get",
+    "https.Agent",
+    "http2.createSecureServer",
+    "http2.connect",
+    "?.setSecureContext",
+];
+
 /// Go `CurvePreferences` and `MaxVersion`, Node `ecdhCurve`, Python `set_ecdh_curve`.
 pub fn source_group_findings(
     path: &str,
@@ -175,7 +193,11 @@ pub fn source_group_findings(
             }
         }
         Lang::JavaScript | Lang::TypeScript => {
-            for u in &facts.uses {
+            for u in facts
+                .uses
+                .iter()
+                .filter(|u| NODE_TLS_CALLS.contains(&u.symbol.as_str()))
+            {
                 let objects = u.args.iter().filter_map(|a| match a {
                     Arg::Obj(kv) => Some(kv),
                     _ => None,
@@ -335,6 +357,40 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn node_options_count_only_on_tls_calls() {
+        for call in [
+            "foo({ maxVersion: 3 })",
+            "defineConfig({ maxVersion: '12.0' })",
+            "checkCompat({ ecdhCurve: 'X25519' })",
+            "obj.configure({ maxVersion: 'TLSv1.2' })",
+        ] {
+            assert!(run(Lang::JavaScript, call).is_empty(), "{call}");
+        }
+        for (src, rule) in [
+            (
+                "const https = require('node:https');\nhttps.createServer({ maxVersion: 'TLSv1.2' });",
+                "tls-protocols",
+            ),
+            (
+                "import tls from 'tls';\ntls.createSecureContext({ ecdhCurve: 'X25519' });",
+                "tls-groups",
+            ),
+            (
+                "const http2 = require('http2');\nhttp2.createSecureServer({ ecdhCurve: 'P-256' });",
+                "tls-groups",
+            ),
+            (
+                "server.setSecureContext({ ecdhCurve: 'X25519' });",
+                "tls-groups",
+            ),
+        ] {
+            let f = run(Lang::JavaScript, src);
+            assert_eq!(f.len(), 1, "{src}: {f:?}");
+            assert_eq!(f[0].rule, rule, "{src}");
+        }
     }
 
     #[test]
