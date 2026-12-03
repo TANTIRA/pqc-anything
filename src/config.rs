@@ -140,8 +140,33 @@ pub struct Control {
     pub user_rules_yaml: Vec<(String, String)>,
     /// True when a `config.yaml` was read.
     pub present: bool,
-    classes: [GlobSet; 3], // test, vendor, doc
-    asset_sets: Vec<GlobSet>,
+    pub path_globs: PathGlobs,
+}
+
+/// Globs of the `test`, `vendor` and `doc` path classes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathGlobs {
+    pub test: Vec<String>,
+    pub vendor: Vec<String>,
+    pub doc: Vec<String>,
+}
+
+impl Default for PathGlobs {
+    fn default() -> Self {
+        let own = |d: &[&str]| d.iter().map(|s| s.to_string()).collect();
+        PathGlobs {
+            test: own(DEFAULT_TEST),
+            vendor: own(DEFAULT_VENDOR),
+            doc: own(DEFAULT_DOC),
+        }
+    }
+}
+
+/// Globs were validated at load; an invalid one in a hand-built value matches nothing.
+fn matches_any(patterns: &[String], path: &str) -> bool {
+    patterns
+        .iter()
+        .any(|p| glob(p).is_ok_and(|g| g.compile_matcher().is_match(path)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,20 +351,38 @@ impl Src<'_> {
                 .filter(|n| !n.contains('/') && n.ends_with(".yaml"))
                 .map(str::to_string)
                 .collect(),
-            Src::Dir { base, .. } => match std::fs::read_dir(base.join("rules")) {
-                Ok(rd) => rd
-                    .filter_map(|e| e.ok()?.file_name().into_string().ok())
-                    .filter(|n| n.ends_with(".yaml"))
-                    .collect(),
-                Err(_) => Vec::new(),
-            },
+            Src::Dir { base, .. } => {
+                let dir = base.join("rules");
+                let shown = dir.display().to_string();
+                match std::fs::read_dir(&dir) {
+                    Ok(rd) => {
+                        let mut v = Vec::new();
+                        for e in rd {
+                            let name = e
+                                .map_err(|e| err(&shown, "(file)", e.to_string()))?
+                                .file_name()
+                                .into_string()
+                                .map_err(|n| {
+                                    err(&shown, "(file)", format!("file name {n:?} is not UTF-8"))
+                                })?;
+                            if name.ends_with(".yaml") {
+                                v.push(name);
+                            }
+                        }
+                        v
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(e) => return Err(err(&shown, "(file)", e.to_string())),
+                }
+            }
         };
         names.sort();
         names
             .iter()
             .map(|n| {
                 let name = format!("rules/{n}");
-                Ok(self.read(&name)?.expect("listed file exists"))
+                self.read(&name)?
+                    .ok_or_else(|| err(&name, "(file)", "the file disappeared while it was read"))
             })
             .collect()
     }
@@ -451,17 +494,19 @@ pub fn load_control(
             "the configuration file does not exist",
         ));
     }
-    let present = config.is_some();
-    let (file, raw) = match config {
-        Some((file, text)) => {
-            let raw = parse::<Option<RawConfig>>(&file, &text)?.unwrap_or_default();
-            (file, raw)
-        }
-        None => (
-            ".pqc-anything/config.yaml".to_string(),
-            RawConfig::default(),
-        ),
+    let Some((file, text)) = config else {
+        let waivers = match src.read("waivers.yaml")? {
+            Some((f, text)) => parse_waivers(&f, &text)?,
+            None => Vec::new(),
+        };
+        return Ok(Control {
+            waivers,
+            ontology,
+            user_rules_yaml: src.rules()?,
+            ..Control::defaults()
+        });
     };
+    let raw = parse::<Option<RawConfig>>(&file, &text)?.unwrap_or_default();
 
     let policy_name = raw.policy.as_deref().unwrap_or("nist");
     let policy = ontology
@@ -491,15 +536,18 @@ pub fn load_control(
         let pats = given.unwrap_or_else(|| default.iter().map(|s| s.to_string()).collect());
         glob_set(&file, field, &pats)
     };
-    let classes = [
-        class_set("paths.test", paths.test, DEFAULT_TEST)?,
-        class_set("paths.vendor", paths.vendor, DEFAULT_VENDOR)?,
-        class_set("paths.doc", paths.doc, DEFAULT_DOC)?,
-    ];
+    class_set("paths.test", paths.test.clone(), DEFAULT_TEST)?;
+    class_set("paths.vendor", paths.vendor.clone(), DEFAULT_VENDOR)?;
+    class_set("paths.doc", paths.doc.clone(), DEFAULT_DOC)?;
+    let d = PathGlobs::default();
+    let path_globs = PathGlobs {
+        test: paths.test.unwrap_or(d.test),
+        vendor: paths.vendor.unwrap_or(d.vendor),
+        doc: paths.doc.unwrap_or(d.doc),
+    };
     let protected_set = glob_set(&file, "protected", &raw.protected)?;
 
     let mut names = HashSet::new();
-    let mut asset_sets = Vec::new();
     for (i, a) in raw.assets.iter().enumerate() {
         let f = |s: &str| format!("assets[{i}].{s}");
         if a.name.trim().is_empty() {
@@ -515,7 +563,7 @@ pub fn load_control(
         if a.min_category.is_some_and(|m| !(1..=5).contains(&m)) {
             return Err(err(&file, f("min_category"), "must be 1 to 5"));
         }
-        asset_sets.push(glob_set(&file, &f("paths"), &a.paths)?);
+        glob_set(&file, &f("paths"), &a.paths)?;
         glob_set(&file, &f("chooses_in"), &a.chooses_in)?;
 
         if let Some(w) = &a.witness {
@@ -630,21 +678,43 @@ pub fn load_control(
         waivers,
         ontology,
         user_rules_yaml: src.rules()?,
-        present,
-        classes,
-        asset_sets,
+        present: true,
+        path_globs,
     })
 }
 
 impl Control {
+    /// The state with no control files.
+    pub fn defaults() -> Control {
+        let ontology = Ontology::embedded();
+        let policy = ontology
+            .policy("nist")
+            .expect("embedded policy nist")
+            .clone();
+        Control {
+            min_category: policy.min_category,
+            policy,
+            approvers: Vec::new(),
+            witnesses: WitnessMode::Always,
+            protected: Vec::new(),
+            assets: Vec::new(),
+            targets: Vec::new(),
+            waivers: Vec::new(),
+            ontology,
+            user_rules_yaml: Vec::new(),
+            present: false,
+            path_globs: PathGlobs::default(),
+        }
+    }
+
     /// By globs only; the doc rule for non-text files is applied by the caller.
     pub fn path_class(&self, path: &str) -> PathClass {
-        let [test, vendor, doc] = &self.classes;
-        if test.is_match(path) {
+        let g = &self.path_globs;
+        if matches_any(&g.test, path) {
             PathClass::Test
-        } else if vendor.is_match(path) {
+        } else if matches_any(&g.vendor, path) {
             PathClass::Vendor
-        } else if doc.is_match(path) {
+        } else if matches_any(&g.doc, path) {
             PathClass::Doc
         } else {
             PathClass::Product
@@ -653,15 +723,14 @@ impl Control {
 
     /// The first asset, in file order, whose paths contain `path`.
     pub fn asset_of(&self, path: &str) -> Option<&Asset> {
-        let i = self.asset_sets.iter().position(|s| s.is_match(path))?;
-        self.assets.get(i)
+        self.assets.iter().find(|a| matches_any(&a.paths, path))
     }
 
     pub fn waiver_for(&self, path: &str, algorithm: &str, as_of: &str) -> Option<&Waiver> {
         self.waivers.iter().find(|w| {
             w.algorithm.eq_ignore_ascii_case(algorithm)
                 && w.expires.as_str() >= as_of
-                && glob(&w.path).is_ok_and(|g| g.compile_matcher().is_match(path))
+                && matches_any(std::slice::from_ref(&w.path), path)
         })
     }
 
@@ -673,6 +742,23 @@ impl Control {
 }
 
 impl Asset {
+    pub fn new(name: &str) -> Asset {
+        Asset {
+            name: name.to_string(),
+            paths: Vec::new(),
+            counterparty: Counterparty::External,
+            persisted: false,
+            exposure: Exposure::Internet,
+            secret_for_years: None,
+            migration_years: None,
+            witness: None,
+            expect: BTreeMap::new(),
+            endpoints: Vec::new(),
+            min_category: None,
+            chooses_in: Vec::new(),
+        }
+    }
+
     /// The entry for `address` with the latest `from` that is not after
     /// `as_of` (no `from` counts as the start) speaks; no entry means classical.
     pub fn endpoint_expectation(&self, address: &str, dim: Dimension, as_of: &str) -> Posture {
@@ -966,6 +1052,29 @@ mod tests {
         // Without an override the tree's rules are collected.
         let c = load_control(&tree, None).unwrap();
         assert_eq!(c.user_rules_yaml[0].0, ".pqc-anything/rules/in-tree.yaml");
+    }
+
+    #[test]
+    fn a_hand_built_control_works() {
+        let mut c = Control::defaults();
+        let mut a = Asset::new("x");
+        a.paths = vec!["src/**".to_string()];
+        c.assets.push(a.clone());
+        assert_eq!(c.asset_of("src/a.go"), Some(&a));
+        assert_eq!(c.path_class("vendor/x.go"), PathClass::Vendor);
+        assert!(!c.present && c.min_category == 1);
+    }
+
+    #[test]
+    fn an_unreadable_rules_directory_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("c.yaml"), "policy: nist\n").unwrap();
+        std::fs::write(dir.path().join("rules"), "not a directory").unwrap();
+        let tree = MemTree::new(&[]);
+        let e = load_control(&tree, Some(&dir.path().join("c.yaml")))
+            .err()
+            .unwrap();
+        assert!(e.file.ends_with("rules"), "{e}");
     }
 
     #[test]
