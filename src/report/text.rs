@@ -1,0 +1,134 @@
+use crate::model::{Finding, KeySize, Kind};
+use crate::record::RecordState;
+use crate::scan::{AssetState, ScanResult};
+use serde::Serialize;
+use std::fmt::Write;
+
+/// The spec's spelling of an enumerated value.
+fn word<T: Serialize>(x: &T) -> String {
+    serde_json::to_value(x)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn or_dash(n: Option<u8>) -> String {
+    n.map_or("-".to_string(), |n| n.to_string())
+}
+
+/// One finding: only what a rule matched, never the line it sits on.
+fn finding(f: &Finding) -> String {
+    let what = match (&f.capability, &f.algorithm, &f.key_size) {
+        (Some(c), _, _) => word(c),
+        _ if f.kind == Kind::Dependency => f.rule.clone(),
+        _ if f.kind == Kind::TrustStore => f.algorithms.join(", "),
+        (None, a, k) => {
+            let a = a.as_deref().unwrap_or("unknown algorithm");
+            match k {
+                Some(KeySize::Bits(n)) => format!("{a} {n}"),
+                Some(KeySize::Unknown) => format!("{a}, key size unknown"),
+                None => a.to_string(),
+            }
+        }
+    };
+    let labels: Vec<String> = f.labels.iter().map(word).collect();
+    let mut line = format!(
+        "  tier {}  stage {}  {}  {what}  {}:{}  {}  {}  {}  {}",
+        or_dash(f.tier),
+        or_dash(f.stage),
+        word(&f.kind),
+        f.path,
+        f.line,
+        f.asset.as_deref().unwrap_or("unclassified"),
+        word(&f.path_class),
+        f.matched,
+        f.id,
+    );
+    if !labels.is_empty() {
+        line += &format!("  [{}]", labels.join(", "));
+    }
+    line
+}
+
+fn asset_state(a: &AssetState) -> String {
+    let state = match a.state {
+        RecordState::Open => "open",
+        RecordState::Capable => "capable, not observed live",
+        RecordState::Live => "live",
+    };
+    let unseen = if a.not_observable {
+        "  not observable in this release"
+    } else {
+        ""
+    };
+    format!("    {}  {}{unseen}  {state}", a.asset, word(&a.posture))
+}
+
+pub fn render(r: &ScanResult) -> String {
+    let mut s = String::new();
+    // `writeln!` into a String cannot fail.
+    let mut put = |line: String| {
+        let _ = writeln!(s, "{line}");
+    };
+    put(format!("as of {}", r.as_of));
+    put(String::new());
+    put("Findings".into());
+    if r.findings.is_empty() {
+        put("  none".into());
+    }
+    for f in &r.findings {
+        put(finding(f));
+    }
+    put(String::new());
+    put("Stages".into());
+    let st = &r.stages;
+    put(format!(
+        "  stage 1: {} finding(s) need an asset",
+        st.stage1_unclassified
+    ));
+    for (n, list) in [(2, &st.stage2), (3, &st.stage3)] {
+        put(format!(
+            "  stage {n}:{}",
+            if list.is_empty() { " none" } else { "" }
+        ));
+        for a in list {
+            put(asset_state(a));
+        }
+    }
+    let scattered = if st.stage4_scattered.is_empty() {
+        "none".to_string()
+    } else {
+        st.stage4_scattered.join(", ")
+    };
+    put(format!(
+        "  stage 4: scattered: {scattered}; selections with an unknown algorithm: {}",
+        st.stage4_unknown
+    ));
+    put(String::new());
+    put("Agility".into());
+    if r.agility.is_empty() {
+        put("  none".into());
+    }
+    for a in &r.agility {
+        put(format!(
+            "  {}  {}  {} file(s){}",
+            a.asset,
+            word(&a.primitive),
+            a.files.len(),
+            if a.scattered { "  scattered" } else { "" }
+        ));
+    }
+    put(String::new());
+    put("Not assessed".into());
+    if r.not_assessed.is_empty() {
+        put("  none".into());
+    }
+    for n in &r.not_assessed {
+        put(format!("  {}", n.what));
+        for p in &n.paths {
+            put(format!("    {p}"));
+        }
+        put(format!("    closes with: {}", n.closes_with));
+    }
+    s
+}

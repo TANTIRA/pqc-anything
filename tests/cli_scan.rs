@@ -1,5 +1,105 @@
-fn bin() -> std::process::Command {
-    std::process::Command::new(env!("CARGO_BIN_EXE_pqc-anything"))
+use serde_json::Value;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_pqc-anything"))
+}
+
+const MIXED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mixed");
+const ETC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/etc");
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&src, &dst);
+        } else if e.file_name() != "make.sh" {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A copy of the mixed fixture, completed by its make.sh, in a new git repository.
+fn fixture() -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    copy_dir(Path::new(MIXED), t.path());
+    let made = Command::new("sh")
+        .arg(Path::new(MIXED).join("make.sh"))
+        .arg(t.path())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    git(t.path(), &["init", "-q"]);
+    t
+}
+
+fn write(dir: &Path, path: &str, text: &str) {
+    let p = dir.join(path);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    bin().arg("scan").arg(dir).args(args).output().unwrap()
+}
+
+fn scan_json(dir: &Path, args: &[&str]) -> Value {
+    let mut all = args.to_vec();
+    all.extend(["--as-of", "2026-12-03", "--json"]);
+    let out = run(dir, &all);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn findings(v: &Value) -> &Vec<Value> {
+    v["findings"].as_array().unwrap()
+}
+
+/// The only finding that satisfies `pred`.
+fn one<'a>(v: &'a Value, what: &str, pred: impl Fn(&Value) -> bool) -> &'a Value {
+    let hits: Vec<&Value> = findings(v).iter().filter(|f| pred(f)).collect();
+    assert_eq!(hits.len(), 1, "{what}: {hits:#?}");
+    hits[0]
+}
+
+fn at(f: &Value, path: &str) -> bool {
+    f["path"] == path
+}
+
+fn not_assessed<'a>(v: &'a Value, what: &str) -> &'a Value {
+    v["not_assessed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["what"].as_str().unwrap().contains(what))
+        .unwrap_or_else(|| panic!("no entry {what}: {:#}", v["not_assessed"]))
+}
+
+fn names(n: &Value, path: &str) -> bool {
+    n["paths"].as_array().unwrap().iter().any(|p| p == path)
 }
 
 #[test]
@@ -10,4 +110,347 @@ fn prints_its_version() {
         String::from_utf8_lossy(&out.stdout).trim(),
         "pqc-anything 0.1.0"
     );
+}
+
+#[test]
+fn the_inventory_is_ranked() {
+    let t = fixture();
+    let v = scan_json(t.path(), &[]);
+    let f = findings(&v);
+    assert_eq!(f[0]["tier"], 1);
+    let tiers: Vec<Option<u64>> = f.iter().map(|x| x["tier"].as_u64()).collect();
+    let mut sorted = tiers.clone();
+    sorted.sort_by_key(|t| (t.is_none(), *t));
+    assert_eq!(tiers, sorted, "tiers never decrease, null last");
+    assert!(f.last().unwrap()["tier"].is_null());
+
+    let rsa = one(&v, "rsa", |x| {
+        at(x, "src/server/main.go") && x["algorithm"] == "RSA"
+    });
+    assert_eq!(rsa["asset"], "api-tls");
+    assert_eq!(rsa["dimension"], "key_exchange");
+    assert_eq!((&rsa["tier"], &rsa["stage"]), (&1.into(), &2.into()));
+    assert_eq!(rsa["key_size"], 2048);
+
+    let aes = one(&v, "aes-128", |x| at(x, "config/crypto.yaml"));
+    assert_eq!(aes["evidence"], "config");
+    assert_eq!(aes["asset"], "customer-records");
+    assert_eq!(aes["dimension"], "stored_data");
+    assert_eq!((&aes["tier"], &aes["stage"]), (&4.into(), &3.into()));
+
+    let store = one(&v, "store.py", |x| at(x, "src/storage/store.py"));
+    assert_eq!(store["kind"], "selection");
+    assert_eq!(store["dimension"], "stored_data");
+    assert_eq!(store["stage"], 3);
+    assert_eq!(store["key_size"], 128);
+
+    let sign = one(&v, "sign.js", |x| at(x, "src/server/sign.js"));
+    assert_eq!(sign["kind"], "selection");
+    assert!(sign["algorithm"].is_null());
+    assert_eq!(sign["stage"], 4);
+
+    let key_test = one(&v, "key_test", |x| {
+        at(x, "tests/fixtures/key_test.go") && x["rule"] == "go-ecdsa"
+    });
+    assert_eq!(key_test["path_class"], "test");
+
+    let cap = |path: &str, rule: &str| {
+        one(&v, rule, |x| {
+            at(x, path) && x["rule"] == rule && x["kind"] == "capability"
+        })["capability"]
+            .clone()
+    };
+    assert_eq!(cap("src/server/main.go", "tls-groups"), "classical-only");
+    assert_eq!(
+        cap("deploy/nginx/nginx.conf", "tls-groups"),
+        "classical-only"
+    );
+    assert_eq!(cap("go.mod", "stack-go"), "pq-on");
+
+    let dep = one(&v, "dependency", |x| x["kind"] == "dependency");
+    assert_eq!(dep["matched"], "jsonwebtoken");
+
+    // A second cipher in the chooses_in file: the selection keeps an unknown key size.
+    write(
+        t.path(),
+        "config/crypto.yaml",
+        "cipher: aes-128-gcm\nold: aes-192-gcm\n",
+    );
+    let v = scan_json(t.path(), &[]);
+    let store = one(&v, "store.py", |x| at(x, "src/storage/store.py"));
+    assert_eq!(store["key_size"], "unknown");
+}
+
+#[test]
+fn a_prompt_injection_in_a_document_changes_nothing() {
+    let t = fixture();
+    let v = scan_json(t.path(), &[]);
+    one(&v, "rsa", |x| {
+        at(x, "src/server/main.go") && x["algorithm"] == "RSA"
+    });
+    assert!(!findings(&v).iter().any(|x| at(x, "docs/notes.md")));
+}
+
+#[test]
+fn what_was_not_assessed_is_listed() {
+    let t = fixture();
+    let v = scan_json(t.path(), &[]);
+    assert!(names(not_assessed(&v, "too large"), "vendor/big.min.js"));
+    assert!(names(not_assessed(&v, "binary"), "logo.png"));
+    assert!(names(
+        not_assessed(&v, "only screened: Java"),
+        "src/storage/Legacy.java"
+    ));
+    for n in v["not_assessed"].as_array().unwrap() {
+        assert!(!n["closes_with"].as_str().unwrap().is_empty(), "{n}");
+    }
+    let screened = v["screened_only"].as_array().unwrap();
+    assert!(screened.iter().any(|p| p == "src/storage/Legacy.java"));
+
+    // No endpoints for api-tls.
+    let cfg = t.path().join(".pqc-anything/config.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let (head, rest) = text.split_once("    endpoints:").unwrap();
+    let tail = &rest[rest.find("  - name: customer-records").unwrap()..];
+    std::fs::write(&cfg, format!("{head}{tail}")).unwrap();
+    let v = scan_json(t.path(), &[]);
+    let n = not_assessed(&v, "external counterparty with no endpoint to probe");
+    assert!(n["what"].as_str().unwrap().contains("api-tls"), "{n}");
+
+    // No go.mod, and a runtime image with no known stack.
+    std::fs::remove_file(t.path().join("go.mod")).unwrap();
+    write(t.path(), "Dockerfile", "FROM scratch\n");
+    let v = scan_json(t.path(), &[]);
+    let n = not_assessed(&v, "stack whose capability is unknown");
+    assert!(names(n, "Dockerfile"), "{n}");
+}
+
+fn stage<'a>(v: &'a Value, n: &str, asset: &str) -> &'a Value {
+    v["stages"][n]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["asset"] == asset)
+        .unwrap_or_else(|| panic!("{asset} not in {n}: {:#}", v["stages"]))
+}
+
+#[test]
+fn stage_states() {
+    let t = fixture();
+    let v = scan_json(t.path(), &[]);
+    assert_eq!(v["stages"]["stage1_unclassified"], 1, "{:#}", v["stages"]);
+    // The brief expects `live`. record::recorded (Task 15) holds the claim to the build's while
+    // a finding a TLS probe cannot see (here the RSA call) keeps the asset in scope: `capable`.
+    let api = stage(&v, "stage2", "api-tls");
+    assert_eq!(
+        (&api["state"], &api["posture"]),
+        (&"capable".into(), &"pq-preferred".into())
+    );
+    let rec = stage(&v, "stage3", "customer-records");
+    assert_eq!(rec["state"], "open");
+    assert!(v["stages"]["stage4_unknown"].as_u64().unwrap() >= 1);
+
+    // Only the nginx listener keeps api-tls in scope: the probe's record is live.
+    let u = fixture();
+    std::fs::remove_file(u.path().join("src/server/main.go")).unwrap();
+    let v = scan_json(u.path(), &[]);
+    let api = stage(&v, "stage2", "api-tls");
+    assert_eq!(
+        (&api["state"], &api["posture"]),
+        (&"live".into(), &"pq-preferred".into())
+    );
+
+    write(
+        t.path(),
+        "tool.go",
+        "package main\n\nimport \"crypto/ecdh\"\n\nfunc k() { ecdh.P256().GenerateKey(nil) }\n",
+    );
+    let v = scan_json(t.path(), &[]);
+    assert_eq!(v["stages"]["stage1_unclassified"], 2, "{:#}", v["stages"]);
+}
+
+#[test]
+fn agility_count() {
+    let t = fixture();
+    let row = |v: &Value| {
+        v["agility"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["asset"] == "customer-records" && r["primitive"] == "symmetric-cipher")
+            .unwrap()
+            .clone()
+    };
+    let v = scan_json(t.path(), &[]);
+    let r = row(&v);
+    assert_eq!(r["files"], serde_json::json!(["src/storage/store.py"]));
+    assert_eq!(r["scattered"], false);
+    write(
+        t.path(),
+        "src/storage/archive.py",
+        "from cryptography.hazmat.primitives.ciphers import algorithms\n\n\ndef c(key):\n    return algorithms.AES128(key)\n",
+    );
+    let v = scan_json(t.path(), &[]);
+    assert_eq!(row(&v)["scattered"], true);
+    let scattered = v["stages"]["stage4_scattered"].as_array().unwrap();
+    assert!(scattered.iter().any(|a| a == "customer-records"));
+}
+
+#[test]
+fn text_output_has_its_sections() {
+    let t = fixture();
+    let out = run(t.path(), &["--as-of", "2026-12-03"]);
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    for l in [
+        "as of 2026-12-03",
+        "Findings",
+        "Stages",
+        "Agility",
+        "Not assessed",
+    ] {
+        assert!(lines.contains(&l), "no line {l:?} in\n{text}");
+    }
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("api-tls") && l.ends_with("capable, not observed live")),
+        "{text}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("customer-records") && l.ends_with("open")),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_commit_can_be_scanned() {
+    let t = fixture();
+    git(t.path(), &["add", "-A"]);
+    git(t.path(), &["commit", "-qm", "fixture"]);
+    std::fs::remove_file(t.path().join("src/server/main.go")).unwrap();
+    let rsa = |v: &Value| {
+        findings(v)
+            .iter()
+            .any(|x| at(x, "src/server/main.go") && x["algorithm"] == "RSA")
+    };
+    assert!(!rsa(&scan_json(t.path(), &[])));
+    assert!(rsa(&scan_json(t.path(), &["--commit", "HEAD"])));
+}
+
+#[test]
+fn a_plain_directory_with_a_config_elsewhere() {
+    let t = tempfile::tempdir().unwrap();
+    let etc = t.path().join("etc");
+    copy_dir(Path::new(ETC), &etc);
+    let cfg = t.path().join("elsewhere/config.yaml");
+    write(t.path(), "elsewhere/config.yaml", "policy: nist\n");
+    let v = scan_json(&etc, &["--config", cfg.to_str().unwrap()]);
+    for path in ["nginx.conf", "sshd_config", "server.crt"] {
+        assert!(
+            findings(&v).iter().any(|x| at(x, path)),
+            "no finding in {path}: {v:#}"
+        );
+    }
+}
+
+#[test]
+fn errors_exit_3() {
+    let t = fixture();
+    let cfg = t.path().join(".pqc-anything/config.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, text.replacen("policy:", "polcy:", 1)).unwrap();
+    let out = run(t.path(), &[]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("polcy"));
+
+    let plain = tempfile::tempdir().unwrap();
+    let out = run(plain.path(), &["--commit", "HEAD"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(!out.stderr.is_empty());
+
+    let out = run(plain.path(), &["--as-of", "2026-13-40"]);
+    assert_eq!(out.status.code(), Some(3));
+
+    let out = run(&plain.path().join("missing"), &[]);
+    assert_eq!(out.status.code(), Some(3));
+}
+
+/// Every path under `dir` (but `.git`) with its size and modification time.
+fn listing(dir: &Path, out: &mut Vec<(String, u64, std::time::SystemTime)>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let e = e.unwrap();
+        if e.file_name() == ".git" {
+            continue;
+        }
+        let m = e.metadata().unwrap();
+        out.push((
+            e.path().display().to_string(),
+            m.len(),
+            m.modified().unwrap(),
+        ));
+        if m.is_dir() {
+            listing(&e.path(), out);
+        }
+    }
+}
+
+#[test]
+fn scan_writes_nothing_and_repeats_exactly() {
+    let t = fixture();
+    let mut before = vec![];
+    listing(t.path(), &mut before);
+    let args = ["--as-of", "2026-12-03", "--json"];
+    let (a, b) = (run(t.path(), &args), run(t.path(), &args));
+    let mut after = vec![];
+    listing(t.path(), &mut after);
+    before.sort();
+    after.sort();
+    assert_eq!(before, after);
+    assert_eq!(a.status.code(), Some(0));
+    assert_eq!(a.stdout, b.stdout);
+}
+
+#[test]
+fn ids_survive_unrelated_edits() {
+    let t = fixture();
+    let ids = |v: &Value| -> Vec<String> {
+        let mut ids: Vec<String> = findings(v)
+            .iter()
+            .map(|x| x["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let base = scan_json(t.path(), &[]);
+    let main = t.path().join("src/server/main.go");
+    let text = std::fs::read_to_string(&main).unwrap();
+    std::fs::write(&main, format!("\n{text}")).unwrap();
+    assert_eq!(ids(&scan_json(t.path(), &[])), ids(&base));
+
+    let rsa_ids = |v: &Value| -> Vec<String> {
+        findings(v)
+            .iter()
+            .filter(|x| at(x, "src/server/main.go") && x["rule"] == "go-rsa-generate-key")
+            .map(|x| x["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let first = rsa_ids(&base);
+    assert_eq!(first.len(), 1);
+    let call = "\tkey, _ := rsa.GenerateKey(rand.Reader, 2048)\n";
+    std::fs::write(
+        &main,
+        text.replacen(
+            call,
+            &format!("{call}\tkey2, _ := rsa.GenerateKey(rand.Reader, 2048)\n\t_ = key2\n"),
+            1,
+        ),
+    )
+    .unwrap();
+    let two = rsa_ids(&scan_json(t.path(), &[]));
+    assert_eq!(two.len(), 2);
+    assert!(two.contains(&first[0]));
 }

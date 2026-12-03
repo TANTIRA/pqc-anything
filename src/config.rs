@@ -163,7 +163,7 @@ impl Default for PathGlobs {
 }
 
 /// Globs were validated at load; an invalid one in a hand-built value matches nothing.
-fn matches_any(patterns: &[String], path: &str) -> bool {
+pub(crate) fn matches_any(patterns: &[String], path: &str) -> bool {
     patterns
         .iter()
         .any(|p| glob(p).is_ok_and(|g| g.compile_matcher().is_match(path)))

@@ -4,8 +4,11 @@
 pub use crate::config::is_date;
 use crate::config::{Asset, Control};
 use crate::model::{Dimension, Finding, Kind, Label, Observer, PathClass, Posture};
+use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RecordState {
     Open,
     Capable,
