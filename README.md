@@ -100,7 +100,7 @@ Alliance (PQCA) of the Linux Foundation.
 
 ## Support the project
 
-Donations are welcome and optional. Send SOL only, on the Solana network, to:
+Donations are welcome and optional. Send SOL or USDC only, on the Solana network, to:
 
 ```
 GPf6gMQWDxPwADKdAbz39JV2owoz3ZyjnamMCEKmENSx
