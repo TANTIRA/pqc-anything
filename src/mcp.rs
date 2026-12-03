@@ -2,7 +2,7 @@
 //! `probe`.
 //! One request at a time: read a line, write a line. Only JSON-RPC messages go to `output`.
 use crate::probe::check::add_checks;
-use crate::probe::list::{ListInput, endpoints};
+use crate::probe::list::{ListError, ListInput, endpoints};
 use crate::record::today;
 use crate::scan::{load_checked_control, scan};
 use crate::tree::{Entry, Tree, default_branch, merge_base, open_commit, open_dir};
@@ -257,20 +257,20 @@ fn run_probe(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
             ssh: false,
             ca: None,
         };
-        // `ca` files are read from the same commit.
-        let list = endpoints(&input, &control, tree.as_ref()).map_err(|_| {
-            // The tool finds the step itself; the error's own text is never passed on.
-            let missing = (control.assets.iter())
-                .flat_map(|a| &a.endpoints)
-                .filter_map(|e| e.ca.as_ref())
-                .find(|p| tree.read(p).is_err());
-            match missing {
-                Some(p) => ProbeStep::CaMissing(p.clone(), base.clone()),
-                None => control_err(),
-            }
+        // `ca` files are read from the same commit. Only the variant is used: the error's own
+        // text is never passed on.
+        let list = endpoints(&input, &control, tree.as_ref()).map_err(|e| match e {
+            ListError::NoEndpoints => ProbeStep::NoEndpoints(base.clone()),
+            ListError::BadAddress(_) => ProbeStep::BadAddress(base.clone()),
+            ListError::CaUnreadable { path, .. } => ProbeStep::CaMissing(path, base.clone()),
+            // The tool gives no typed endpoint, target file, `--ssh` or `--ca`.
+            ListError::CaWithSsh
+            | ListError::Targets(_)
+            | ListError::SshNeedsList
+            | ListError::CliCa(_) => ProbeStep::Internal,
         })?;
         let opts = crate::probe::Options {
-            jobs: 4,
+            jobs: crate::probe::DEFAULT_JOBS,
             timeout: std::time::Duration::from_millis(crate::probe::DEFAULT_TIMEOUT_MS),
         };
         let as_of = today();
@@ -301,6 +301,12 @@ enum ProbeStep {
     Control(String),
     /// The `ca` path and the merge-base commit.
     CaMissing(String, String),
+    /// The merge-base commit.
+    NoEndpoints(String),
+    /// The merge-base commit.
+    BadAddress(String),
+    /// A list error the tool's fixed input cannot cause.
+    Internal,
 }
 
 impl ProbeStep {
@@ -319,11 +325,22 @@ not be read or is not valid.",
                 shown(sha)
             ),
             Self::CaMissing(p, sha) => format!(
-                "The probe could not run: `ca` file {} is not in commit {}. Check `git ls-files \
-<path>`, and global ignore rules such as `*.pem` in a global gitignore.",
+                "The probe could not run: `ca` file {} is not readable from commit {}. Check \
+`git ls-files <path>`, and global ignore rules such as `*.pem` in a global gitignore.",
                 shown(p),
                 shown(sha)
             ),
+            Self::NoEndpoints(sha) => format!(
+                "The probe could not run: no endpoints are listed in .pqc-anything/config.yaml at \
+commit {}; add endpoints: under an asset.",
+                shown(sha)
+            ),
+            Self::BadAddress(sha) => format!(
+                "The probe could not run: an endpoint address in .pqc-anything/config.yaml at \
+commit {} is not host:port or [v6]:port.",
+                shown(sha)
+            ),
+            Self::Internal => PROBE_PANICKED.into(),
         }
     }
 }

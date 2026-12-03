@@ -82,6 +82,53 @@ pub fn read_targets(file: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Why the list of endpoints could not be made. `Display` is the CLI's message.
+#[derive(Debug)]
+pub enum ListError {
+    /// `--ca` with `--ssh`.
+    CaWithSsh,
+    /// The `--targets` file: unreadable, too large, not UTF-8, or a bad line.
+    Targets(String),
+    /// `--ssh` with nothing typed and no `--targets`.
+    SshNeedsList,
+    /// The `--ca` file could not be read.
+    CliCa(String),
+    /// A listed address is not `host:port` or `[v6]:port`.
+    BadAddress(String),
+    /// A config endpoint's `ca` file could not be read from the tree.
+    CaUnreadable {
+        address: String,
+        path: String,
+        reason: String,
+    },
+    NoEndpoints,
+}
+
+impl std::fmt::Display for ListError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CaWithSsh => {
+                f.write_str("--ca is for TLS endpoints and cannot be used with --ssh")
+            }
+            Self::SshNeedsList => {
+                f.write_str("--ssh needs endpoints typed on the command line or in --targets")
+            }
+            Self::Targets(m) | Self::CliCa(m) | Self::BadAddress(m) => f.write_str(m),
+            Self::CaUnreadable {
+                address,
+                path,
+                reason,
+            } => write!(f, "{address}: cannot read ca file {path:?}: {reason}"),
+            Self::NoEndpoints => f.write_str(
+                "no endpoints to probe: type host:port, give --targets <file>, or list \
+endpoints under an asset in .pqc-anything/config.yaml",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ListError {}
+
 pub struct ListInput<'a> {
     pub typed: &'a [String],
     pub targets: Option<&'a Path>,
@@ -96,17 +143,17 @@ pub fn endpoints(
     input: &ListInput,
     control: &Control,
     tree: &dyn Tree,
-) -> Result<Vec<Endpoint>, String> {
+) -> Result<Vec<Endpoint>, ListError> {
     if input.ssh && input.ca.is_some() {
-        return Err("--ca is for TLS endpoints and cannot be used with --ssh".into());
+        return Err(ListError::CaWithSsh);
     }
     let mut listed: Vec<String> = input.typed.to_vec();
     if let Some(f) = input.targets {
-        listed.extend(read_targets(f)?);
+        listed.extend(read_targets(f).map_err(ListError::Targets)?);
     }
     if listed.is_empty() {
         if input.ssh {
-            return Err("--ssh needs endpoints typed on the command line or in --targets".into());
+            return Err(ListError::SshNeedsList);
         }
         for e in control.assets.iter().flat_map(|a| &a.endpoints) {
             if !listed
@@ -122,10 +169,10 @@ pub fn endpoints(
     } else {
         Protocol::Tls
     };
-    let cli_ca = input.ca.map(read_capped).transpose()?;
+    let cli_ca = (input.ca.map(read_capped).transpose()).map_err(ListError::CliCa)?;
     let mut out = Vec::new();
     for address in listed {
-        let (host, port) = parse_target(&address)?;
+        let (host, port) = parse_target(&address).map_err(ListError::BadAddress)?;
         let found = control.assets.iter().find_map(|a| {
             a.endpoints
                 .iter()
@@ -134,13 +181,16 @@ pub fn endpoints(
         });
         let (asset, server_name, ca) = match found {
             Some((a, e)) => {
-                let ca =
-                    match (&e.ca, input.ssh) {
-                        (Some(p), false) => Some(tree.read(p).map_err(|err| {
-                            format!("{address}: cannot read ca file {p:?}: {err}")
-                        })?),
-                        _ => None,
-                    };
+                let ca = match (&e.ca, input.ssh) {
+                    (Some(p), false) => {
+                        Some(tree.read(p).map_err(|err| ListError::CaUnreadable {
+                            address: address.clone(),
+                            path: p.clone(),
+                            reason: err.to_string(),
+                        })?)
+                    }
+                    _ => None,
+                };
                 let name = e.server_name.clone().unwrap_or_else(|| host.clone());
                 (Some(a), name, ca)
             }
@@ -158,7 +208,7 @@ pub fn endpoints(
         });
     }
     if out.is_empty() {
-        return Err("no endpoints to probe".into());
+        return Err(ListError::NoEndpoints);
     }
     Ok(out)
 }
@@ -354,7 +404,8 @@ mod tests {
             ..input(&[])
         };
         let e = endpoints(&inp, &control, &tree).unwrap_err();
-        assert!(e.contains("--ssh"), "{e}");
+        assert!(matches!(e, ListError::SshNeedsList), "{e:?}");
+        assert!(e.to_string().contains("--ssh"), "{e}");
         let typed = ["h.test:22".to_string()];
         let inp = ListInput {
             ssh: true,
@@ -373,14 +424,26 @@ mod tests {
         assert_eq!(list[0].ca.as_deref(), Some(&b"ROOT"[..]));
         let (control, tree) = setup(SKETCH, &[]);
         let e = endpoints(&input(&[]), &control, &tree).unwrap_err();
-        assert!(e.contains("internal-root.pem"), "{e}");
+        match &e {
+            ListError::CaUnreadable { address, path, .. } => {
+                assert_eq!(address, "api.example.com:443");
+                assert_eq!(path, "certs/internal-root.pem");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(e.to_string().contains("internal-root.pem"), "{e}");
     }
 
     #[test]
     fn no_endpoints_is_an_error() {
         let (control, tree) = setup("policy: nist\n", &[]);
         let e = endpoints(&input(&[]), &control, &tree).unwrap_err();
-        assert_eq!(e, "no endpoints to probe");
+        assert!(matches!(e, ListError::NoEndpoints), "{e:?}");
+        assert_eq!(
+            e.to_string(),
+            "no endpoints to probe: type host:port, give --targets <file>, or list endpoints \
+under an asset in .pqc-anything/config.yaml"
+        );
     }
 
     #[test]
@@ -409,7 +472,7 @@ mod tests {
             ca: Some(&ca),
             ..input(&typed)
         };
-        let e = endpoints(&inp, &control, &tree).unwrap_err();
+        let e = endpoints(&inp, &control, &tree).unwrap_err().to_string();
         assert!(e.contains("--ca") && e.contains("--ssh"), "{e}");
     }
 

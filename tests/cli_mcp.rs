@@ -710,3 +710,20 @@ fn probe_names_an_invalid_control_file() {
     assert!(msg.contains("control file"), "{msg}");
     assert!(!msg.contains("[[["), "parser text must not pass: {msg}");
 }
+
+#[test]
+fn probe_names_a_config_with_no_endpoints() {
+    let d = repo("main");
+    write_config(d.path(), "policy: nist\n");
+    commit_all(d.path(), "c");
+    let sha = git_out(d.path(), &["rev-parse", "HEAD"]);
+    let (out, _, _) = session(d.path(), &[call_probe(1, None)]);
+    let r = &out[0]["result"];
+    assert_eq!(r["isError"], true, "{r}");
+    let msg = r["content"][0]["text"].as_str().unwrap();
+    let want = format!(
+        "no endpoints are listed in .pqc-anything/config.yaml at commit \"{sha}\"; add \
+endpoints: under an asset"
+    );
+    assert!(msg.contains(&want), "{msg}");
+}

@@ -58,7 +58,7 @@ enum Cmd {
         #[arg(long)]
         ssh: bool,
         /// How many endpoints to probe at once, 1 to 64.
-        #[arg(long, value_name = "N", default_value_t = 4,
+        #[arg(long, value_name = "N", default_value_t = probe::DEFAULT_JOBS as u64,
               value_parser = clap::value_parser!(u64).range(1..=64))]
         jobs: u64,
         /// Exit 1 when an endpoint is below its expectation in config.yaml.
@@ -155,7 +155,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             ssh,
             ca: ca.as_deref(),
         };
-        let list = endpoints(&input, &control, tree.as_ref()).map_err(anyhow::Error::msg)?;
+        let list = endpoints(&input, &control, tree.as_ref())?;
         let opts = probe::Options {
             jobs: jobs as usize,
             timeout: Duration::from_millis(timeout),
@@ -261,6 +261,16 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn jobs_defaults_to_the_shared_constant() {
+        use clap::Parser;
+        let cli = super::Cli::try_parse_from(["pqc-anything", "probe"]).unwrap();
+        let super::Cmd::Probe { jobs, .. } = cli.command else {
+            panic!("not probe")
+        };
+        assert_eq!(jobs, pqc_anything::probe::DEFAULT_JOBS as u64);
     }
 
     #[test]
