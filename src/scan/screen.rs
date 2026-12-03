@@ -293,6 +293,9 @@ mod tests {
         assert_eq!(algs("HSS"), ["HSS"]);
         // other names keep matching in any case
         assert_eq!(algs("rsa and Md5"), ["RSA", "MD5"]);
+        // SSH names alias to the generic entry, so the text screen keeps its rule id
+        assert_eq!(algs("KexAlgorithms ecdh-sha2-nistp256"), ["ECDH"]);
+        assert_eq!(screen("ecdh-sha2-nistp256")[0].rule, "screen-ECDH");
         // a source rule is not the screen: it still reads the call
         use crate::lang::extract;
         use crate::rules::{Lang, load_rules};

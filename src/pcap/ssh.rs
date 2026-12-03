@@ -3,6 +3,7 @@
 //! (RFC 4253 section 7.1). Nothing here panics: the probe readers check every length.
 
 use crate::probe::ssh::{KexInit, MARKERS, read_identification, read_kexinit};
+use std::collections::HashSet;
 use std::io::Cursor;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -10,6 +11,9 @@ pub struct SshHandshake {
     /// As sent, without CR LF. Untrusted: renderers escape it.
     pub client_identification: Option<String>,
     pub server_identification: Option<String>,
+    /// The client's key-exchange names in its order, without marker names. Empty when its KEXINIT
+    /// was not read.
+    pub client_kex: Vec<String>,
     /// The negotiated key-exchange method.
     pub kex: Option<String>,
     /// The negotiated host key algorithm.
@@ -53,10 +57,20 @@ fn role(k: &Result<KexInit, String>) -> Role {
 
 /// The first client name that the server also lists. Markers are not methods.
 fn negotiate(client: &[String], server: &[String]) -> Option<String> {
+    // A KEXINIT holds thousands of names: a set keeps this linear.
+    let server: HashSet<&str> = server.iter().map(String::as_str).collect();
     client
         .iter()
-        .find(|n| !MARKERS.contains(&n.as_str()) && server.contains(n))
+        .find(|n| !MARKERS.contains(&n.as_str()) && server.contains(n.as_str()))
         .cloned()
+}
+
+fn methods(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|n| !MARKERS.contains(&n.as_str()))
+        .cloned()
+        .collect()
 }
 
 /// The probe readers word some errors for a server; here the side can be either.
@@ -101,6 +115,7 @@ pub fn read_ssh(a: &[u8], b: &[u8], a_is_client: Option<bool>) -> Option<SshHand
     match (c_kex, s_kex) {
         (Ok(c), Ok(s)) => {
             h.complete = true;
+            h.client_kex = methods(&c.kex);
             h.kex = negotiate(&c.kex, &s.kex);
             h.host_key = negotiate(&c.host_key, &s.host_key);
             if h.kex.is_none() {
@@ -113,6 +128,9 @@ pub fn read_ssh(a: &[u8], b: &[u8], a_is_client: Option<bool>) -> Option<SshHand
             }
         }
         (c, s) => {
+            if let Ok(c) = &c {
+                h.client_kex = methods(&c.kex);
+            }
             for (side, r) in [("client", c), ("server", s)] {
                 if let Err(e) = r {
                     h.not_assessed.push(reason(side, &e));
@@ -204,6 +222,45 @@ mod tests {
         assert_eq!(h.notes, ["client side guessed"]);
         // The SYN decides without a note.
         assert!(read_ssh(&c, &s, Some(false)).unwrap().notes.is_empty());
+    }
+
+    #[test]
+    fn client_kex_keeps_order_without_markers() {
+        let h = read_ssh(&client(), &server(), Some(true)).unwrap();
+        assert_eq!(h.client_kex, ["mlkem768x25519-sha256", "curve25519-sha256"]);
+        // Also when the server's KEXINIT is lost.
+        let h = read_ssh(&client(), b"SSH-2.0-s\r\n", Some(true)).unwrap();
+        assert_eq!(h.client_kex.len(), 2);
+        assert!(h.kex.is_none());
+    }
+
+    #[test]
+    fn negotiation_is_linear() {
+        // About 17,000 one-character names fit in one KEXINIT; the lists share nothing.
+        let list = |c: &str| vec![c.to_string(); 17_000];
+        let (c, s) = (list("a"), list("b"));
+        let t = std::time::Instant::now();
+        assert_eq!(negotiate(&c, &s), None);
+        assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
+        // The same through read_ssh.
+        let names = |v: &[String]| v.iter().map(String::clone).collect::<Vec<_>>();
+        let (c, s) = (names(&c), names(&s));
+        let (c, s) = (
+            stream(
+                "SSH-2.0-c",
+                &c.iter().map(String::as_str).collect::<Vec<_>>(),
+                &["x"],
+            ),
+            stream(
+                "SSH-2.0-s",
+                &s.iter().map(String::as_str).collect::<Vec<_>>(),
+                &["x"],
+            ),
+        );
+        let t = std::time::Instant::now();
+        let h = read_ssh(&c, &s, Some(true)).unwrap();
+        assert!(h.kex.is_none() && h.host_key.as_deref() == Some("x"));
+        assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
     }
 
     #[test]
@@ -319,6 +376,9 @@ mod tests {
         ] {
             let a = o.algorithm(name).unwrap_or_else(|| panic!("{name}"));
             assert!(a.quantum_vulnerable, "{name}");
+            if name.starts_with("ecdh-sha2-") {
+                assert_eq!(a.name, "ECDH", "{name}");
+            }
             assert!(
                 a.name == name || a.aliases.iter().any(|x| x == name),
                 "{name}"

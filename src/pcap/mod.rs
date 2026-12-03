@@ -165,6 +165,7 @@ fn keep(c: Connection, ont: &Ontology, sessions: &mut Vec<Session>, counts: &mut
             s.protocol = Protocol::Ssh;
             s.key_exchange = neg(h.kex);
             s.signature = neg(h.host_key);
+            s.offered = h.client_kex;
             s.not_assessed = h.not_assessed;
             s.notes = h.notes;
         }

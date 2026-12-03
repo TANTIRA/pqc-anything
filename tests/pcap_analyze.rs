@@ -172,3 +172,27 @@ fn pcap_and_pcapng_agree() {
         serde_json::to_string(&b).unwrap()
     );
 }
+
+#[test]
+fn ssh_session_lists_the_client_offer() {
+    let kex = |k: &[&str]| {
+        let mut b = b"SSH-2.0-x\r\n".to_vec();
+        b.extend(support::kexinit_packet(k, &["ssh-ed25519"]));
+        b
+    };
+    let c = kex(&["mlkem768x25519-sha256", "curve25519-sha256", "ext-info-c"]);
+    let s = kex(&["curve25519-sha256", "mlkem768x25519-sha256"]);
+    let a = run(&packets(&[plain_conn(
+        "10.0.0.1:40000",
+        "10.0.0.2:22",
+        &c,
+        &s,
+    )]));
+    assert_eq!(a.sessions.len(), 1, "{a:?}");
+    let s = &a.sessions[0];
+    assert_eq!(s.offered, ["mlkem768x25519-sha256", "curve25519-sha256"]);
+    assert_eq!(
+        s.key_exchange.as_ref().unwrap().name,
+        "mlkem768x25519-sha256"
+    );
+}
