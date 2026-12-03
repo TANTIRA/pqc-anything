@@ -1,2 +1,103 @@
 # PQC Anything
-Post Quantum Cryptography Anything
+
+A referee for post-quantum cryptography migrations done by coding agents.
+
+Your agent (Claude Code, Codex) writes the migration. PQC Anything measures
+what the change actually did and returns a verdict: **allow**, **ask** a
+human, or **deny**. When it cannot judge at all, it returns an **error**,
+never a silent pass.
+
+> **Status: design stage.** Nothing is built yet and the design is still
+> under review. Read it in
+> [docs/superpowers/specs](docs/superpowers/specs/2026-12-03-pqc-anything-mvp-design.md).
+
+## Why
+
+In December 2026 the NSA was reported to have urged faster migration to
+post-quantum cryptography, and eight technology companies backed US
+government guidance to adopt the NIST standards and to speed up the switch.
+Traffic captured today can be decrypted later, so the clock is already
+running.
+
+Tools that inventory cryptography in code already exist. None tells you
+whether a migration really happened, or whether the old cryptography only
+became harder to see. That judgement is what this project is for.
+
+## The migration flow
+
+Three targets: **ML-KEM** (FIPS 203) for key exchange, **ML-DSA** (FIPS 204)
+for signatures, **AES-256** for stored data.
+
+1. **Map** every place that uses RSA or another quantum-vulnerable
+   algorithm: code, web server and SSH configuration, certificates, code
+   signing, deployed websites and servers.
+2. **Move the wire** to TLS 1.3 with the hybrid group X25519MLKEM768
+   (OpenSSL 3.5 or newer, or another stack that offers it), or with the
+   group your policy requires where its minimum is higher.
+3. **Protect stored data** with AES-256.
+4. **Build crypto agility**, so the next change of algorithm is a
+   configuration change.
+
+The agent skill teaches this flow, so an agent works the same way in any
+repository.
+
+## How it is meant to work
+
+```
+scan    inventory the cryptography in a repository or any directory, ranked by urgency
+probe   observe what listed endpoints really negotiate, and check it against what you expect
+plan    for one finding: can an agent do this, with what, and what must a human decide?
+check   fast, partial feedback while the agent works
+gate    compare a change with its base commit: allow / ask / deny
+```
+
+One Rust binary, usable as a CLI, as an MCP server, and through an agent
+skill that teaches the loop.
+
+## Principles
+
+- **A ratchet, not a wall.** New legacy cryptography and regressions are
+  blocked. What was already there is reported as debt and never blocks a
+  change. You can set target dates, which a scheduled check enforces.
+- **Only what is observed counts.** New post-quantum code in the source is
+  not a migration, and legacy code that is gone from the source is not a
+  fix. A posture counts where a check observes it.
+- **Two moments of judgement.** Before merge, the gate runs a check on the
+  build and says it is capable. After deployment, the probe says the real
+  endpoint does it. The tool never claims the second from the first.
+- **Nothing is skipped silently.** What the tool could not assess is listed
+  in every verdict, and leads to "ask" where it touches cryptography.
+- **Old and new side by side is valid for key exchange** during a
+  transition. For signatures it is progress but still debt, until the
+  verifier refuses the old kind.
+- **A human approves every step.** The agent does the work. A named
+  approver confirms each raised expectation and each legacy use that leaves
+  the code. After that the tool holds the recorded posture without help.
+  In CI, a change that loses it is denied. On a deployed endpoint, the
+  scheduled probe fails.
+- **All five NIST security categories.** Every algorithm carries its NIST
+  category (1 to 5). You set the minimum you require, up to category 5
+  (ML-KEM-1024, ML-DSA-87), per repository or per asset.
+- **No home-made cryptography.** The tool recommends only libraries that
+  implement published standards: FIPS 203, 204 and 205, the stateful hash
+  signatures of NIST SP 800-208, and the IETF hybrid groups. Its own checks
+  use such a library. Where that library cannot check an algorithm
+  (SLH-DSA, LMS and XMSS today), the tool says so and runs a command you
+  supply instead, which counts for less than its own check.
+- **It never edits your code.**
+
+## Limits you should know
+
+- The gate is authoritative only in a CI job that the change cannot edit.
+  Anywhere else its verdict is advice.
+- The tool sees only the files, endpoints and exports it is given.
+- A posture is protected from the moment it is recorded, not before.
+
+## Not affiliated
+
+This project is not part of, or endorsed by, the Post-Quantum Cryptography
+Alliance (PQCA) of the Linux Foundation.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
