@@ -152,23 +152,35 @@ pub const C_GROUP_CALLS: &[&str] = &[
     "SSL_set1_curves_list",
 ];
 
-/// The group names of an OpenSSL 3.5 group list: `:` and `/` separate names, a `*` or `?` prefix
-/// is dropped. `DEFAULT` and a `-` removal depend on the linked library's default list, so they
-/// are read as "" (the list is unknown).
-fn openssl_groups(list: &str) -> Vec<&str> {
-    list.split([':', '/'])
-        .map(|g| g.trim().trim_start_matches(['*', '?']))
-        .map(|g| {
+/// The group names of an OpenSSL 3.5 group list: `:` and `/` separate names, a `*` prefix is
+/// dropped. `DEFAULT` and a `-` removal depend on the linked library's default list, so they are
+/// read as "" (the list is unknown). A `?` group is skipped by a library that lacks it: when every
+/// PQC group of the list is a `?` group, they are read as "" too, so the list is never pq-on.
+fn openssl_groups<'a>(list: &'a str, (ont, policy, min): (&Ontology, &Policy, u8)) -> Vec<&'a str> {
+    let parts: Vec<(&str, bool)> = list
+        .split([':', '/'])
+        .map(|g| g.trim().trim_start_matches('*'))
+        .map(|g| match g.strip_prefix('?') {
+            Some(g) => (g.trim_start_matches('*'), true),
+            None => (g, false),
+        })
+        .map(|(g, opt)| {
             if g == "DEFAULT" || g.starts_with('-') {
-                ""
+                ("", false)
             } else {
-                g
+                (g, opt)
             }
         })
+        .collect();
+    let pqc = |g: &str| ont.counts_as_pqc(g, policy, min);
+    let firm_pqc = parts.iter().any(|(g, opt)| !opt && pqc(g));
+    parts
+        .into_iter()
+        .map(|(g, opt)| if opt && !firm_pqc && pqc(g) { "" } else { g })
         .collect()
 }
 
-/// Go `CurvePreferences` and `MaxVersion`, Node `ecdhCurve`, Python `set_ecdh_curve`.
+/// Go `CurvePreferences` and `MaxVersion`, Node `ecdhCurve`, Python `set_ecdh_curve`, OpenSSL group lists.
 pub fn source_group_findings(
     path: &str,
     lang: Lang,
@@ -296,7 +308,7 @@ pub fn source_group_findings(
                     &at,
                     "tls-groups",
                     &u.symbol,
-                    &openssl_groups(s),
+                    &openssl_groups(s, o),
                     s,
                     o,
                 ));
@@ -507,9 +519,15 @@ mod tests {
         let f = run(Lang::Cpp, &call("groups"));
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].capability, Some(CapabilityValue::Unknown));
-        // The 3.5 syntax: `*` and `?` prefixes and `/` tuples are read; `DEFAULT` and a `-`
-        // removal depend on the linked library, so the list is unknown, never pq-on.
-        let f = run(Lang::C, &call("\"?*X25519MLKEM768 / X25519:P-256\""));
+        // The 3.5 syntax: a `*` prefix and `/` tuples are read; `DEFAULT` and a `-` removal
+        // depend on the linked library, so the list is unknown, never pq-on.
+        let f = run(Lang::C, &call("\"*X25519MLKEM768 / X25519:P-256\""));
+        assert_eq!(f[0].capability, Some(CapabilityValue::PqOn), "{f:?}");
+        // A `?` group is skipped by a library that lacks it: with no other PQC group, unknown.
+        let f = run(Lang::C, &call("\"?X25519MLKEM768:X25519\""));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].capability, Some(CapabilityValue::Unknown));
+        let f = run(Lang::C, &call("\"?X25519MLKEM768:SecP256r1MLKEM768\""));
         assert_eq!(f[0].capability, Some(CapabilityValue::PqOn), "{f:?}");
         for l in ["\"DEFAULT\"", "\"X25519MLKEM768:DEFAULT:-X25519MLKEM768\""] {
             let f = run(Lang::C, &call(l));

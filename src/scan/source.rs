@@ -1,6 +1,6 @@
 //! Source rules to findings: one pass over the facts of one parsed file.
 use crate::lang::{Arg, SourceFacts, Use, UseKind};
-use crate::model::{Evidence, Finding, KeySize, PathClass};
+use crate::model::{Evidence, Finding, KeySize, Kind, PathClass};
 use crate::ontology::Ontology;
 use crate::rules::{KeySizeFrom, Lang, Rule, RuleSet, symbol_matches};
 use std::collections::{HashMap, HashSet};
@@ -61,7 +61,8 @@ pub fn source_findings<'a>(
         let best = hits
             .iter()
             .filter(|(r, _)| r.embedded)
-            .max_by_key(|(_, len)| *len)
+            // A rule that recognized the argument beats a selection on the same pattern length.
+            .max_by_key(|(r, len)| (*len, r.kind != Kind::Selection))
             .map(|(r, _)| r.id.as_str());
         for (r, _) in hits {
             if r.embedded && Some(r.id.as_str()) != best {

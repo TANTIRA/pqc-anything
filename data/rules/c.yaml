@@ -2,8 +2,10 @@
 # key_size, arg and selections. A symbol is the function name as written; `#include <a/b.h>` is an
 # import with symbol `a/b.h`. An identifier argument is a name (EVP_PKEY_RSA, OQS_KEM_alg_ml_kem_768),
 # so `arg` matches the constant as written. Macros are not expanded.
-# Where an exact symbol and a glob of the same length both match (EVP_RSA_gen in c-rsa and
-# c-evp-rsa-gen), the rule listed later wins: keep the specific rules after the general ones.
+# The longest matching pattern wins. A family rule that carries a header import also holds a
+# shorter glob for the header's other functions (EVP_RSA_*, ECDH_*), so a file that calls only
+# EVP_RSA_gen or ECDH_compute_key does not report the header again, and the exact rule still wins.
+# On equal length a rule that recognized the argument beats a selection.
 #
 # Confirmed on 2026-12-04 against the OpenSSL 3.5 manual pages, docs.openssl.org/3.5/man3/<page>/
 # (read from their sources, github.com/openssl/openssl branch openssl-3.5, doc/man3/<page>.pod):
@@ -23,14 +25,14 @@
 #   (after release 0.16.0), on 2026-12-04.
 rules:
   # Legacy OpenSSL: the header and every function of its family.
-  - {id: c-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: ["RSA_*", EVP_RSA_gen], imports: [openssl/rsa.h], observers: [command]}
+  - {id: c-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: ["RSA_*", "EVP_RSA_*"], imports: [openssl/rsa.h], observers: [command]}
   - {id: c-rsa-generate-key-ex, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: [RSA_generate_key_ex], key_size: {arg: 1}, long_lived: true, observers: [command]}
   - {id: c-rsa-generate-key, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: [RSA_generate_key], key_size: {arg: 0}, long_lived: true, observers: [command]}
   - {id: c-evp-rsa-gen, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: [EVP_RSA_gen], key_size: {arg: 0}, long_lived: true, observers: [command]}
   - {id: c-dsa, kind: legacy-use, algorithm: DSA, primitive: signature, lang: c, symbols: ["DSA_*"], imports: [openssl/dsa.h], observers: [command]}
   - {id: c-dh, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: c, symbols: ["DH_*"], imports: [openssl/dh.h], observers: [command]}
   # An EC key serves ECDSA and ECDH; it is read as ECDSA, as the Java and JavaScript rules do.
-  - {id: c-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: c, symbols: ["EC_KEY_*", "ECDSA_*", EVP_EC_gen, ECDH_compute_key], imports: [openssl/ec.h], observers: [command]}
+  - {id: c-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: c, symbols: ["EC_KEY_*", "ECDSA_*", EVP_EC_gen, "ECDH_*"], imports: [openssl/ec.h], observers: [command]}
   - {id: c-ecdh, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: c, symbols: [ECDH_compute_key], observers: [command]}
   - {id: c-md5, kind: legacy-use, algorithm: MD5, primitive: hash, lang: c, symbols: [MD5, "MD5_*", EVP_md5], imports: [openssl/md5.h]}
   - {id: c-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: c, symbols: [SHA1, "SHA1_*", EVP_sha1]}
@@ -39,7 +41,8 @@ rules:
   - {id: c-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: c, symbols: ["DES_ede2_*", "DES_ede3_*", "EVP_des_ede*"], observers: [command]}
   - {id: c-rc4, kind: legacy-use, algorithm: RC4, primitive: symmetric-cipher, lang: c, symbols: ["EVP_rc4*"], observers: [command]}
   - {id: c-aes-128, kind: legacy-use, algorithm: AES-128, primitive: symmetric-cipher, lang: c, symbols: ["EVP_aes_128_*"], key_size: {fixed: 128}, observers: [command]}
-  # EVP_PKEY_CTX_new_id: the key type is a constant at argument 0.
+  # EVP_PKEY_CTX_new_id: the key type is a constant at argument 0. No selection: its other ids
+  # include types that are not keys of a public-key algorithm (EVP_PKEY_HKDF, EVP_PKEY_HMAC).
   - {id: c-pkey-ctx-new-id-rsa, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: c, symbols: [EVP_PKEY_CTX_new_id], arg: {index: 0, equals_any: [EVP_PKEY_RSA, EVP_PKEY_RSA_PSS]}, long_lived: true, observers: [command]}
   - {id: c-pkey-ctx-new-id-ec, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: c, symbols: [EVP_PKEY_CTX_new_id], arg: {index: 0, equals_any: [EVP_PKEY_EC]}, long_lived: true, observers: [command]}
   - {id: c-pkey-ctx-new-id-dh, kind: legacy-use, algorithm: DH, primitive: key-establishment, lang: c, symbols: [EVP_PKEY_CTX_new_id], arg: {index: 0, equals_any: [EVP_PKEY_DH]}, observers: [command]}
@@ -84,3 +87,6 @@ rules:
   - {id: c-oqs-ml-dsa-44, kind: pqc-use, algorithm: ML-DSA-44, primitive: signature, lang: c, symbols: [OQS_SIG_new], arg: {index: 0, equals_any: [OQS_SIG_alg_ml_dsa_44, ML-DSA-44]}, observers: [command]}
   - {id: c-oqs-ml-dsa-65, kind: pqc-use, algorithm: ML-DSA-65, primitive: signature, lang: c, symbols: [OQS_SIG_new], arg: {index: 0, equals_any: [OQS_SIG_alg_ml_dsa_65, ML-DSA-65]}, observers: [command]}
   - {id: c-oqs-ml-dsa-87, kind: pqc-use, algorithm: ML-DSA-87, primitive: signature, lang: c, symbols: [OQS_SIG_new], arg: {index: 0, equals_any: [OQS_SIG_alg_ml_dsa_87, ML-DSA-87]}, observers: [command]}
+  # Every argument 0 of these calls is an algorithm choice: one not named above is a selection.
+  - {id: c-oqs-kem-selection, kind: selection, primitive: key-establishment, lang: c, symbols: [OQS_KEM_new], selector_arg: 0, observers: [command]}
+  - {id: c-oqs-sig-selection, kind: selection, primitive: signature, lang: c, symbols: [OQS_SIG_new], selector_arg: 0, observers: [command]}

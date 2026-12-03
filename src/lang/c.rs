@@ -112,10 +112,13 @@ impl<'a> Ex<'a> {
     }
 
     /// The name a function definition declares: through pointer and reference declarators.
+    /// A C++ `reference_declarator` has no fields: its inner declarator is its named child.
     fn declared(&self, def: Node) -> Option<String> {
         let mut d = def.child_by_field_name("declarator")?;
         while d.kind() != "function_declarator" {
-            d = d.child_by_field_name("declarator")?;
+            d = d
+                .child_by_field_name("declarator")
+                .or_else(|| d.named_child(0))?;
         }
         let name = self.name(d.child_by_field_name("declarator")?);
         Some(match &self.cls {
@@ -292,6 +295,17 @@ void groups(SSL_CTX *ctx, struct s *p) {
             f.uses
                 .iter()
                 .any(|u| u.kind == UseKind::Import && u.symbol == "botan/rsa.h")
+        );
+    }
+
+    #[test]
+    fn a_reference_return_keeps_the_function_name() {
+        let src = "std::string& S::get() { RSA_new(); }\nclass T { T& operator=(const T& o) { RSA_free(r); return *this; } };\n";
+        let f = extract(Lang::Cpp, src.as_bytes());
+        assert_eq!(call(&f, "RSA_new").function.as_deref(), Some("S::get"));
+        assert_eq!(
+            call(&f, "RSA_free").function.as_deref(),
+            Some("T::operator=")
         );
     }
 

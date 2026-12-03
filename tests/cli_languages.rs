@@ -124,6 +124,8 @@ fn c_positive_and_negative() {
             ("c-md5", 12),
             ("c-3des", 13),
             ("c-oqs-ml-kem-768", 14),
+            ("c-oqs-sig-selection", 15),
+            ("c-ecdh", 16),
         ])
     );
     assert_clean("c/negative", "C", ".c");
