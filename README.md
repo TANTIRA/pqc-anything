@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-light.png">
+    <img src="assets/logo-dark.png" alt="PQC Anything logo" width="225">
+  </picture>
+</p>
+
 # PQC Anything
 
 A referee for post-quantum cryptography migrations done by coding agents.
