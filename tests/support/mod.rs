@@ -16,6 +16,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+pub mod pcap;
+
 pub struct Pki {
     pub ca_pem: String,
     /// The leaf first, then the CA certificate.
@@ -257,7 +259,7 @@ pub fn ssh_server(identification: &[u8], kex: &[&str], host_key: &[&str]) -> Soc
     addr
 }
 
-fn kexinit_packet(kex: &[&str], host_key: &[&str]) -> Vec<u8> {
+pub fn kexinit_packet(kex: &[&str], host_key: &[&str]) -> Vec<u8> {
     let mut payload = vec![20u8]; // SSH_MSG_KEXINIT
     payload.extend([0x5a; 16]); // cookie
     let lists: [&[&str]; 10] = [

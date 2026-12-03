@@ -8,6 +8,9 @@
 # https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8.
 # SSH key-exchange names mlkem768x25519-sha256, mlkem768nistp256-sha256, sntrup761x25519-sha512 and
 # sntrup761x25519-sha512@openssh.com: the KexAlgorithms list of https://man.openbsd.org/sshd_config.
+# Classical SSH names (ecdh-sha2-nistp256/384/521, diffie-hellman-group14-sha256, -group16-sha512, -group18-sha512,
+# -group-exchange-sha256, curve25519-sha256@libssh.org, ecdsa-sha2-nistp256/384/521): the KexAlgorithms and
+# HostKeyAlgorithms lists of https://man.openbsd.org/sshd_config.
 # Streamlined NTRU Prime is not a NIST standard, so it is marked pre_standard and no policy counts it.
 # screen_exact_case: the text screen matches the name only as written, because in lower case it is
 # also an ordinary word or abbreviation: DES (French and Spanish "des"), LMS (learning management
@@ -39,6 +42,8 @@ algorithms:
   - {name: 'X25519MLKEM768', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 3, hybrid: true}
   - {name: 'SecP256r1MLKEM768', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 3, hybrid: true}
   - {name: 'SecP384r1MLKEM1024', primitive: key-establishment, standard: 'IETF draft-ietf-tls-ecdhe-mlkem', quantum_vulnerable: false, category: 5, hybrid: true}
+  # TLS group 0x6399 (25497), the pre-standard Kyber hybrid: https://datatracker.ietf.org/doc/draft-tls-westerbaan-xyber768d00/
+  - {name: 'X25519Kyber768Draft00', primitive: key-establishment, quantum_vulnerable: false, hybrid: true, pre_standard: true}
   - {name: 'mlkem768x25519-sha256', primitive: key-establishment, standard: 'SSH hybrid key exchange', quantum_vulnerable: false, category: 3, hybrid: true}
   - {name: 'mlkem768nistp256-sha256', primitive: key-establishment, standard: 'SSH hybrid key exchange', quantum_vulnerable: false, category: 3, hybrid: true}
   - {name: 'sntrup761x25519-sha512', aliases: ['sntrup761x25519-sha512@openssh.com'], primitive: key-establishment, quantum_vulnerable: false, hybrid: true, pre_standard: true}
@@ -51,12 +56,12 @@ algorithms:
   - {name: 'SPHINCS+', primitive: signature, quantum_vulnerable: false, pre_standard: true}
   - {name: 'RSA', primitive: public-key-encryption, aliases: ['rsa-sha2-256', 'rsa-sha2-512', 'ssh-rsa'], oid: ['1.2.840.113549.1.1.1', '1.2.840.113549.1.1.4', '1.2.840.113549.1.1.5', '1.2.840.113549.1.1.11', '1.2.840.113549.1.1.12', '1.2.840.113549.1.1.13', '1.2.840.113549.1.1.10', '1.2.840.113549.1.1.14'], quantum_vulnerable: true}
   - {name: 'DSA', primitive: signature, aliases: ['ssh-dss'], oid: ['1.2.840.10040.4.1', '1.2.840.10040.4.3'], quantum_vulnerable: true}
-  - {name: 'DH', primitive: key-establishment, aliases: ['diffie-hellman'], quantum_vulnerable: true}
-  - {name: 'ECDH', primitive: key-establishment, quantum_vulnerable: true}
-  - {name: 'ECDSA', primitive: signature, oid: ['1.2.840.10045.2.1', '1.2.840.10045.4.3.2', '1.2.840.10045.4.3.3', '1.2.840.10045.4.3.4', '1.2.840.10045.4.1', '1.2.840.10045.4.3.1'], quantum_vulnerable: true}
+  - {name: 'DH', primitive: key-establishment, aliases: ['diffie-hellman', 'diffie-hellman-group14-sha256', 'diffie-hellman-group16-sha512', 'diffie-hellman-group18-sha512', 'diffie-hellman-group-exchange-sha256'], quantum_vulnerable: true}
+  - {name: 'ECDH', primitive: key-establishment, aliases: ['ecdh-sha2-nistp256', 'ecdh-sha2-nistp384', 'ecdh-sha2-nistp521'], quantum_vulnerable: true}
+  - {name: 'ECDSA', primitive: signature, aliases: ['ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521'], oid: ['1.2.840.10045.2.1', '1.2.840.10045.4.3.2', '1.2.840.10045.4.3.3', '1.2.840.10045.4.3.4', '1.2.840.10045.4.1', '1.2.840.10045.4.3.1'], quantum_vulnerable: true}
   - {name: 'Ed25519', primitive: signature, aliases: ['ssh-ed25519'], oid: ['1.3.101.112'], quantum_vulnerable: true}
   - {name: 'Ed448', primitive: signature, oid: ['1.3.101.113'], quantum_vulnerable: true}
-  - {name: 'X25519', primitive: key-establishment, aliases: ['curve25519', 'curve25519-sha256'], quantum_vulnerable: true}
+  - {name: 'X25519', primitive: key-establishment, aliases: ['curve25519', 'curve25519-sha256', 'curve25519-sha256@libssh.org'], quantum_vulnerable: true}
   - {name: 'X448', primitive: key-establishment, quantum_vulnerable: true}
   - {name: 'P-256', primitive: key-establishment, aliases: ['prime256v1', 'secp256r1', 'NIST P-256'], oid: ['1.2.840.10045.3.1.7'], quantum_vulnerable: true}
   - {name: 'P-384', primitive: key-establishment, aliases: ['secp384r1', 'NIST P-384'], oid: ['1.3.132.0.34'], quantum_vulnerable: true}

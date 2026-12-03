@@ -1,5 +1,7 @@
 use crate::config::Control;
 use crate::model::{Finding, KeySize, Kind};
+use crate::pcap::flow::{MAX_BUFFERED, MAX_OPEN, STREAM_CAP};
+use crate::pcap::{Analysis, Negotiated, Session};
 use crate::probe::Row;
 use crate::probe::tls::DimReading;
 use crate::record::RecordState;
@@ -19,7 +21,7 @@ pub(crate) fn word<T: Serialize>(x: &T) -> String {
 /// Text read from the tree, safe for a terminal: control characters (C0, DEL, C1), the
 /// bidirectional controls, the line and paragraph separators and the backslash itself become
 /// `\u{..}`, so that one finding stays one line and no name can imitate an escape.
-pub(crate) fn escape(s: &str) -> String {
+pub fn escape(s: &str) -> String {
     let special = |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}' | '\\');
     s.chars()
         .map(|c| {
@@ -270,6 +272,105 @@ pub fn render_probe(rows: &[Row], as_of: &str, policy: &str) -> String {
             ));
         }
         lines.push(format!("  time {}", r.time));
+    }
+    lines.iter().map(|l| escape(l) + "\n").collect()
+}
+
+/// One dimension of a capture session: its reading, or why there is none.
+fn negotiated(name: &str, n: &Option<Negotiated>, s: &Session) -> String {
+    match n {
+        Some(n) => format!("  {name} {} ({})", n.name, n.kind),
+        None => format!("  {name} not-assessed: {}", s.not_assessed.join("; ")),
+    }
+}
+
+/// The `pcap` report. Every line goes through `escape`: the capture supplies much of this text.
+pub fn render_pcap(file: &str, a: &Analysis) -> String {
+    let n = a.sessions.len();
+    let mut lines = vec![format!(
+        "pcap {file}: {n} {}",
+        if n == 1 { "session" } else { "sessions" }
+    )];
+    for s in &a.sessions {
+        lines.push(String::new());
+        let mut head = format!(
+            "#{} {} -> {}  {}",
+            s.first_packet,
+            s.client,
+            s.server,
+            word(&s.protocol)
+        );
+        if let Some(v) = &s.version {
+            head += &format!(" {v}");
+        }
+        if let Some(n) = &s.server_name {
+            head += &format!("  server_name {n}");
+        }
+        lines.push(head);
+        lines.push(negotiated("key_exchange", &s.key_exchange, s));
+        lines.push(negotiated("signature", &s.signature, s));
+        if !s.offered.is_empty() {
+            lines.push(format!("  offered {}", s.offered.join(", ")));
+        }
+        // With both readings present, the reasons have no not-assessed line to go on.
+        if s.key_exchange.is_some() && s.signature.is_some() {
+            lines.extend(s.not_assessed.iter().map(|r| format!("  note {r}")));
+        }
+        lines.extend(s.notes.iter().map(|n| format!("  note {n}")));
+    }
+    let c = &a.counts;
+    let counts = [
+        (c.packets, "packets were read".to_string()),
+        (
+            c.not_a_handshake,
+            "connections were not TLS or SSH handshakes (captured mid-stream, STARTTLS, other \
+             protocols, or connections with no data such as port scans)"
+                .to_string(),
+        ),
+        (
+            c.unreadable,
+            "connections could not be read: their first bytes are missing from the capture or \
+             over the buffer limit"
+                .to_string(),
+        ),
+        (
+            c.connections_dropped,
+            format!("connections were not read: more than {MAX_OPEN} open at once"),
+        ),
+        (
+            c.bytes_dropped,
+            format!(
+                "bytes were not read: the {} MiB buffer limit was reached",
+                MAX_BUFFERED / (1024 * 1024)
+            ),
+        ),
+        (c.not_tcp, "packets were not TCP".to_string()),
+        (c.fragments, "IP fragments were not read".to_string()),
+        (c.malformed, "packets were malformed".to_string()),
+        (
+            c.link_not_read,
+            "packets had a link type that is not read".to_string(),
+        ),
+        (
+            c.streams_capped,
+            format!(
+                "streams were longer than {} KiB before the handshake ended",
+                STREAM_CAP / 1024
+            ),
+        ),
+    ];
+    let counts: Vec<String> = counts
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+    if !counts.is_empty() {
+        lines.push(String::new());
+        lines.extend(counts);
+    }
+    if let Some(e) = &a.error {
+        lines.push(String::new());
+        lines.push(format!("error: {e}"));
     }
     lines.iter().map(|l| escape(l) + "\n").collect()
 }

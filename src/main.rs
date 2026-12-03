@@ -84,6 +84,15 @@ enum Cmd {
         #[arg(long, value_name = "FILE")]
         ca: Option<PathBuf>,
     },
+    /// Read the TLS and SSH handshakes in a pcap or pcapng capture file. Connects to nothing.
+    Pcap {
+        /// The capture file.
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Serve the scan and probe tools over MCP on stdin and stdout.
     Mcp {
         /// The repository the tool scans (default: the directory the server starts in).
@@ -100,6 +109,52 @@ fn emit(w: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
     }
 }
 
+/// Keeps the first read error, which `analyze` only reports as text without the file name.
+struct Watched<R> {
+    inner: R,
+    error: Option<std::io::Error>,
+}
+
+impl<R: std::io::Read> std::io::Read for Watched<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf).inspect_err(|e| {
+            if e.kind() != std::io::ErrorKind::Interrupted && self.error.is_none() {
+                self.error = Some(std::io::Error::new(e.kind(), e.to_string()));
+            }
+        })
+    }
+}
+
+/// `pcap`: reads one named file with the embedded ontology; never connects, never writes.
+fn run_pcap(file: &Path, as_json: bool) -> Result<ExitCode> {
+    let shown = file.display().to_string();
+    let cannot = |e: &std::io::Error| {
+        anyhow::anyhow!(
+            "cannot read {}: {e}; check the path and that you can read the file",
+            text::escape(&shown)
+        )
+    };
+    let f = std::fs::File::open(file).map_err(|e| cannot(&e))?;
+    let mut r = Watched {
+        inner: f,
+        error: None,
+    };
+    let a = pqc_anything::pcap::analyze(&mut r, &pqc_anything::ontology::Ontology::embedded());
+    // A read error after some packets: print what was read, then the error (exit 3).
+    if r.error.is_none() || a.counts.packets > 0 {
+        let out = if as_json {
+            json::render_pcap(&shown, &a)
+        } else {
+            text::render_pcap(&shown, &a)
+        };
+        emit(&mut std::io::stdout(), &out)?;
+    }
+    if let Some(e) = &r.error {
+        return Err(cannot(e));
+    }
+    Ok(ExitCode::from(if a.error.is_some() { 3 } else { 0 }))
+}
+
 fn as_of_or_today(as_of: Option<String>) -> Result<String> {
     match as_of {
         Some(d) if is_date(&d) => Ok(d),
@@ -112,6 +167,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if let Cmd::Mcp { root } = &cli.command {
         pqc_anything::mcp::serve(root, std::io::stdin().lock(), std::io::stdout().lock())?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Cmd::Pcap { file, json } = &cli.command {
+        return run_pcap(file, *json);
     }
     if let Cmd::Probe {
         endpoints: typed,
@@ -176,7 +234,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         check_targets: check,
     } = cli.command
     else {
-        unreachable!("`mcp` and `probe` returned above")
+        unreachable!("`mcp`, `pcap` and `probe` returned above")
     };
     let as_of = as_of_or_today(as_of)?;
     let tree = match &commit {
