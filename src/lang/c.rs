@@ -64,9 +64,11 @@ impl<'a> Ex<'a> {
         String::from_utf8_lossy(&self.src[n.byte_range()]).into_owned()
     }
 
-    /// A name as written, without the spaces a reader may put around `::`.
+    /// A name as written, without the spaces a reader may put around `::`, and without a leading
+    /// `::` (the global scope: `::EVP_md5` is `EVP_md5`).
     fn name(&self, n: Node) -> String {
-        self.text(n).split_whitespace().collect()
+        let s: String = self.text(n).split_whitespace().collect();
+        s.strip_prefix("::").map_or(s.clone(), str::to_string)
     }
 
     // shortcut: escapes stay as written, and a macro between adjacent literals (`"a" PRIu64 "b"`)
@@ -296,6 +298,17 @@ void groups(SSL_CTX *ctx, struct s *p) {
                 .iter()
                 .any(|u| u.kind == UseKind::Import && u.symbol == "botan/rsa.h")
         );
+    }
+
+    #[test]
+    fn a_global_scope_call_is_the_plain_name() {
+        let f = extract(Lang::Cpp, b"const EVP_MD *m() { return ::EVP_md5(); }\n");
+        assert_eq!(call(&f, "EVP_md5").line, 1);
+        let f = extract(
+            Lang::Cpp,
+            b"void f() { Botan:: RSA_PrivateKey(rng, 2048); }\n",
+        );
+        assert_eq!(call(&f, "Botan::RSA_PrivateKey").args[1], Arg::Int(2048));
     }
 
     #[test]
