@@ -16,10 +16,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-pub fn cbom(r: &ScanResult) -> Value {
-    // shortcut: the embedded ontology only; an algorithm a user config added gets primitive
-    // "unknown" and no level, until the loaded ontology is passed in.
-    let ont = Ontology::embedded();
+pub fn cbom(r: &ScanResult, ont: &Ontology) -> Value {
     let mut groups = BTreeMap::new();
     for f in &r.findings {
         let Some(name) = f.algorithm.as_deref() else {
@@ -44,15 +41,14 @@ pub fn cbom(r: &ScanResult) -> Value {
                 .into_iter()
                 .map(|(location, line)| json!({ "location": location, "line": line }))
                 .collect();
-            component(&ont, name, size, occurrences)
+            component(ont, name, size, occurrences)
         })
         .collect();
     bom(&r.as_of, components)
 }
 
 /// One component per algorithm a probe observed; occurrences "tls://host:port" or "ssh://host:port".
-pub fn probe_cbom(rows: &[Row], as_of: &str) -> Value {
-    let ont = Ontology::embedded();
+pub fn probe_cbom(rows: &[Row], as_of: &str, ont: &Ontology) -> Value {
     let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for row in rows {
         let (scheme, names): (_, Vec<&String>) = match (&row.tls, &row.ssh) {
@@ -86,7 +82,7 @@ pub fn probe_cbom(rows: &[Row], as_of: &str) -> Value {
         .iter()
         .map(|(name, places)| {
             let occurrences = places.iter().map(|l| json!({ "location": l })).collect();
-            component(&ont, name, None, occurrences)
+            component(ont, name, None, occurrences)
         })
         .collect();
     let mut bom = bom(as_of, components);
@@ -150,29 +146,30 @@ fn bom(as_of: &str, components: Vec<Value>) -> Value {
     })
 }
 
-/// The tool writes nothing into the directory it reads: refuse a `--cbom` file that would land in it.
-pub fn check_cbom_target(root: &Path, file: &Path) -> anyhow::Result<()> {
+/// The tool writes nothing into the directory it reads: refuse an output file (`flag` names it
+/// in the messages) that would land in it.
+pub fn check_output_target(root: &Path, file: &Path, flag: &str) -> anyhow::Result<()> {
     let parent = match file.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
     let Ok(parent) = std::fs::canonicalize(parent) else {
         bail!(
-            "--cbom {}: the directory {} does not exist",
+            "{flag} {}: the directory {} does not exist",
             file.display(),
             parent.display()
         );
     };
     let Some(name) = file.file_name() else {
-        bail!("--cbom {}: not a file name", file.display());
+        bail!("{flag} {}: not a file name", file.display());
     };
     // A symbolic link could point into the tree whatever its own directory is.
     if std::fs::symlink_metadata(file).is_ok_and(|m| m.is_symlink()) {
-        bail!("--cbom {}: is a symbolic link", file.display());
+        bail!("{flag} {}: is a symbolic link", file.display());
     }
     if parent.join(name).starts_with(std::fs::canonicalize(root)?) {
         bail!(
-            "--cbom {}: is inside the directory being read, which the tool never writes to",
+            "{flag} {}: is inside the directory being read, which the tool never writes to",
             file.display()
         );
     }

@@ -4,7 +4,7 @@ use pqc_anything::config::is_date;
 use pqc_anything::probe::list::{ListInput, endpoints};
 use pqc_anything::probe::{self, check};
 use pqc_anything::record::today;
-use pqc_anything::report::cbom::{cbom, check_cbom_target, probe_cbom};
+use pqc_anything::report::cbom::{cbom, check_output_target, probe_cbom};
 use pqc_anything::report::{json, text};
 use pqc_anything::scan::{load_checked_control, scan};
 use pqc_anything::targets::{add_not_assessed, check_targets};
@@ -193,7 +193,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         // Read on demand: no walk of the directory, no git, git-ignored files visible.
         let tree = open_on_demand(Path::new("."))?;
         if let Some(file) = &cbom_file {
-            check_cbom_target(Path::new("."), file)?;
+            check_output_target(Path::new("."), file, "--cbom")?;
         }
         // The tree lists the control files, so they load as `scan` loads them, links checked.
         let control = load_checked_control(tree.as_ref(), config.as_deref())?;
@@ -211,7 +211,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         let mut rows = probe::run(&list, &control, &opts);
         check::add_checks(&mut rows, &control, &as_of);
         if let Some(file) = &cbom_file {
-            let text = serde_json::to_string_pretty(&probe_cbom(&rows, &as_of))? + "\n";
+            let text =
+                serde_json::to_string_pretty(&probe_cbom(&rows, &as_of, &control.ontology))? + "\n";
             std::fs::write(file, text)
                 .with_context(|| format!("cannot write {}", file.display()))?;
         }
@@ -242,12 +243,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         None => open_dir(&path)?,
     };
     if let Some(file) = &cbom_file {
-        check_cbom_target(&path, file)?;
+        check_output_target(&path, file, "--cbom")?;
     }
     let control = load_checked_control(tree.as_ref(), config.as_deref())?;
     let mut r = scan(tree.as_ref(), &control, &as_of);
     if let Some(file) = &cbom_file {
-        let text = serde_json::to_string_pretty(&cbom(&r))? + "\n";
+        let text = serde_json::to_string_pretty(&cbom(&r, &control.ontology))? + "\n";
         std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))?;
     }
     if !check {
