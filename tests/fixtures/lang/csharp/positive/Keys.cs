@@ -15,5 +15,9 @@ class Keys
         var kem2 = MLKem.GenerateKey(chosen);
         var aes = Aes.Create();
         var old = new RSACryptoServiceProvider(1024);
+        var sha1 = new SHA1CryptoServiceProvider();
+        var des = new DESCryptoServiceProvider();
+        var rc2 = new RC2CryptoServiceProvider();
+        var dsa = new DSACng(2048);
     }
 }

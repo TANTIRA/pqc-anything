@@ -167,6 +167,10 @@ fn csharp_positive_and_negative() {
             ("csharp-ml-kem-selection", 15),
             ("csharp-aes-selection", 16),
             ("csharp-rsa-provider", 17),
+            ("csharp-sha1", 18),
+            ("csharp-des", 19),
+            ("csharp-rc2", 20),
+            ("csharp-dsa-provider", 21),
         ])
     );
     let v = scan_json(t.path());

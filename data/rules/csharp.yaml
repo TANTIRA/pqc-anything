@@ -9,9 +9,9 @@
 #
 # Confirmed on 2026-12-04 at learn.microsoft.com/en-us/dotnet/api/ (view=net-10.0):
 #   system.security.cryptography (namespace page: the classes Aes, AesGcm, DES, DSA,
-#   DSACryptoServiceProvider, ECDiffieHellman, ECDiffieHellmanCng, ECDsa, ECDsaCng, MD5,
-#   MD5CryptoServiceProvider, MLDsa, MLKem, RC2, RSA, RSACng, RSACryptoServiceProvider, SHA1,
-#   SHA1Managed, SHA256, SlhDsa, TripleDES); system.security.cryptography.rsa.create (Create(Int32),
+#   DESCryptoServiceProvider, DSACng, DSACryptoServiceProvider, ECDiffieHellman, ECDiffieHellmanCng, ECDsa, ECDsaCng, MD5,
+#   MD5Cng, MD5CryptoServiceProvider, MLDsa, MLKem, RC2, RC2CryptoServiceProvider, RSA, RSACng, RSACryptoServiceProvider, SHA1,
+#   SHA1Cng, SHA1CryptoServiceProvider, SHA1Managed, SHA256, SlhDsa, TripleDES, TripleDESCng); system.security.cryptography.rsa.create (Create(Int32),
 #   the key size in bits); dsa.create (Create(Int32)); ecdsa.create; ecdiffiehellman.create;
 #   md5 and sha1 (Create, HashData); des.create; tripledes.create; tripledescryptoserviceprovider
 #   (a TripleDES, obsolete since .NET 6); rc2.create; aes.create (Create(),
@@ -25,14 +25,14 @@ rules:
   - {id: csharp-rsa-create, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: csharp, symbols: [System.Security.Cryptography.RSA.Create], key_size: {arg: 0}, long_lived: true, observers: [command]}
   - {id: csharp-rsa-provider, kind: legacy-use, algorithm: RSA, primitive: public-key-encryption, lang: csharp, symbols: [System.Security.Cryptography.RSACryptoServiceProvider, System.Security.Cryptography.RSACng], long_lived: true, observers: [command]}
   - {id: csharp-dsa-create, kind: legacy-use, algorithm: DSA, primitive: signature, lang: csharp, symbols: [System.Security.Cryptography.DSA.Create], key_size: {arg: 0}, long_lived: true, observers: [command]}
-  - {id: csharp-dsa-provider, kind: legacy-use, algorithm: DSA, primitive: signature, lang: csharp, symbols: [System.Security.Cryptography.DSACryptoServiceProvider], long_lived: true, observers: [command]}
+  - {id: csharp-dsa-provider, kind: legacy-use, algorithm: DSA, primitive: signature, lang: csharp, symbols: [System.Security.Cryptography.DSACryptoServiceProvider, System.Security.Cryptography.DSACng], long_lived: true, observers: [command]}
   - {id: csharp-ecdsa-create, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: csharp, symbols: [System.Security.Cryptography.ECDsa.Create, System.Security.Cryptography.ECDsaCng], long_lived: true, observers: [command]}
   - {id: csharp-ecdh-create, kind: legacy-use, algorithm: ECDH, primitive: key-establishment, lang: csharp, symbols: [System.Security.Cryptography.ECDiffieHellman.Create, System.Security.Cryptography.ECDiffieHellmanCng], observers: [command]}
-  - {id: csharp-md5, kind: legacy-use, algorithm: MD5, primitive: hash, lang: csharp, symbols: [System.Security.Cryptography.MD5.Create, System.Security.Cryptography.MD5.HashData, System.Security.Cryptography.MD5CryptoServiceProvider]}
-  - {id: csharp-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: csharp, symbols: [System.Security.Cryptography.SHA1.Create, System.Security.Cryptography.SHA1.HashData, System.Security.Cryptography.SHA1Managed]}
-  - {id: csharp-des, kind: legacy-use, algorithm: DES, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.DES.Create], observers: [command]}
-  - {id: csharp-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.TripleDES.Create, System.Security.Cryptography.TripleDESCryptoServiceProvider], observers: [command]}
-  - {id: csharp-rc2, kind: legacy-use, algorithm: RC2, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.RC2.Create], observers: [command]}
+  - {id: csharp-md5, kind: legacy-use, algorithm: MD5, primitive: hash, lang: csharp, symbols: [System.Security.Cryptography.MD5.Create, System.Security.Cryptography.MD5.HashData, System.Security.Cryptography.MD5CryptoServiceProvider, System.Security.Cryptography.MD5Cng]}
+  - {id: csharp-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: csharp, symbols: [System.Security.Cryptography.SHA1.Create, System.Security.Cryptography.SHA1.HashData, System.Security.Cryptography.SHA1Managed, System.Security.Cryptography.SHA1CryptoServiceProvider, System.Security.Cryptography.SHA1Cng]}
+  - {id: csharp-des, kind: legacy-use, algorithm: DES, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.DES.Create, System.Security.Cryptography.DESCryptoServiceProvider], observers: [command]}
+  - {id: csharp-3des, kind: legacy-use, algorithm: 3DES, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.TripleDES.Create, System.Security.Cryptography.TripleDESCryptoServiceProvider, System.Security.Cryptography.TripleDESCng], observers: [command]}
+  - {id: csharp-rc2, kind: legacy-use, algorithm: RC2, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.RC2.Create, System.Security.Cryptography.RC2CryptoServiceProvider], observers: [command]}
   # The key is set later (Key, KeySize, GenerateKey); its size is not read here.
   - {id: csharp-aes-selection, kind: selection, algorithm: AES, primitive: symmetric-cipher, lang: csharp, symbols: [System.Security.Cryptography.Aes.Create], key_size: unknown, observers: [command]}
   # MLKem.GenerateKey: the parameter set decides; a variable leaves it to the caller.
