@@ -2,12 +2,11 @@
 //! of a change, and a commit exported to a directory. Paths from git are untrusted bytes: they are
 //! read with `-z` and never reach a shell.
 
-use crate::tree::{git, git_command, git_output};
+use crate::tree::git;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Stdio;
 
 /// `git diff -M50%`: a file is a rename when at least this share of it is unchanged.
 pub const RENAME_THRESHOLD: u8 = 50;
@@ -210,49 +209,88 @@ pub fn last_commit(repo: &Path, base: &str, head: &str) -> Result<String> {
     })
 }
 
-/// Writes the files of `commit` (not the working tree) into `into`, which keeps modes and links:
-/// `git archive --format=tar | tar -x`, the two processes joined by a pipe.
+#[cfg(unix)]
+fn os_path(bytes: &[u8]) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+}
+
+#[cfg(not(unix))]
+fn os_path(bytes: &[u8]) -> std::path::PathBuf {
+    std::path::PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, executable: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let bits = if executable { 0o755 } else { 0o644 };
+    Ok(std::fs::set_permissions(
+        path,
+        std::fs::Permissions::from_mode(bits),
+    )?)
+}
+
+#[cfg(not(unix))]
+fn set_mode(_: &Path, _: bool) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn make_link(target: &[u8], at: &Path) -> Result<()> {
+    Ok(std::os::unix::fs::symlink(os_path(target), at)?)
+}
+
+#[cfg(not(unix))]
+fn make_link(_: &[u8], _: &Path) -> Result<()> {
+    bail!("links cannot be exported on this system")
+}
+
+/// Writes the files of `commit` (not the working tree) into `into`: exactly the blobs the scan
+/// reads, with no attributes, filters or text conversion. Modes 100644 and 100755 are files,
+/// 120000 is a link, 160000 (a submodule) is an empty directory.
 pub fn export(repo: &Path, commit: &str, into: &Path) -> Result<()> {
+    use std::path::Component;
     refuse_option(commit)?;
     let sha = sha_of(repo, commit)?;
     std::fs::create_dir_all(into).with_context(|| format!("cannot create {}", into.display()))?;
-    // `git archive` obeys `export-ignore` and `export-subst` from the commit's own attributes and
-    // has no switch for that, so such a commit cannot be exported as it is: refuse it.
-    let attrs = ["grep", "-q", "-E", "export-(ignore|subst)", &sha, "--"];
-    let found = git_command(
-        repo,
-        &[&attrs[..], &[".gitattributes", "*/.gitattributes"]].concat(),
-    )
-    .output()
-    .context("cannot run git")?;
-    match found.status.code() {
-        Some(1) => {}
-        Some(0) => bail!(
-            "the commit's .gitattributes uses export-ignore or export-subst: \
-             an exported copy would differ from the commit"
-        ),
-        _ => bail!("cannot read the commit's .gitattributes"),
-    }
-    let args = ["archive", "--format=tar", &sha];
-    let mut archive = git_command(repo, &args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("cannot run git")?;
-    let tar = std::process::Command::new("tar")
-        .args(["-xpf", "-", "-C"])
-        .arg(into)
-        .env("LC_ALL", "C")
-        .stdin(archive.stdout.take().context("cannot run git")?)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .context("cannot run tar")?;
-    let archived = archive.wait_with_output().context("cannot run git")?;
-    git_output(archived, &args).context("cannot export the commit")?;
-    if !tar.status.success() {
-        let why = String::from_utf8_lossy(&tar.stderr);
-        bail!("tar failed: {}", escaped(why.trim()));
+    let listing = git(repo, &["ls-tree", "-r", "-z", &sha])?;
+    for rec in listing.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        // "<mode> <type> <oid>\t<path>"
+        let tab = rec
+            .iter()
+            .position(|&b| b == b'\t')
+            .context("unreadable git ls-tree output")?;
+        let head = String::from_utf8_lossy(&rec[..tab]).into_owned();
+        let [mode, _, oid] = head.split(' ').collect::<Vec<_>>()[..] else {
+            bail!("unreadable git ls-tree output");
+        };
+        let rel_buf = os_path(&rec[tab + 1..]);
+        let rel = rel_buf.as_path();
+        if rel.as_os_str().is_empty()
+            || !rel.components().all(|c| matches!(c, Component::Normal(_)))
+        {
+            bail!(
+                "unsafe path in the commit: {}",
+                escaped(&rel.to_string_lossy())
+            );
+        }
+        let dest = into.join(rel);
+        if mode == "160000" {
+            std::fs::create_dir_all(&dest)?;
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let blob = git(repo, &["cat-file", "blob", oid])?;
+        match mode {
+            "100644" | "100755" => {
+                std::fs::write(&dest, &blob)?;
+                set_mode(&dest, mode == "100755")?;
+            }
+            "120000" => make_link(&blob, &dest)?,
+            _ => bail!("unexpected mode {} in the commit", escaped(mode)),
+        }
     }
     Ok(())
 }

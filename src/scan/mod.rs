@@ -464,7 +464,7 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
     let stack = stack::stack_findings(tree, go_tls, ont, policy, control.min_category);
     for u in stack.unreadable {
         let (path, why) = u.rsplit_once(": ").unwrap_or(("", &u));
-        note(
+        note_unreadable(
             &mut na,
             format!("stack file: {why}"),
             path,
@@ -710,6 +710,7 @@ mod tests {
                 ),
             ),
             ("package.json", "{ not json"),
+            ("Cargo.toml", "[dependencies\n"),
             ("a.dart", "final k = 1;\n"),
             ("src/lib.rs", "fn main() {}\n"),
         ]);
@@ -725,6 +726,11 @@ mod tests {
         assert!(flag("src/big.go"));
         assert!(flag("package.json"));
         assert!(flag("nested.go"));
+        let stack = r
+            .not_assessed
+            .iter()
+            .find(|n| n.what.starts_with("stack file:"));
+        assert!(stack.is_some_and(|n| n.unreadable), "{:#?}", r.not_assessed);
         assert!(!flag("a.dart"), "only screened is not unreadable");
         assert!(!flag("src/lib.rs"), "a read note is not unreadable");
         let json = serde_json::to_string(&r).unwrap();

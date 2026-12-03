@@ -324,25 +324,79 @@ fn export_writes_the_commit_not_the_working_tree_and_keeps_mode_and_links() {
 }
 
 #[test]
-fn export_refuses_a_commit_whose_attributes_would_change_the_export() {
+fn export_writes_the_scanned_blobs_whatever_the_attributes_say() {
     let r = Repo::new();
-    r.write(".gitattributes", "*.txt text\nsub/ -diff\n");
-    r.write("a.txt", "a\n");
-    let fine = r.commit("fine");
+    r.write(
+        ".gitattributes",
+        "secret.txt export-ignore\nv.txt export-subst\n* -text\n",
+    );
+    r.write("secret.txt", "still here\n");
+    r.write("v.txt", "$Format:%H$\n");
+    r.write_bytes("crlf.txt", b"one\r\ntwo\r\n");
+    let c = r.commit("one");
     let into = tempfile::tempdir().unwrap();
-    export(r.dir.path(), &fine, into.path()).unwrap();
-    for (dir, attrs) in [
-        ("", "hidden.txt export-ignore\n"),
-        ("deep/", "subst.txt export-subst\n"),
-    ] {
-        r.write(&format!("{dir}.gitattributes"), attrs);
-        let c = r.commit("attrs");
-        let into = tempfile::tempdir().unwrap();
-        let err = export(r.dir.path(), &c, into.path())
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("export-ignore or export-subst"), "{err}");
-    }
+    export(r.dir.path(), &c, into.path()).unwrap();
+    let read = |p: &str| std::fs::read(into.path().join(p)).unwrap();
+    assert_eq!(read("secret.txt"), b"still here\n");
+    assert_eq!(read("v.txt"), b"$Format:%H$\n");
+    assert_eq!(read("crlf.txt"), b"one\r\ntwo\r\n");
+}
+
+#[test]
+fn export_writes_crlf_byte_for_byte_with_text_conversion_on() {
+    let r = Repo::new();
+    r.write(".gitattributes", "* text eol=lf\n");
+    r.write_bytes("crlf.txt", b"one\r\ntwo\r\n");
+    let c = r.commit("one");
+    let into = tempfile::tempdir().unwrap();
+    export(r.dir.path(), &c, into.path()).unwrap();
+    let blob = Command::new("git")
+        .args(["rev-parse", &format!("{c}:crlf.txt")])
+        .current_dir(r.dir.path())
+        .output()
+        .unwrap();
+    let oid = String::from_utf8(blob.stdout).unwrap();
+    let want = Command::new("git")
+        .args(["cat-file", "blob", oid.trim()])
+        .current_dir(r.dir.path())
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(std::fs::read(into.path().join("crlf.txt")).unwrap(), want);
+}
+
+#[test]
+fn export_makes_a_submodule_an_empty_directory() {
+    let r = Repo::new();
+    r.write("a", "a\n");
+    let base = r.commit("base");
+    git_ok(
+        r.dir.path(),
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{base},sub"),
+        ],
+    );
+    git_ok(
+        r.dir.path(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e.x",
+            "commit",
+            "-q",
+            "-m",
+            "s",
+        ],
+    );
+    let into = tempfile::tempdir().unwrap();
+    export(r.dir.path(), "HEAD", into.path()).unwrap();
+    let sub = into.path().join("sub");
+    assert!(sub.is_dir());
+    assert_eq!(std::fs::read_dir(sub).unwrap().count(), 0);
 }
 
 #[test]
