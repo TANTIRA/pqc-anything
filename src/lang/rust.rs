@@ -1,18 +1,13 @@
 //! Rust extractor: one walk of the tree-sitter tree, `use` table built first.
 //! Macro bodies are not parsed (stated limit: "Rust macro bodies").
 
-use super::go::MAX_DEPTH;
-use super::{Arg, SourceFacts, StrLit, Use, UseKind};
+use super::{Arg, MAX_DEPTH, SourceFacts, StrLit, UseKind, line, named, push_use};
 use std::cell::Cell;
 use std::collections::HashMap;
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
 pub fn extract(source: &[u8]) -> SourceFacts {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&tree_sitter_rust::LANGUAGE.into())
-        .expect("the Rust grammar matches the tree-sitter version");
-    let Some(tree) = parser.parse(source, None) else {
+    let Some(tree) = super::parse(tree_sitter_rust::LANGUAGE.into(), source) else {
         return SourceFacts {
             partial: true,
             ..Default::default()
@@ -45,14 +40,6 @@ struct Ex<'a> {
     facts: SourceFacts,
 }
 
-fn named(n: Node) -> Vec<Node> {
-    n.named_children(&mut n.walk()).collect()
-}
-
-fn line(n: Node) -> u32 {
-    n.start_position().row as u32 + 1
-}
-
 fn is_comment(n: Node) -> bool {
     matches!(n.kind(), "line_comment" | "block_comment")
 }
@@ -76,17 +63,6 @@ fn unwrap(mut n: Node) -> Node {
         }
     }
     n
-}
-
-fn join(segs: &[String]) -> String {
-    let mut s = String::new();
-    for (i, x) in segs.iter().enumerate() {
-        if i > 0 {
-            s.push_str("::");
-        }
-        s.push_str(x);
-    }
-    s
 }
 
 /// What a reader writes: the last two path elements, "RsaPrivateKey::new".
@@ -156,7 +132,7 @@ impl<'a> Ex<'a> {
                 }
                 (s, true)
             }
-            _ => (join(segs), false),
+            _ => (segs.join("::"), false),
         }
     }
 
@@ -179,7 +155,7 @@ impl<'a> Ex<'a> {
         };
         let mut push = |local: Option<String>, v: Vec<String>| {
             if v.first().is_some_and(|f| !is_local(f)) {
-                out.push((local, join(&v)));
+                out.push((local, v.join("::")));
             }
         };
         match n.kind() {
@@ -284,26 +260,6 @@ impl<'a> Ex<'a> {
         }
     }
 
-    fn push_use(
-        &mut self,
-        kind: UseKind,
-        symbol: String,
-        canonical: String,
-        n: Node,
-        func: &Option<String>,
-    ) -> usize {
-        self.facts.uses.push(Use {
-            kind,
-            symbol,
-            canonical,
-            args: vec![],
-            kwargs: vec![],
-            function: func.clone(),
-            line: line(n),
-        });
-        self.facts.uses.len() - 1
-    }
-
     /// The impl type's name: `Foo` for `impl<T> Foo<T>` and `impl Tr for Foo`.
     fn owner_name(&self, n: Node) -> Option<String> {
         let mut t = if n.kind() == "impl_item" {
@@ -331,7 +287,14 @@ impl<'a> Ex<'a> {
             "macro_invocation" | "attribute_item" | "inner_attribute_item" => return,
             "use_declaration" => {
                 for (_, path) in self.use_entries(n) {
-                    self.push_use(UseKind::Import, path.clone(), path, n, func);
+                    push_use(
+                        &mut self.facts,
+                        UseKind::Import,
+                        path.clone(),
+                        path,
+                        n,
+                        func,
+                    );
                 }
                 return;
             }
@@ -347,13 +310,16 @@ impl<'a> Ex<'a> {
             "function_item" => {
                 let name = n.child_by_field_name("name");
                 let outer = self.owner.take();
-                let f = name.map(|x| self.text(x)).map(|nm| match &outer {
-                    Some(o) => format!("{o}::{nm}"),
-                    None => nm,
-                });
+                let f = name
+                    .map(|x| self.text(x))
+                    .map(|nm| match &outer {
+                        Some(o) => format!("{o}::{nm}"),
+                        None => nm,
+                    })
+                    .or_else(|| func.clone());
                 for c in named(n) {
                     if Some(c.id()) != name.map(|x| x.id()) {
-                        self.walk(c, &f.clone().or_else(|| func.clone()), None, d + 1);
+                        self.walk(c, &f, None, d + 1);
                     }
                 }
                 self.owner = outer;
@@ -373,7 +339,7 @@ impl<'a> Ex<'a> {
                 if let Some(s) = self.segments(n) {
                     if let (sym, true) = self.resolve(&s) {
                         let c = canon(&sym);
-                        self.push_use(UseKind::Ref, sym, c, n, func);
+                        push_use(&mut self.facts, UseKind::Ref, sym, c, n, func);
                     }
                     return;
                 }
@@ -405,7 +371,8 @@ impl<'a> Ex<'a> {
             }
             _ => None,
         });
-        let idx = target.map(|(canon, sym)| self.push_use(UseKind::Call, sym, canon, n, func));
+        let idx = target
+            .map(|(canon, sym)| push_use(&mut self.facts, UseKind::Call, sym, canon, n, func));
         let args: Vec<Node> = n
             .child_by_field_name("arguments")
             .map(named)

@@ -1,17 +1,12 @@
 //! Python extractor: one walk of the tree-sitter tree, import table built first.
 
-use super::go::MAX_DEPTH;
-use super::{Arg, SourceFacts, StrLit, Use, UseKind};
+use super::{Arg, MAX_DEPTH, SourceFacts, StrLit, UseKind, line, named, push_use};
 use std::cell::Cell;
 use std::collections::HashMap;
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
 pub fn extract(source: &[u8]) -> SourceFacts {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&tree_sitter_python::LANGUAGE.into())
-        .expect("the Python grammar matches the tree-sitter version");
-    let Some(tree) = parser.parse(source, None) else {
+    let Some(tree) = super::parse(tree_sitter_python::LANGUAGE.into(), source) else {
         return SourceFacts {
             partial: true,
             ..Default::default()
@@ -42,14 +37,6 @@ struct Ex<'a> {
     cls: Option<String>,
     too_deep: Cell<bool>,
     facts: SourceFacts,
-}
-
-fn named(n: Node) -> Vec<Node> {
-    n.named_children(&mut n.walk()).collect()
-}
-
-fn line(n: Node) -> u32 {
-    n.start_position().row as u32 + 1
 }
 
 fn is_import(n: Node) -> bool {
@@ -215,26 +202,6 @@ impl<'a> Ex<'a> {
         }
     }
 
-    fn push_use(
-        &mut self,
-        kind: UseKind,
-        symbol: String,
-        canonical: String,
-        n: Node,
-        func: &Option<String>,
-    ) -> usize {
-        self.facts.uses.push(Use {
-            kind,
-            symbol,
-            canonical,
-            args: vec![],
-            kwargs: vec![],
-            function: func.clone(),
-            line: line(n),
-        });
-        self.facts.uses.len() - 1
-    }
-
     fn walk(&mut self, n: Node, func: &Option<String>, in_use: Option<usize>, d: u32) {
         if d > MAX_DEPTH {
             self.too_deep.set(true);
@@ -244,7 +211,14 @@ impl<'a> Ex<'a> {
             "comment" => return,
             _ if is_import(n) => {
                 for (_, _, sym) in self.import_entries(n) {
-                    self.push_use(UseKind::Import, sym.clone(), canon(&sym), n, func);
+                    push_use(
+                        &mut self.facts,
+                        UseKind::Import,
+                        sym.clone(),
+                        canon(&sym),
+                        n,
+                        func,
+                    );
                 }
                 return;
             }
@@ -284,7 +258,7 @@ impl<'a> Ex<'a> {
             "attribute" => {
                 if let Some(sym) = self.resolve(n) {
                     let c = canon(&sym);
-                    self.push_use(UseKind::Ref, sym, c, n, func);
+                    push_use(&mut self.facts, UseKind::Ref, sym, c, n, func);
                     return;
                 }
             }
@@ -305,11 +279,15 @@ impl<'a> Ex<'a> {
                     let u = format!("?.{}", self.text(f.child_by_field_name("attribute")?));
                     (u.clone(), u)
                 }
-                None => (self.text(f), self.text(f)),
+                None => {
+                    let t = self.text(f);
+                    (t.clone(), t)
+                }
             }),
             _ => None,
         });
-        let idx = target.map(|(canon, sym)| self.push_use(UseKind::Call, sym, canon, n, func));
+        let idx = target
+            .map(|(canon, sym)| push_use(&mut self.facts, UseKind::Call, sym, canon, n, func));
         let args: Vec<Node> = n
             .child_by_field_name("arguments")
             .filter(|a| a.kind() == "argument_list")

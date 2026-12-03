@@ -1,31 +1,26 @@
 //! JavaScript and TypeScript extractor: one walk of the tree-sitter tree, import table built first.
 
-use super::go::MAX_DEPTH;
-use super::{Arg, SourceFacts, StrLit, Use, UseKind};
+use super::{Arg, MAX_DEPTH, SourceFacts, StrLit, UseKind, line, named, parse, push_use};
 use crate::rules::Lang;
 use std::cell::Cell;
 use std::collections::HashMap;
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::Node;
 
 pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
-    let parse = |l: Language| {
-        let mut parser = Parser::new();
-        parser
-            .set_language(&l)
-            .expect("the grammar matches the tree-sitter version");
-        parser.parse(source, None)
-    };
-    let mut tree = parse(match lang {
-        Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        _ => tree_sitter_javascript::LANGUAGE.into(),
-    });
+    let mut tree = parse(
+        match lang {
+            Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            _ => tree_sitter_javascript::LANGUAGE.into(),
+        },
+        source,
+    );
     // `extract` gets no file name: a TypeScript file with errors is tried again as TSX.
-    if lang == Lang::TypeScript && tree.as_ref().is_none_or(|t| t.root_node().has_error()) {
-        if let Some(t) = parse(tree_sitter_typescript::LANGUAGE_TSX.into())
+    if lang == Lang::TypeScript
+        && tree.as_ref().is_none_or(|t| t.root_node().has_error())
+        && let Some(t) = parse(tree_sitter_typescript::LANGUAGE_TSX.into(), source)
             .filter(|t| !t.root_node().has_error())
-        {
-            tree = Some(t);
-        }
+    {
+        tree = Some(t);
     }
     let Some(tree) = tree else {
         return SourceFacts {
@@ -58,14 +53,6 @@ struct Ex<'a> {
     cls: Option<String>,
     too_deep: Cell<bool>,
     facts: SourceFacts,
-}
-
-fn named(n: Node) -> Vec<Node> {
-    n.named_children(&mut n.walk()).collect()
-}
-
-fn line(n: Node) -> u32 {
-    n.start_position().row as u32 + 1
 }
 
 /// Parentheses and the TypeScript wrappers `as`, `satisfies` and `!` hide the real expression.
@@ -107,7 +94,10 @@ impl<'a> Ex<'a> {
     /// The module of an import or require, without a `node:` prefix.
     fn module(&self, n: Node) -> String {
         let m = self.str_value(n);
-        m.strip_prefix("node:").map_or(m.clone(), str::to_string)
+        match m.strip_prefix("node:") {
+            Some(s) => s.to_string(),
+            None => m,
+        }
     }
 
     /// `require('m')` or `import('m')`, with an `await` in front: the module.
@@ -287,19 +277,6 @@ impl<'a> Ex<'a> {
         }
     }
 
-    fn push_use(&mut self, kind: UseKind, symbol: String, n: Node, func: &Option<String>) -> usize {
-        self.facts.uses.push(Use {
-            kind,
-            canonical: symbol.clone(),
-            symbol,
-            args: vec![],
-            kwargs: vec![],
-            function: func.clone(),
-            line: line(n),
-        });
-        self.facts.uses.len() - 1
-    }
-
     fn walk(&mut self, n: Node, func: &Option<String>, in_use: Option<usize>, d: u32) {
         if d > MAX_DEPTH {
             self.too_deep.set(true);
@@ -309,7 +286,14 @@ impl<'a> Ex<'a> {
             "comment" => return,
             "import_statement" => {
                 for (_, path) in self.import_entries(n) {
-                    self.push_use(UseKind::Import, path, n, func);
+                    push_use(
+                        &mut self.facts,
+                        UseKind::Import,
+                        path.clone(),
+                        path,
+                        n,
+                        func,
+                    );
                 }
                 return;
             }
@@ -318,7 +302,14 @@ impl<'a> Ex<'a> {
                     .child_by_field_name("value")
                     .and_then(|v| self.require_module(v))
                 {
-                    self.push_use(UseKind::Import, module, n, func);
+                    push_use(
+                        &mut self.facts,
+                        UseKind::Import,
+                        module.clone(),
+                        module,
+                        n,
+                        func,
+                    );
                     return;
                 }
                 let is_fn = n.child_by_field_name("value").is_some_and(|v| {
@@ -356,19 +347,12 @@ impl<'a> Ex<'a> {
                 return;
             }
             "method_definition" => {
-                let f = match (n.child_by_field_name("name"), self.cls.take()) {
-                    (Some(nm), Some(c)) => {
-                        let f = Some(format!("{c}.{}", self.text(nm)));
-                        self.cls = Some(c);
-                        f
-                    }
-                    (Some(nm), None) => Some(self.text(nm)),
-                    (None, c) => {
-                        self.cls = c;
-                        func.clone()
-                    }
-                };
                 let c = self.cls.take();
+                let f = match (n.child_by_field_name("name"), &c) {
+                    (Some(nm), Some(c)) => Some(format!("{c}.{}", self.text(nm))),
+                    (Some(nm), None) => Some(self.text(nm)),
+                    (None, _) => func.clone(),
+                };
                 for k in named(n) {
                     self.walk(k, &f, None, d + 1);
                 }
@@ -394,7 +378,7 @@ impl<'a> Ex<'a> {
             }
             "member_expression" => {
                 if let Some(sym) = self.resolve(n) {
-                    self.push_use(UseKind::Ref, sym, n, func);
+                    push_use(&mut self.facts, UseKind::Ref, sym.clone(), sym, n, func);
                     return;
                 }
             }
@@ -420,7 +404,8 @@ impl<'a> Ex<'a> {
             }),
             _ => None,
         });
-        let idx = target.map(|sym| self.push_use(UseKind::Call, sym, n, func));
+        let idx =
+            target.map(|sym| push_use(&mut self.facts, UseKind::Call, sym.clone(), sym, n, func));
         let args: Vec<Node> = n
             .child_by_field_name("arguments")
             .filter(|a| a.kind() == "arguments")

@@ -1,11 +1,52 @@
 //! Language-neutral facts read from source code. The rule matcher reads only these types.
 
 use crate::rules::Lang;
+use tree_sitter::{Language, Node, Parser, Tree};
 
 pub mod go;
 pub mod javascript;
 pub mod python;
 pub mod rust;
+
+/// Deeper nesting is not read: the walk stops and the facts are marked partial.
+const MAX_DEPTH: u32 = 256;
+
+fn parse(language: Language, source: &[u8]) -> Option<Tree> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&language)
+        .expect("the grammar matches the tree-sitter version");
+    parser.parse(source, None)
+}
+
+fn named(n: Node) -> Vec<Node> {
+    n.named_children(&mut n.walk()).collect()
+}
+
+fn line(n: Node) -> u32 {
+    n.start_position().row as u32 + 1
+}
+
+/// Adds a use with no arguments yet; returns its index in `facts.uses`.
+fn push_use(
+    facts: &mut SourceFacts,
+    kind: UseKind,
+    symbol: String,
+    canonical: String,
+    n: Node,
+    func: &Option<String>,
+) -> usize {
+    facts.uses.push(Use {
+        kind,
+        symbol,
+        canonical,
+        args: vec![],
+        kwargs: vec![],
+        function: func.clone(),
+        line: line(n),
+    });
+    facts.uses.len() - 1
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Arg {

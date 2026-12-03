@@ -1,19 +1,12 @@
 //! Go extractor: one walk of the tree-sitter tree, import table built first.
 
-use super::{Arg, Field, SourceFacts, StrLit, Use, UseKind};
+use super::{Arg, Field, MAX_DEPTH, SourceFacts, StrLit, UseKind, line, named, push_use};
 use std::cell::Cell;
 use std::collections::HashMap;
-use tree_sitter::{Node, Parser};
-
-/// Deeper nesting is not read: the walk stops and the facts are marked partial.
-pub(super) const MAX_DEPTH: u32 = 256;
+use tree_sitter::Node;
 
 pub fn extract(source: &[u8]) -> SourceFacts {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&tree_sitter_go::LANGUAGE.into())
-        .expect("the Go grammar matches the tree-sitter version");
-    let Some(tree) = parser.parse(source, None) else {
+    let Some(tree) = super::parse(tree_sitter_go::LANGUAGE.into(), source) else {
         return SourceFacts {
             partial: true,
             ..Default::default()
@@ -55,14 +48,6 @@ fn pkg_name(path: &str) -> &str {
     }
 }
 
-fn named(n: Node) -> Vec<Node> {
-    n.named_children(&mut n.walk()).collect()
-}
-
-fn line(n: Node) -> u32 {
-    n.start_position().row as u32 + 1
-}
-
 fn is_string(n: Node) -> bool {
     matches!(
         n.kind(),
@@ -100,7 +85,7 @@ impl<'a> Ex<'a> {
         }
         if n.kind() == "import_spec" {
             if let Some(p) = n.child_by_field_name("path") {
-                let path = self.unquote(p);
+                let path = self.str_value(p);
                 let name = match n.child_by_field_name("name") {
                     Some(a) => self.text(a),
                     None => pkg_name(&path).to_string(),
@@ -117,7 +102,7 @@ impl<'a> Ex<'a> {
     }
 
     // shortcut: strips the delimiters only, escapes stay as written; upgrade if a rule needs decoded text.
-    fn unquote(&self, n: Node) -> String {
+    fn str_value(&self, n: Node) -> String {
         let t = self.text(n);
         t.get(1..t.len().saturating_sub(1))
             .unwrap_or("")
@@ -146,7 +131,7 @@ impl<'a> Ex<'a> {
         }
         let n = unwrap(n);
         match n.kind() {
-            _ if is_string(n) => Arg::Str(self.unquote(n)),
+            _ if is_string(n) => Arg::Str(self.str_value(n)),
             "int_literal" => self
                 .text(n)
                 .replace('_', "")
@@ -200,26 +185,6 @@ impl<'a> Ex<'a> {
         }
     }
 
-    fn push_use(
-        &mut self,
-        kind: UseKind,
-        symbol: String,
-        canonical: String,
-        n: Node,
-        func: &Option<String>,
-    ) -> usize {
-        self.facts.uses.push(Use {
-            kind,
-            symbol,
-            canonical,
-            args: vec![],
-            kwargs: vec![],
-            function: func.clone(),
-            line: line(n),
-        });
-        self.facts.uses.len() - 1
-    }
-
     fn walk(&mut self, n: Node, func: &Option<String>, in_use: Option<usize>, d: u32) {
         if d > MAX_DEPTH {
             self.too_deep.set(true);
@@ -227,17 +192,24 @@ impl<'a> Ex<'a> {
         }
         match n.kind() {
             "comment" => {
-                if let Some(d) = self.text(n).strip_prefix("//go:") {
+                if let Some(dir) = self.text(n).strip_prefix("//go:") {
                     self.facts
                         .directives
-                        .push((format!("go:{}", d.trim_end()), line(n)));
+                        .push((format!("go:{}", dir.trim_end()), line(n)));
                 }
                 return;
             }
             "import_spec" => {
                 if let Some(p) = n.child_by_field_name("path") {
-                    let path = self.unquote(p);
-                    self.push_use(UseKind::Import, path.clone(), path, n, func);
+                    let path = self.str_value(p);
+                    push_use(
+                        &mut self.facts,
+                        UseKind::Import,
+                        path.clone(),
+                        path,
+                        n,
+                        func,
+                    );
                 }
                 return;
             }
@@ -256,7 +228,7 @@ impl<'a> Ex<'a> {
                 return;
             }
             _ if is_string(n) => {
-                let value = self.unquote(n);
+                let value = self.str_value(n);
                 self.facts.strings.push(StrLit {
                     value,
                     line: line(n),
@@ -272,14 +244,28 @@ impl<'a> Ex<'a> {
                 ) && let Some((path, name)) = self.qualified(p, nm)
                 {
                     let c = format!("{}.{name}", pkg_name(&path));
-                    self.push_use(UseKind::Ref, format!("{path}.{name}"), c, n, func);
+                    push_use(
+                        &mut self.facts,
+                        UseKind::Ref,
+                        format!("{path}.{name}"),
+                        c,
+                        n,
+                        func,
+                    );
                 }
                 return;
             }
             "selector_expression" => {
                 if let Some((path, name)) = self.selector(n) {
                     let c = format!("{}.{name}", pkg_name(&path));
-                    self.push_use(UseKind::Ref, format!("{path}.{name}"), c, n, func);
+                    push_use(
+                        &mut self.facts,
+                        UseKind::Ref,
+                        format!("{path}.{name}"),
+                        c,
+                        n,
+                        func,
+                    );
                     return;
                 }
             }
@@ -322,13 +308,14 @@ impl<'a> Ex<'a> {
             let name = self.text(s.child_by_field_name("field")?);
             Some(match self.selector(s) {
                 Some((path, name)) => (
-                    format!("{path}.{name}"),
                     format!("{}.{name}", pkg_name(&path)),
+                    format!("{path}.{name}"),
                 ),
                 None => (format!("?.{name}"), format!("?.{name}")),
             })
         });
-        let idx = target.map(|(sym, canon)| self.push_use(UseKind::Call, sym, canon, n, func));
+        let idx = target
+            .map(|(canon, sym)| push_use(&mut self.facts, UseKind::Call, sym, canon, n, func));
         let args: Vec<Node> = n
             .child_by_field_name("arguments")
             .map(|a| named(a))
