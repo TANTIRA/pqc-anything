@@ -614,14 +614,17 @@ fn a4(f: &Facts, ps: &Pairs) -> Vec<Reason> {
                 }
                 t
             }
-            (State::Gone, Some(b), _) => {
-                vec![format!("capability {} removed: {}", b.matched, at(b))]
-            }
+            (State::Gone, Some(b), _) => vec![capability_removed(b)],
             _ => continue,
         };
         out.push(reason_of_lines(Code::A4, text, vec![k.path.clone()]));
     }
     out
+}
+
+/// The A4 text of a capability finding that is `removed`; `fix` excuses it for its own target.
+pub fn capability_removed(b: &Finding) -> String {
+    format!("capability {} removed: {}", b.matched, at(b))
 }
 
 fn a5(f: &Facts, ps: &Pairs) -> Vec<Reason> {

@@ -2,3 +2,4 @@
 
 pub mod codemods;
 pub mod diff;
+pub mod judge;
