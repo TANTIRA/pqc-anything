@@ -8,13 +8,39 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MCP_NAME: &str = "io.github.TANTIRA/pqc-anything";
 
-/// Rust target, npm `os`, npm `cpu`.
-const PLATFORMS: [(&str, &str, &str); 5] = [
-    ("x86_64-unknown-linux-gnu", "linux", "x64"),
-    ("aarch64-unknown-linux-gnu", "linux", "arm64"),
-    ("aarch64-apple-darwin", "darwin", "arm64"),
-    ("x86_64-apple-darwin", "darwin", "x64"),
-    ("x86_64-pc-windows-msvc", "win32", "x64"),
+/// Rust target, npm `os`, npm `cpu`, package name.
+const PLATFORMS: [(&str, &str, &str, &str); 5] = [
+    (
+        "x86_64-unknown-linux-gnu",
+        "linux",
+        "x64",
+        "pqc-anything-linux-x64",
+    ),
+    (
+        "aarch64-unknown-linux-gnu",
+        "linux",
+        "arm64",
+        "pqc-anything-linux-arm64",
+    ),
+    (
+        "aarch64-apple-darwin",
+        "darwin",
+        "arm64",
+        "pqc-anything-darwin-arm64",
+    ),
+    (
+        "x86_64-apple-darwin",
+        "darwin",
+        "x64",
+        "pqc-anything-darwin-x64",
+    ),
+    // npm's spam check refused the name pqc-anything-win32-x64.
+    (
+        "x86_64-pc-windows-msvc",
+        "win32",
+        "x64",
+        "pqc-anything-windows-x64",
+    ),
 ];
 
 fn json(p: &Path) -> Value {
@@ -60,7 +86,7 @@ fn npm_script_writes_six_packages() {
     let d = tempfile::tempdir().unwrap();
     let bin = d.path().join("bin");
     let out = d.path().join("out");
-    for (target, os, _) in PLATFORMS {
+    for (target, os, _, _) in PLATFORMS {
         let exe = if os == "win32" {
             "pqc-anything.exe"
         } else {
@@ -84,11 +110,10 @@ fn npm_script_writes_six_packages() {
     assert!(out.join("pqc-anything/bin/pqc-anything.js").is_file());
     let opt = main["optionalDependencies"].as_object().unwrap();
     assert_eq!(opt.len(), 5);
-    for (target, os, cpu) in PLATFORMS {
-        let name = format!("pqc-anything-{os}-{cpu}");
-        assert_eq!(opt[&name], "9.8.7", "{name}");
-        let p = json(&out.join(&name).join("package.json"));
-        assert_eq!(p["name"], name.as_str());
+    for (target, os, cpu, name) in PLATFORMS {
+        assert_eq!(opt[name], "9.8.7", "{name}");
+        let p = json(&out.join(name).join("package.json"));
+        assert_eq!(p["name"], name);
         assert_eq!(p["version"], "9.8.7");
         assert_eq!(p["os"], serde_json::json!([os]));
         assert_eq!(p["cpu"], serde_json::json!([cpu]));
@@ -98,7 +123,7 @@ fn npm_script_writes_six_packages() {
         } else {
             "pqc-anything"
         };
-        let copied = out.join(&name).join("bin").join(exe);
+        let copied = out.join(name).join("bin").join(exe);
         assert_eq!(std::fs::read_to_string(&copied).unwrap(), target);
         #[cfg(unix)]
         {
@@ -202,6 +227,28 @@ fn launcher_runs_the_platform_binary() {
         "{err}"
     );
     assert!(err.contains("cargo install pqc-anything"), "{err}");
+
+    // On Windows the launcher looks for the package named "windows", not "win32".
+    let win = d.path().join("win.cjs");
+    std::fs::write(
+        &win,
+        "Object.defineProperty(process, 'platform', { value: 'win32' });\n\
+         Object.defineProperty(process, 'arch', { value: 'x64' });\n",
+    )
+    .unwrap();
+    let out = Command::new("node")
+        .arg("--require")
+        .arg(&win)
+        .arg(&launcher)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("the package pqc-anything-windows-x64 is not installed"),
+        "{err}"
+    );
 
     // On musl Linux the glibc package is skipped by npm: the launcher says so.
     let musl = d.path().join("musl.cjs");

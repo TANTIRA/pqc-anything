@@ -8,6 +8,8 @@ const { constants } = require('node:os');
 
 const PLATFORMS = ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64'];
 const key = `${process.platform}-${process.arch}`;
+// npm's spam check refuses new names with "win32", so the Windows package says "windows".
+const pkg = `pqc-anything-${key.replace(/^win32-/, 'windows-')}`;
 
 function fail(message) {
   process.stderr.write(`error: ${message}\n`);
@@ -33,10 +35,10 @@ if (process.platform === 'linux' && !process.report.getReport().header.glibcVers
 const exe = process.platform === 'win32' ? 'pqc-anything.exe' : 'pqc-anything';
 let bin;
 try {
-  bin = require.resolve(`pqc-anything-${key}/bin/${exe}`);
+  bin = require.resolve(`${pkg}/bin/${exe}`);
 } catch {
   fail(
-    `the package pqc-anything-${key} is not installed; reinstall with npm install -g pqc-anything ` +
+    `the package ${pkg} is not installed; reinstall with npm install -g pqc-anything ` +
       'without omitting optional dependencies, or install it with cargo install pqc-anything'
   );
 }

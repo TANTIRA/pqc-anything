@@ -5,6 +5,14 @@ All notable changes to PQC Anything are written here. The layout follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-05
+
+### Changed
+
+- The npm package with the Windows binary is now `pqc-anything-windows-x64`.
+  npm refused the name `pqc-anything-win32-x64`, so 0.1.1 has no npm
+  packages for Windows.
+
 ## [0.1.1] - 2026-12-04
 
 ### Fixed
