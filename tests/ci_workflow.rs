@@ -129,6 +129,11 @@ fn keys(v: &Value) -> Vec<&str> {
 /// text would become shell code), the token in one step only, and no `env` or `permissions`
 /// above the steps except the workflow's read-only `permissions`.
 fn assert_boundary(w: &Value, text: &str) {
+    // A failed `gh` must fail the reviews step, not hand `jq` half of the pages.
+    assert!(
+        text.contains("set -o pipefail\n          gh api --paginate"),
+        "{text}"
+    );
     assert_eq!(keys(&w["permissions"]), ["contents", "pull-requests"]);
     assert_eq!(w["permissions"]["contents"], "read");
     assert_eq!(w["permissions"]["pull-requests"], "read");

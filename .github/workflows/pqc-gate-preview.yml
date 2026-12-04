@@ -47,7 +47,9 @@ jobs:
             | select(.state == "APPROVED" and .commit_id == env.HEAD_SHA)
             | "--approved-by \(.user.login)@\(.commit_id)"
         # `--jq` would filter each page on its own, so all pages go to one `jq -s`.
+        # Without pipefail a failed `gh` would leave `jq` judging the pages it got.
         run: |
+          set -o pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" | jq -rs "$FILTER" > approvals
       # Exit 1 (deny) and 2 (ask) leave the job green; 3 (error) and any crash (101, 127, 137) fail it.
       - name: gate
