@@ -105,7 +105,7 @@ fn prints_its_version() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "pqc-anything 0.1.0"
+        format!("pqc-anything {}", env!("CARGO_PKG_VERSION"))
     );
 }
 
