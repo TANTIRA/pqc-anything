@@ -214,6 +214,27 @@ impl<'a> Ex<'a> {
             .flatten()
     }
 
+    /// The library type of a value: a literal, or `x.Clone()` on a name `x` of known type, as
+    /// `Clone` returns the type it is called on.
+    fn value_type(&self, e: Node) -> Option<String> {
+        self.literal_type(e).or_else(|| {
+            let call = unwrap(e);
+            let f = call.child_by_field_name("function")?;
+            let x = f.child_by_field_name("operand")?;
+            let no_args = call
+                .child_by_field_name("arguments")
+                .is_some_and(|a| a.named_child_count() == 0);
+            (call.kind() == "call_expression"
+                && f.kind() == "selector_expression"
+                && x.kind() == "identifier"
+                && no_args
+                && f.child_by_field_name("field")
+                    .is_some_and(|n| self.text(n) == "Clone"))
+            .then(|| self.vars.get(&self.text(x)).cloned())
+            .flatten()
+        })
+    }
+
     /// Notes the types of declared names, and reads `v.Field = value` on a typed `v` as a field.
     fn declare(&mut self, n: Node, func: &Option<String>, d: u32) {
         let all = |f: &str| -> Vec<Node> {
@@ -233,7 +254,7 @@ impl<'a> Ex<'a> {
                 for (i, name) in all("name").into_iter().enumerate() {
                     let t = ty
                         .clone()
-                        .or_else(|| values.get(i).and_then(|v| self.literal_type(*v)));
+                        .or_else(|| values.get(i).and_then(|v| self.value_type(*v)));
                     match t {
                         Some(t) => self.vars.insert(self.text(name), t),
                         None => self.vars.remove(&self.text(name)),
@@ -245,7 +266,7 @@ impl<'a> Ex<'a> {
                 for (l, r) in left.into_iter().zip(right) {
                     if l.kind() == "identifier" {
                         // A name given a value of no known library type forgets its old type.
-                        match self.literal_type(r) {
+                        match self.value_type(r) {
                             Some(t) => self.vars.insert(self.text(l), t),
                             None => self.vars.remove(&self.text(l)),
                         };
@@ -582,6 +603,22 @@ func (s *Server) Start() {
         let src = "package p\nimport \"crypto/tls\"\nfunc a() {\n\tc := &tls.Config{}\n\t_ = c\n}\nfunc b(c *Other) {\n\tc.MaxVersion = tls.VersionTLS12\n}\nfunc d() {\n\tc := load()\n\tc.MaxVersion = tls.VersionTLS12\n}\nfunc e() {\n\tvar c = &tls.Config{}\n\tc = load()\n\tc.MaxVersion = tls.VersionTLS12\n}\n";
         let f = extract(Lang::Go, src.as_bytes());
         assert!(f.fields.is_empty(), "{:?}", f.fields);
+    }
+
+    /// F13: `c = c.Clone()` and `d := c.Clone()` keep the `tls.Config` type: `Clone` returns
+    /// the type it is called on.
+    #[test]
+    fn a_clone_keeps_the_type() {
+        let src = "package p\nimport \"crypto/tls\"\nfunc a(base *tls.Config) {\n\tc := &tls.Config{}\n\tc = c.Clone()\n\tc.MaxVersion = tls.VersionTLS12\n\td := base.Clone()\n\td.MinVersion = tls.VersionTLS13\n\te := c.Other()\n\te.MaxVersion = tls.VersionTLS12\n}\n";
+        let f = extract(Lang::Go, src.as_bytes());
+        let got: Vec<_> = f.fields.iter().map(|x| (x.name.as_str(), x.line)).collect();
+        assert_eq!(
+            got,
+            [
+                ("crypto/tls.Config.MaxVersion", 6),
+                ("crypto/tls.Config.MinVersion", 8),
+            ]
+        );
     }
 
     #[test]
