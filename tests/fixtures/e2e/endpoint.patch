@@ -1,0 +1,12 @@
+diff --git a/.pqc-anything/config.yaml b/.pqc-anything/config.yaml
+index ba6fa36..fe9bcc4 100644
+--- a/.pqc-anything/config.yaml
++++ b/.pqc-anything/config.yaml
+@@ -10,3 +10,7 @@ assets:
+       address: "127.0.0.1:@WITNESS_PORT@"
+       ca: "testdata/ca.pem"
+       timeout_seconds: 60
++    endpoints:
++      - address: "127.0.0.1:@LIVE_PORT@"
++        ca: "testdata/ca.pem"
++        expect: {key_exchange: pq-preferred}

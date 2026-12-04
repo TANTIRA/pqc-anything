@@ -1,0 +1,11 @@
+approvers: [alice]
+protected: ["scripts/pqc/**"]
+assets:
+  - name: web
+    paths: ["deploy/**"]
+    witness:
+      kind: handshake
+      start: "scripts/pqc/serve.sh"
+      address: "127.0.0.1:@WITNESS_PORT@"
+      ca: "testdata/ca.pem"
+      timeout_seconds: 60

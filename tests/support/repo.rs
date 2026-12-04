@@ -74,6 +74,13 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 
+    /// `git apply` of a patch text. The patch file lies outside the repository.
+    pub fn apply(&self, patch: &str) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), patch).unwrap();
+        self.git(&["apply", file.path().to_str().unwrap()]);
+    }
+
     /// A branch at `from`, without switching to it.
     pub fn branch(&self, name: &str, from: &str) {
         self.git(&["branch", name, from]);
