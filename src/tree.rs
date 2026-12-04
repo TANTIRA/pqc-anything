@@ -989,7 +989,9 @@ mod tests {
     fn odd_file_names_survive() {
         let td = init();
         let p = td.path();
-        let names = ["a b.go", "ключ.py", "line\nbreak.txt"];
+        // Windows refuses a line break in a file name.
+        let all = ["a b.go", "ключ.py", "line\nbreak.txt"];
+        let names = &all[..if cfg!(windows) { 2 } else { 3 }];
         for n in names {
             fs::write(p.join(n), n).unwrap();
         }
@@ -998,7 +1000,7 @@ mod tests {
             open_commit(p, "HEAD").unwrap()
         }] {
             for n in names {
-                assert!(paths(t.as_ref()).contains(&n), "{n:?} missing");
+                assert!(paths(t.as_ref()).contains(n), "{n:?} missing");
                 assert_eq!(t.read(n).unwrap(), n.as_bytes());
             }
         }
