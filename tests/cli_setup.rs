@@ -341,3 +341,107 @@ fn the_repository_mcp_json_runs_mcp_with_no_other_argument() {
     assert_eq!(v["mcpServers"]["pqc-anything"]["command"], "pqc-anything");
     assert_eq!(v["mcpServers"]["pqc-anything"]["args"], json!(["mcp"]));
 }
+
+/// F14 (a): a backup from an earlier run is kept and is not called the original, and the file as
+/// it is before each change has a backup.
+#[test]
+fn a_hand_edit_after_the_first_backup_gets_its_own_backup() {
+    let home = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let case = &CASES[0];
+    let file = home.path().join(case.file);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, case.fixture).unwrap();
+    let bak = home.path().join(format!("{}.pqc-anything.bak", case.file));
+    let (out, code) = setup(home.path(), empty.path(), &["setup", "cursor"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("the original is kept in"), "{out}");
+
+    // A hand edit, then a change: the old backup stays, and the edited file gets a backup too.
+    let edited = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\"dark\"", "\"light\"");
+    std::fs::write(&file, &edited).unwrap();
+    let (out, code) = setup(home.path(), empty.path(), &["setup", "cursor", "--remove"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("original"), "{out}");
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), case.fixture);
+    let second = home
+        .path()
+        .join(format!("{}.pqc-anything.bak.2", case.file));
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), edited, "{out}");
+    assert!(out.contains("mcp.json.pqc-anything.bak.2"), "{out}");
+
+    // The file as it is now already has a backup: it is named, and no new one is made.
+    std::fs::write(&file, &edited).unwrap();
+    let (out, code) = setup(home.path(), empty.path(), &["setup", "cursor", "--remove"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("already exists and was kept") && out.contains(".bak.2"),
+        "{out}"
+    );
+    assert!(
+        !home
+            .path()
+            .join(format!("{}.pqc-anything.bak.3", case.file))
+            .exists()
+    );
+}
+
+/// F14 (b): `claude mcp get` failing for another reason than "not listed" (exit 1) is reported,
+/// never read as "nothing to remove".
+#[cfg(unix)]
+#[test]
+fn claude_mcp_get_that_fails_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let fake = bin.path().join("claude");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$2\" = get ]; then echo 'config is locked' >&2; exit 2; fi\n\
+         printf '%s\\n' \"$@\" > \"$HOME/claude-args\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (out, code) = setup(home.path(), bin.path(), &["setup", "claude", "--remove"]);
+    assert_eq!(code, 3, "{out}");
+    assert!(!out.contains("nothing to remove"), "{out}");
+    assert!(
+        out.contains("claude mcp get pqc-anything") && out.contains("config is locked"),
+        "{out}"
+    );
+    assert!(!home.path().join("claude-args").exists(), "{out}");
+}
+
+/// F6: a binary run from npm's npx cache gets a warning, because npm can delete that path.
+#[test]
+fn setup_from_the_npx_cache_warns_and_exits_as_before() {
+    let home = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let dir = cache.path().join("_npx").join("0123abcd");
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join(exe().file_name().unwrap());
+    std::fs::copy(exe(), &copy).unwrap();
+    std::fs::create_dir(home.path().join(".cursor")).unwrap();
+    let out = Command::new(&copy)
+        .args(["setup", "cursor", "--dry-run"])
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("PATH", empty.path())
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("npx") && text.contains("npm install -g pqc-anything"),
+        "{text}"
+    );
+    // The usual binary gets no such line.
+    let (text, code) = setup(home.path(), empty.path(), &["setup", "cursor", "--dry-run"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("npm install -g"), "{text}");
+}

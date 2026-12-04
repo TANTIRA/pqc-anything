@@ -208,7 +208,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             dry_run: *dry_run,
             remove: *remove,
         };
-        let results = setup::run(agents, &opts, &setup::Env::from_process()?)?;
+        let env = setup::Env::from_process()?;
+        if let Some(w) = setup::npx_warning(&env.exe) {
+            emit(&mut std::io::stderr(), &(w + "\n"))?;
+        }
+        let results = setup::run(agents, &opts, &env)?;
         let mut out: String = results.iter().map(|r| r.line.clone() + "\n").collect();
         if !remove {
             out += "skill: run `npx skills add TANTIRA/pqc-anything` to add the agent skill\n";
@@ -438,8 +442,9 @@ fn report_panic(w: &mut impl std::io::Write, info: &std::panic::PanicHookInfo) {
     let at = info
         .location()
         .map_or_else(String::new, |l| format!(" at {}:{}", l.file(), l.line()));
-    // One line: a message that holds a line break would split it.
-    let message = message.replace(['\n', '\r'], " ");
+    // One line: a message that holds a line break would split it. The message may hold text from
+    // a scanned file, so it is escaped as all such text is.
+    let message = text::escape(&message.replace(['\n', '\r'], " "));
     let _ = writeln!(
         w,
         "error: internal error: {message}{at}; this is a bug, report it as SECURITY.md says"
@@ -521,12 +526,15 @@ mod tests {
         std::panic::set_hook(Box::new(|info| {
             report_panic(&mut *REPORTED.lock().unwrap(), info);
         }));
-        let code = guarded(|| panic!("boom\nsecond line"));
+        let code = guarded(|| panic!("boom\nsecond line \x1b[31mred"));
         std::panic::set_hook(before);
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(3)));
         let line = String::from_utf8(REPORTED.lock().unwrap().clone()).unwrap();
         assert_eq!(line.matches('\n').count(), 1, "one line only: {line:?}");
-        assert!(line.starts_with("error: internal error: boom second line at "));
+        assert!(
+            line.starts_with("error: internal error: boom second line \\u{1b}[31mred at "),
+            "{line:?}"
+        );
         assert!(
             line.contains(&format!("{}:", file!())),
             "names file and line: {line}"

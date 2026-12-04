@@ -186,7 +186,25 @@ fn claude(opts: &Options, env: &Env) -> Result<String, String> {
             .stdin(Stdio::null())
             .output()
     };
-    let listed = claude_cmd(&["mcp", "get", NAME]).is_ok_and(|o| o.status.success());
+    // `claude mcp get` exits 1 when the server is not listed; anything else is a failure to report.
+    let get = command_line(&["claude", "mcp", "get", NAME]);
+    let listed = match claude_cmd(&["mcp", "get", NAME]) {
+        Ok(o) if o.status.success() => true,
+        Ok(o) if o.status.code() == Some(1) => false,
+        Ok(o) => {
+            return Err(format!(
+                "`{get}` failed ({}): {}; read its message and run it yourself",
+                o.status,
+                escape(&first_line(&o))
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "cannot run `{get}`: {}; run it yourself",
+                escape(&e.to_string())
+            ));
+        }
+    };
     if opts.remove && !listed {
         return Ok(format!(
             "`claude mcp get {NAME}` does not list it; nothing to remove"
@@ -199,27 +217,41 @@ fn claude(opts: &Options, env: &Env) -> Result<String, String> {
     }
     match claude_cmd(&args) {
         Ok(o) if o.status.success() => Ok(format!("ran `{shown}`")),
-        Ok(o) => {
-            let said = String::from_utf8_lossy(if o.stderr.is_empty() {
-                &o.stdout
-            } else {
-                &o.stderr
-            })
-            .lines()
-            .next()
-            .unwrap_or("")
-            .to_string();
-            Err(format!(
-                "`{shown}` failed ({}): {}; read its message and run it yourself",
-                o.status,
-                escape(&said)
-            ))
-        }
+        Ok(o) => Err(format!(
+            "`{shown}` failed ({}): {}; read its message and run it yourself",
+            o.status,
+            escape(&first_line(&o))
+        )),
         Err(e) => Err(format!(
             "cannot run `{shown}`: {}; run it yourself",
             escape(&e.to_string())
         )),
     }
+}
+
+/// The first line a command printed: its error output, else its standard output.
+fn first_line(o: &std::process::Output) -> String {
+    let said = if o.stderr.is_empty() {
+        &o.stdout
+    } else {
+        &o.stderr
+    };
+    String::from_utf8_lossy(said)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Under `npx`, the running binary sits in npm's cache, which npm can delete later; the agent
+/// would then start a path that no longer exists.
+pub fn npx_warning(exe: &Path) -> Option<String> {
+    exe.components().any(|c| c.as_os_str() == "_npx").then(|| {
+        format!(
+            "warning: {} is in npm's npx cache, which npm can delete; install the tool with `npm install -g pqc-anything` or `cargo install pqc-anything`, then run `pqc-anything setup` again",
+            shown_path(exe)
+        )
+    })
 }
 
 /// The user configuration file, from each agent's documentation (URLs in the task report).
@@ -414,7 +446,7 @@ fn file_agent(agent: Agent, opts: &Options, env: &Env) -> Result<String, String>
         });
     };
     let comments = if agent == Agent::Codex && text.contains('#') {
-        " (its comments are not kept: the original stays in the .pqc-anything.bak)"
+        " (its comments are not kept: the backup keeps them)"
     } else {
         ""
     };
@@ -431,25 +463,65 @@ fn file_agent(agent: Agent, opts: &Options, env: &Env) -> Result<String, String>
         )
     })?;
     Ok(match bak {
-        Some(b) => format!(
+        Some(Backup::Original(b)) => format!(
             "{done} {shown}{comments}; the original is kept in {}",
+            shown_path(&b)
+        ),
+        Some(Backup::Made(b)) => format!(
+            "{done} {shown}{comments}; the file as it was is kept in {}, and older backups stay",
+            shown_path(&b)
+        ),
+        Some(Backup::Kept(b)) => format!(
+            "{done} {shown}{comments}; a backup of the file as it was already exists and was kept: {}",
             shown_path(&b)
         ),
         None => format!("{done} {shown}"),
     })
 }
 
-/// Replaces the file in one rename, through a link to the file it points at. The first change
-/// copies the user's original to `<file>.pqc-anything.bak`; a later change keeps that copy.
-/// Returns the backup's path when there is one.
-fn write(file: &Path, text: &str) -> std::io::Result<Option<PathBuf>> {
-    let mut bak = file.as_os_str().to_owned();
-    bak.push(".pqc-anything.bak");
-    let bak = PathBuf::from(bak);
-    let old = std::fs::metadata(file).ok();
-    if old.is_some() && !bak.exists() {
-        std::fs::copy(file, &bak)?;
+/// Where the file as it was before a change is kept.
+enum Backup {
+    /// The first backup, made now: `<file>.pqc-anything.bak`.
+    Original(PathBuf),
+    /// A later backup made now, because no earlier one holds the file as it was.
+    Made(PathBuf),
+    /// An earlier backup that already holds the file as it was.
+    Kept(PathBuf),
+}
+
+/// Keeps a copy of `file` as it is: in `<file>.pqc-anything.bak`, else `.bak.2`, `.bak.3` and so
+/// on. A backup that already holds the same bytes is used again; no backup is ever overwritten.
+fn back_up(file: &Path) -> std::io::Result<Backup> {
+    let now = std::fs::read(file)?;
+    for n in 1.. {
+        let mut bak = file.as_os_str().to_owned();
+        bak.push(".pqc-anything.bak");
+        if n > 1 {
+            bak.push(format!(".{n}"));
+        }
+        let bak = PathBuf::from(bak);
+        match std::fs::read(&bak) {
+            Ok(b) if b == now => return Ok(Backup::Kept(bak)),
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::write(&bak, &now)?;
+                return Ok(if n == 1 {
+                    Backup::Original(bak)
+                } else {
+                    Backup::Made(bak)
+                });
+            }
+            Err(e) => return Err(e),
+        }
     }
+    unreachable!("the loop returns")
+}
+
+/// Replaces the file in one rename, through a link to the file it points at. A file that exists
+/// is backed up first (`back_up`). Returns the backup when there is one.
+fn write(file: &Path, text: &str) -> std::io::Result<Option<Backup>> {
+    let old = std::fs::metadata(file).ok();
+    let bak = old.as_ref().map(|_| back_up(file)).transpose()?;
     // A link made by a dotfiles tool stays a link: the file it points at is replaced.
     let target = match std::fs::symlink_metadata(file) {
         Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(file)?,
@@ -464,7 +536,7 @@ fn write(file: &Path, text: &str) -> std::io::Result<Option<PathBuf>> {
     }
     tmp.as_file().sync_all()?;
     tmp.persist(&target).map_err(|e| e.error)?;
-    Ok(bak.exists().then_some(bak))
+    Ok(bak)
 }
 
 #[cfg(test)]

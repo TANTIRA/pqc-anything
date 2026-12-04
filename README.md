@@ -169,7 +169,8 @@ Codex, Cursor, Gemini CLI and OpenCode. Name agents to choose them, as in
 `pqc-anything setup cursor codex`. `--dry-run` shows each file and the
 change and writes nothing. `--remove` takes the entry out again. Every other
 setting in the file stays, and a changed file keeps its old copy as
-`<file>.pqc-anything.bak`. `setup` contacts no network.
+`<file>.pqc-anything.bak`. A later change that finds other content keeps
+that copy too, as `.bak.2`, `.bak.3` and so on. `setup` contacts no network.
 
 To see the change for Cursor before you make it:
 

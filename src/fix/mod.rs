@@ -316,7 +316,9 @@ pub fn write_checked(root: &Path, path: &str, before: &[u8], after: &[u8]) -> an
         anyhow!("{p}: not a file name; this is a bug, report it as SECURITY.md says")
     })?;
     let tmp = file.with_file_name(format!(".{}.pqc-anything-fix", name.to_string_lossy()));
-    let perms = std::fs::metadata(&file)?.permissions();
+    let perms = std::fs::metadata(&file)
+        .map_err(|e| cannot_read(&p, &e))?
+        .permissions();
     let mut w = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
