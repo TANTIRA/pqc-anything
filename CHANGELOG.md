@@ -5,6 +5,14 @@ All notable changes to PQC Anything are written here. The layout follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-04
+
+### Fixed
+
+- The release workflow passes each npm package to `npm publish` as a folder.
+  In 0.1.0 npm read the folder name as a GitHub repository and the npm
+  publish failed.
+
 ## [0.1.0] - 2026-12-04
 
 ### Added
