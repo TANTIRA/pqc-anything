@@ -154,7 +154,7 @@ enum Cmd {
         #[arg(long)]
         probe: bool,
     },
-    /// Serve the scan and probe tools over MCP on stdin and stdout.
+    /// Serve the scan, probe, plan, check and gate tools over MCP on stdin and stdout.
     Mcp {
         /// The repository the tool scans (default: the directory the server starts in).
         #[arg(long, value_name = "DIR", default_value = ".")]

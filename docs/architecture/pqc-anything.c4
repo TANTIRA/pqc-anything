@@ -1,6 +1,6 @@
 // Architecture map of PQC Anything, in the LikeC4 language (https://likec4.dev).
 // Preview: npx likec4 start docs/architecture
-// The module edges follow the `crate::` imports in src/ as of Plan 3.
+// The module edges follow the `crate::` imports in src/ as of Plan 5.
 // Elements tagged #planned are designed in the roadmap and not built yet.
 
 specification {
@@ -55,11 +55,11 @@ model {
       technology 'Rust 2024'
 
       main = component 'CLI' {
-        description 'src/main.rs: scan, probe, pcap, mcp; exit codes 0, 1, 3'
+        description 'src/main.rs: scan, probe, pcap, plan, check, gate, mcp; exit codes 0, 1, 2 (gate ask), 3'
         technology 'clap'
       }
       mcp = component 'MCP server' {
-        description 'src/mcp.rs: JSON-RPC on stdin and stdout'
+        description 'src/mcp.rs: JSON-RPC on stdin and stdout; tools scan, probe, plan, check, gate with the control files of the merge base'
       }
 
       scan = component 'scan' {
@@ -103,9 +103,15 @@ model {
       pcap = component 'pcap' {
         description 'src/pcap: reads pcap and pcapng files, rebuilds TCP streams, reads TLS and SSH handshakes'
       }
-      gate = component 'gate, check, plan' {
-        #planned
-        description 'Plan 5: allow, ask or deny a change against its base commit'
+      gate = component 'gate' {
+        description 'src/gate: gate and check; matches findings between base and head, applies rules E1-E4, D1-D3, A1-A14, reads approvals'
+      }
+      witness = component 'witness' {
+        description 'src/witness: runs handshake, client, file and command witnesses in an exported copy with a clean environment'
+        technology 'rustls + aws-lc-rs, std process'
+      }
+      plan = component 'plan' {
+        description 'src/plan.rs: advice for one finding: eligibility, steps, what blocks it, the expectation to raise'
       }
       fix = component 'fix' {
         #planned
@@ -123,7 +129,7 @@ model {
   agent -> skill 'follows the flow in'
   agent -> mcp 'calls tools'
   agent -> main 'runs commands'
-  ci -> main 'runs scan and probe'
+  ci -> main 'runs gate, scan and probe'
   human -> config 'approves expectations in config.yaml'
   plugin -> mcp 'starts with --root'
 
@@ -135,6 +141,9 @@ model {
   main -> mcp 'mcp'
   mcp -> scan 'scan tool'
   mcp -> probe 'probe tool'
+  mcp -> plan 'plan tool'
+  mcp -> gate 'check and gate tools'
+  mcp -> config
   mcp -> record
   mcp -> tree
 
@@ -182,11 +191,30 @@ model {
   tree -> repo 'reads'
   config -> repo 'reads config.yaml'
 
-  // Planned
-  main -> gate 'gate, check, plan'
-  main -> fix 'fix'
-  gate -> scan
+  // gate, check and plan
+  main -> gate 'gate, check'
+  main -> plan 'plan'
+  main -> probe 'plan --probe'
+  gate -> scan 'scans base and head'
   gate -> record
+  gate -> classify
+  gate -> config 'base control files'
+  gate -> rules
+  gate -> targets
+  gate -> tree 'reads commits and the diff'
+  gate -> report
+  gate -> witness 'runs witnesses'
+  witness -> probe 'handshake readings'
+  witness -> config
+  witness -> tree 'exported copy'
+  witness -> repo 'runs protected scripts from the base config'
+  plan -> config
+  plan -> rules
+  plan -> lang
+  plan -> probe 'probe rows'
+
+  // Planned
+  main -> fix 'fix'
   fix -> repo 'writes only with --write'
 }
 
@@ -203,6 +231,11 @@ views {
       color muted
       border dashed
     }
+  }
+
+  view gate of pqc.cli.gate {
+    title 'gate: what it reads and what it runs'
+    include *, -> pqc.cli.gate ->
   }
 
   view probe of pqc.cli.probe {
