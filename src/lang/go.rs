@@ -35,8 +35,8 @@ struct Ex<'a> {
     /// Local package name to import path.
     imports: HashMap<String, String>,
     /// Local variable or parameter name to its library type ("crypto/tls.Config").
-    // shortcut: one table per file, the last declaration wins; scope it per block if two
-    // functions give one name two library types.
+    // shortcut: one table per file, the last declaration wins, scopes are not tracked; a
+    // declaration later in the walk replaces or removes the type.
     vars: HashMap<String, String>,
     too_deep: Cell<bool>,
     facts: SourceFacts,
@@ -234,18 +234,21 @@ impl<'a> Ex<'a> {
                     let t = ty
                         .clone()
                         .or_else(|| values.get(i).and_then(|v| self.literal_type(*v)));
-                    if let Some(t) = t {
-                        self.vars.insert(self.text(name), t);
-                    }
+                    match t {
+                        Some(t) => self.vars.insert(self.text(name), t),
+                        None => self.vars.remove(&self.text(name)),
+                    };
                 }
             }
             _ => {
                 let (left, right) = (all("left"), all("right"));
                 for (l, r) in left.into_iter().zip(right) {
                     if l.kind() == "identifier" {
-                        if let Some(t) = self.literal_type(r) {
-                            self.vars.insert(self.text(l), t);
-                        }
+                        // A name given a value of no known library type forgets its old type.
+                        match self.literal_type(r) {
+                            Some(t) => self.vars.insert(self.text(l), t),
+                            None => self.vars.remove(&self.text(l)),
+                        };
                         continue;
                     }
                     let (Some(op), Some(field)) = (
@@ -571,6 +574,14 @@ func (s *Server) Start() {
             f.fields[1].value,
             Arg::List(vec![Arg::Name("crypto/tls.CurveP256".into())])
         );
+    }
+
+    /// A name declared again with a value of no library type is no longer a `tls.Config`.
+    #[test]
+    fn a_redeclared_name_forgets_its_type() {
+        let src = "package p\nimport \"crypto/tls\"\nfunc a() {\n\tc := &tls.Config{}\n\t_ = c\n}\nfunc b(c *Other) {\n\tc.MaxVersion = tls.VersionTLS12\n}\nfunc d() {\n\tc := load()\n\tc.MaxVersion = tls.VersionTLS12\n}\nfunc e() {\n\tvar c = &tls.Config{}\n\tc = load()\n\tc.MaxVersion = tls.VersionTLS12\n}\n";
+        let f = extract(Lang::Go, src.as_bytes());
+        assert!(f.fields.is_empty(), "{:?}", f.fields);
     }
 
     #[test]

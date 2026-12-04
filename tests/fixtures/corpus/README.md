@@ -19,6 +19,17 @@ comma: `// expect: tls-groups, tls-protocols`. A call split over several lines i
 line that names the call: its first line, or in a chain written over several lines, the line of
 `.createHash(`. A type in a signature is labelled too, as the rules cover references.
 
+Every finding that a rule reports from a library name is labelled. A line that names two library
+items gets two labels: `rust/tls_setup.rs` line 61 names `ring`'s verify API `UnparsedPublicKey`
+(`rust-ring-signature`) and the RSA parameters `RSA_PKCS1_2048_8192_SHA256`
+(`rust-ring-signature-rsa`); line 68 names `EphemeralPrivateKey::generate` (`rust-ring-agreement`)
+and the curve `X25519` (`rust-ring-agreement-x25519`). A text-screen finding (`screen-*`, an
+algorithm name in a string) is labelled only when no rule reports that use: the JWT algorithm
+strings in `python/jwt_helper.py` and `javascript/jose_signer.ts` are labelled, while the Java JWS
+`case` labels below are not, because the `Signature.getInstance` call next to each reports the
+same use. A name in an error message is not labelled. Java, Python, TypeScript and the other
+directories all follow this rule.
+
 A label counts as found when a finding has the same path (relative to the scanned language
 directory), line and rule. A finding of any kind with no label is printed as `unlabelled` and
 counted in the last column of the table, so a false positive is visible.

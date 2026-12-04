@@ -50,7 +50,7 @@ fn is_string(n: Node) -> bool {
 }
 
 fn is_local(first: &str) -> bool {
-    matches!(first, "crate" | "self" | "super")
+    matches!(first, "crate" | "self" | "super" | "Self")
 }
 
 fn unwrap(mut n: Node) -> Node {
@@ -458,10 +458,10 @@ fn provider() { let _ = rustls::crypto::ring::default_provider(); let _ = kem::D
     }
 
     /// A written path and a `pub use` are references; a plain `use` stays an import, and a local
-    /// name or a `crate::` path is not a reference.
+    /// name, a `crate::` path or a `Self::` path is not a reference.
     #[test]
     fn written_paths_and_re_exports_are_references() {
-        let src = "pub use rsa::RsaPublicKey as P;\nuse md5::Md5;\nfn f(k: &rsa::RsaPublicKey, x: crate::rsa::K) -> T { g(&ring::agreement::X25519) }\n";
+        let src = "pub use rsa::RsaPublicKey as P;\nuse md5::Md5;\nfn f(k: &rsa::RsaPublicKey, x: crate::rsa::K) -> T { g(&ring::agreement::X25519, Self::Y) }\n";
         let f = extract(Lang::Rust, src.as_bytes());
         let mut got: Vec<_> = f
             .uses

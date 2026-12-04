@@ -203,6 +203,9 @@ fn labels(dir: &Path, base: &Path, out: &mut Vec<(String, u32, String)>) {
             labels(&p, base, out);
             continue;
         }
+        if !is_source(&p) {
+            continue;
+        }
         let rel = p
             .strip_prefix(base)
             .unwrap()
@@ -219,6 +222,15 @@ fn labels(dir: &Path, base: &Path, out: &mut Vec<(String, u32, String)>) {
             }
         }
     }
+}
+
+/// A corpus source file: not a stray `.DS_Store` or editor file.
+fn is_source(p: &Path) -> bool {
+    let ext = p.extension().and_then(|e| e.to_str());
+    matches!(
+        ext,
+        Some("go" | "py" | "js" | "mjs" | "ts" | "rs" | "java" | "c" | "cpp" | "cs")
+    )
 }
 
 /// Recall per language and in total; each row must stand in `docs/recall.md` as computed.
@@ -243,7 +255,10 @@ fn recall_on_the_labelled_corpus() {
     ] {
         let t = tempfile::tempdir().unwrap();
         copy_dir(&corpus.join(lang), t.path());
-        let files = std::fs::read_dir(t.path()).unwrap().count();
+        let files = std::fs::read_dir(t.path())
+            .unwrap()
+            .filter(|e| is_source(&e.as_ref().unwrap().path()))
+            .count();
         let mut want = Vec::new();
         labels(t.path(), t.path(), &mut want);
         want.sort();
@@ -290,22 +305,27 @@ fn recall_on_the_labelled_corpus() {
         labelled_all,
         extra_all,
     ));
-    let doc = std::fs::read_to_string(root.join("docs/recall.md"))
-        .unwrap_or_default()
-        .replace("\r\n", "\n");
-    let stale: Vec<_> = rows
-        .iter()
-        .filter(|r| !doc.lines().any(|l| l == r.as_str()))
-        .collect();
     for r in &rows {
         println!("{r}");
     }
-    assert!(
-        stale.is_empty(),
-        "docs/recall.md does not show these rows as computed: {stale:#?}"
+    // The table is the only place docs/recall.md gives the numbers: its rows must be exactly these.
+    let doc = std::fs::read_to_string(root.join("docs/recall.md"))
+        .expect("docs/recall.md is missing; write it with the rows printed above");
+    let names: Vec<String> = rows
+        .iter()
+        .map(|r| r.split(" | ").next().unwrap().to_string())
+        .collect();
+    let published: Vec<&str> = doc
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| names.iter().any(|n| l.starts_with(&format!("{n} |"))))
+        .collect();
+    assert_eq!(
+        published, rows,
+        "the table in docs/recall.md differs from the computed rows"
     );
     let pct = 100.0 * found_all as f64 / labelled_all as f64;
-    let total = format!("{pct:.1}% of the uses of cryptography ({found_all} of {labelled_all})");
+    let total = format!("{found_all} of the {labelled_all} uses that its rules cover ({pct:.1}%)");
     let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
     assert!(readme.contains(&total), "README.md does not say: {total}");
     assert!(pct >= 95.0, "recall {pct:.1}% is below 95%");

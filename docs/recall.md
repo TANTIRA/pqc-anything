@@ -1,36 +1,30 @@
 # Recall on the labelled corpus
 
-Recall is the share of the cryptography in a set of source files that `scan` finds. On the
-labelled corpus in this repository, `scan` finds 257 of 258 labelled uses: 99.6%.
+Recall here is the share of the uses of cryptography that a rule of `scan` covers and that `scan`
+finds. The corpus below has each such use labelled. The table under "The result" gives the
+recall per language and in total.
 
 This number is measured on code that the same project wrote and labelled. It is an upper bound
-for code from elsewhere, not a promise. The sections below say what is counted, what is not
-counted, and every case that the count leaves out.
+for code from elsewhere, not a promise. The sections below say what is counted and what is not.
+The lists of known limits and unlabelled findings give the main cases, not every line.
 
 ## The corpus
 
-The corpus is in [tests/fixtures/corpus](../tests/fixtures/corpus/README.md). It holds 34 source
-files in seven languages, one directory for each. The files are written the way the code is found
-in services: a Go TLS server, a Python JWT helper that uses `cryptography`, a Node key generator,
-a TypeScript signer that uses `jose`, a Rust setup with `rsa`, `ring` and `rustls`, and code for
-Java, C, C++ and C#. They include hard cases: import aliases, names re-exported from another
-module, calls split over several lines, algorithm names held in a file constant, and TLS settings
-set by assignment.
+The corpus is in [tests/fixtures/corpus](../tests/fixtures/corpus/README.md), one directory for
+each of the seven languages. The files are written the way the code is found in services: a Go
+TLS server, a Python JWT helper that uses `cryptography`, a Node key generator, a TypeScript
+signer that uses `jose`, a Rust setup with `rsa`, `ring` and `rustls`, and code for Java, C, C++
+and C#. They include hard cases: import aliases, names re-exported from another module, calls
+split over several lines, algorithm names held in a file constant, and TLS settings set by
+assignment.
 
 No file holds a key. A file that needs a key makes it at run time or reads it from a path or an
 environment variable.
 
-The seven languages and their directories:
-
-| Language | Directory | What the directory holds |
-| --- | --- | --- |
-| Go | `go` | `.go` files |
-| Python | `python` | `.py` files |
-| JavaScript and TypeScript | `javascript` | `.js`, `.mjs` and `.ts` files, read by one extractor |
-| Rust | `rust` | `.rs` files |
-| Java | `java` | `.java` files |
-| C and C++ | `c` | `.c` and `.cpp` files, read by one extractor |
-| C# | `csharp` | `.cs` files |
+JavaScript and TypeScript share the directory `javascript` (`.js`, `.mjs` and `.ts` files), and C
+and C++ share the directory `c` (`.c` and `.cpp` files), because one reader reads each pair. The
+other languages have one directory each: `go`, `python`, `rust`, `java` and `csharp`. The Files
+column counts only source files with these endings.
 
 ## How a label is counted
 
@@ -42,6 +36,13 @@ A label is a line that a careful reviewer would call a use of cryptography, wher
 tool covers that use. Run `pqc-anything scan --list-rules` to see the rules. A type in a function
 signature, such as a parameter of type `rsa.PublicKey`, is labelled too, because the rules cover
 references as well as calls.
+
+Every finding that a rule reports from a library name on the line is labelled. Some lines name two
+library items, such as `ring`'s `UnparsedPublicKey` and its `RSA_PKCS1_2048_8192_SHA256`
+parameters, so two rules report the line and both are labelled. A finding of the text screen (an
+algorithm name in a string, such as `'RS256'`) is labelled only when no rule reports that use: a
+JWT `algorithm` string is labelled, but the `case "RS256":` before a labelled
+`Signature.getInstance` call is not. A name in an error message is not labelled.
 
 A label is found when `scan` reports a finding with the same file, line and rule. Recall is the
 number of labels found divided by the number of labels.
@@ -59,10 +60,10 @@ number of labels found divided by the number of labels.
 | C# | `csharp` | 6 | 29 | 29 | 100.0% | 0 |
 | Total |  | 34 | 258 | 257 | 99.6% | 12 |
 
-The table was computed on 2026-12-04, on the tree that follows commit 896f2a4. The test
-`recall_on_the_labelled_corpus` in `tests/cli_languages.rs` computes every row again and fails when
-a row here is different. So on any commit where the tests pass, this table is current. The test
-also fails when total recall is below 95%. To see each miss and each unlabelled finding, run:
+The test `recall_on_the_labelled_corpus` in `tests/cli_languages.rs` computes the table again on
+every run. It fails when the table here has a row that differs, a row too many or a row too few,
+and when total recall is below 95%. So the table matches the code it is committed with. To see
+each miss and each unlabelled finding, run:
 
     cargo test recall -- --nocapture
 
@@ -70,8 +71,8 @@ also fails when total recall is below 95%. To see each miss and each unlabelled 
 
 Recall counts only the uses that were labelled. It says nothing about these:
 
-- **Precision.** A finding with no label is not counted in recall. The last column counts these
-  findings: 12 in the corpus. Each one is listed under "Unlabelled findings" below.
+- **Precision.** A finding with no label is not counted in recall. The last column of the table
+  counts these findings. They are listed under "Unlabelled findings" below.
 - **Uses that no rule covers.** A line that uses cryptography in a way no rule covers has no
   label. These lines are listed under "Known limits" below.
 - **Code from elsewhere.** The corpus was written by the people who also fixed the misses it
@@ -106,12 +107,19 @@ These lines use cryptography, but no rule covers the use, so they have no label.
 - Rust `rustls` settings: `rust/tls_setup.rs` lines 16 and 33 (`kx_groups`) and 20. No rule reads
   `rustls` settings in Rust source. The `rustls` version in `Cargo.toml` is read, but the corpus has
   no manifest. Lines 16 and 33 are also inside a `vec!` macro, which the Rust reader does not read.
+- Calls and types that no rule names, next to a labelled use of the same key: Go
+  `x509.ParsePKCS1PrivateKey` (`go/token_signer.go` line 31), `ek.Encapsulate`, `sk.Sign` and
+  `mldsa.GenerateKey` with a parameter set held in a variable (`go/pq_exchange.go` lines 51, 63
+  and 67; the parameter set is labelled on line 62), Python `load_pem_private_key` and
+  `jwt.encode(algorithm=ALGORITHM)` (`python/jwt_helper.py` lines 19 and 27; the constant is
+  labelled on line 12), and the Rust `DecapsulationKey` type (`rust/pq_exchange.rs` lines 12 and
+  23).
 - AES-256 is the target for stored data, so no rule reports it: `python/kem_service.py` lines 40
   and 42, `javascript/hashing.mjs` line 38, `rust/hashes.rs` line 34.
 
 ## Unlabelled findings
 
-These findings have no label. Each one is counted in the last column of the table.
+These findings have no label. They are counted in the last column of the table.
 
 - `javascript/keygen.js` line 18: `screen-P-256`. The text screen reads `'P-256'` in the options
   of a call that a rule already reports on the same line.
@@ -120,6 +128,7 @@ These findings have no label. Each one is counted in the last column of the tabl
 - `rust/pq_exchange.rs` line 4: `rust-aws-lc-kem`. The `use` line brings `DecapsulationKey`,
   which no rule names, so the import is reported although lines 18 and 24 already report ML-KEM
   from the same module.
-- `java/JwtSigner.java` lines 34, 36, 38, 40 and 43, `java/LegacyPayloadCipher.java` lines 23
-  and 29, and `c/pq_channel.cpp` line 43: an algorithm name in a string that no rule reads. The
+- `java/JwtSigner.java` lines 34, 36, 38, 40 and 43, and `java/LegacyPayloadCipher.java` lines
+  23 and 29: an algorithm name in a string, where the `getInstance` call next to it reports the
+  same use and is labelled. `c/pq_channel.cpp` line 43: an algorithm name in an error message. The
   [corpus README](../tests/fixtures/corpus/README.md) explains each one.
