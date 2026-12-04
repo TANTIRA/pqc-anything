@@ -87,6 +87,14 @@ fn fixture(edge: &[String], store: &[String]) -> TempDir {
             "from cryptography.hazmat.primitives.asymmetric import ec\n\ndef key():\n    return ec.generate_private_key(ec.SECP256R1())\n".into(),
         ),
         (
+            "edge/kem.py",
+            "from cryptography.hazmat.primitives.asymmetric import mlkem\n\ndef key():\n    return mlkem.MLKEM768PrivateKey.generate()\n".into(),
+        ),
+        (
+            "own/pq.py",
+            "from cryptography.hazmat.primitives.asymmetric import mldsa\n\ndef key():\n    return mldsa.MLDSA65PrivateKey.generate()\n".into(),
+        ),
+        (
             "own/sign.go",
             "package main\n\nimport \"crypto/ecdsa\"\n\nfunc Sign(k *ecdsa.PrivateKey, h []byte) ([]byte, error) {\n\treturn ecdsa.SignASN1(nil, k, h)\n}\n".into(),
         ),
@@ -261,6 +269,7 @@ fn probe_on_row_3_lists_which_endpoints_use_a_pqc_group() {
     assert_eq!(rows[0]["group"], "X25519MLKEM768");
     assert_eq!(rows[0]["pqc"], true);
     assert_eq!(rows[1]["endpoint"], classical.as_str());
+    assert_eq!(rows[1]["group"], "x25519");
     assert_eq!(rows[1]["pqc"], false);
 }
 
@@ -347,4 +356,56 @@ fn plan_writes_nothing() {
         assert_eq!(bin(d.path(), "plan", &args).status.code(), Some(0));
     }
     assert_eq!(snapshot(d.path()), before);
+}
+
+const NO_CHANGE: &str = "already post-quantum: nothing to migrate";
+
+#[test]
+fn a_finding_that_is_already_post_quantum_needs_no_change() {
+    let d = fixture(&[], &[]);
+    let p = d.path();
+    for (rule, path) in [
+        ("python-mlkem-768", "edge/kem.py"),
+        ("python-mldsa-65", "own/pq.py"),
+    ] {
+        let id = id_of(p, rule, path);
+        let a = plan(p, &id, &[]);
+        assert_eq!(a["row"], 0, "{a:#}");
+        assert_eq!(a["eligibility"], "no-change", "{a:#}");
+        assert_eq!(strings(&a["steps"]), [NO_CHANGE], "{a:#}");
+        assert!(a["raise"].is_null() && a["stage"].is_null(), "{a:#}");
+        for k in ["do_not_touch", "blocked_on", "questions", "libraries"] {
+            assert!(strings(&a[k]).is_empty(), "{k}: {a:#}");
+        }
+        let o = bin(p, "plan", &[&id]);
+        let t = stdout(&o);
+        assert!(
+            t.contains("row 0") && t.contains("no-change") && t.contains(NO_CHANGE),
+            "{t}"
+        );
+    }
+}
+
+#[test]
+fn probe_on_a_post_quantum_finding_contacts_nothing() {
+    let l = quiet_listener();
+    let d = fixture(&[l.local_addr().unwrap().to_string()], &[]);
+    write_ca(
+        d.path(),
+        &pki(&PKCS_ECDSA_P256_SHA256, &PKCS_ECDSA_P256_SHA256),
+    );
+    let a = plan(
+        d.path(),
+        &id_of(d.path(), "python-mlkem-768", "edge/kem.py"),
+        &["--probe"],
+    );
+    assert_eq!(
+        a["probe_note"],
+        "--probe applies to key exchange in an asset that is not persisted"
+    );
+    assert!(a["probe"].is_null(), "{a:#}");
+    assert!(
+        !connected(&l),
+        "plan --probe connected for a post-quantum finding"
+    );
 }

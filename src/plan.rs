@@ -11,6 +11,8 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Eligibility {
+    /// Already post-quantum: row 0, before the table (the coordinator's ruling on review I1).
+    NoChange,
     NeedsClassification,
     Agent,
     AgentSideBySide,
@@ -129,6 +131,19 @@ pub fn plan(f: &Finding, control: &Control, rules: &RuleSet) -> Advice {
             to: Posture::PqPreferred,
         })
     };
+    // The scan's own test for a PQC use: the kind, and the ontology at the asset's minimum.
+    let min = control.min_category_for(asset);
+    if f.kind == Kind::PqcUse
+        && f.algorithm
+            .as_deref()
+            .is_some_and(|n| control.ontology.counts_as_pqc(n, &control.policy, min))
+    {
+        a.row = 0;
+        a.eligibility = Eligibility::NoChange;
+        a.stage = None;
+        a.steps = lines(&["already post-quantum: nothing to migrate"]);
+        return a;
+    }
     let Some(asset) = asset else {
         a.row = 1;
         a.eligibility = Eligibility::NeedsClassification;
@@ -174,7 +189,6 @@ pub fn plan(f: &Finding, control: &Control, rules: &RuleSet) -> Advice {
     } else if f.primitive == Primitive::Signature && asset.counterparty == Counterparty::SelfOwned {
         a.row = 5;
         a.eligibility = Eligibility::AgentSideBySide;
-        let min = control.min_category_for(Some(asset));
         let ml_dsa = control
             .ontology
             .algorithms()
