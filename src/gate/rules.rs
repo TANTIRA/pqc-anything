@@ -627,6 +627,15 @@ pub fn capability_removed(b: &Finding) -> String {
     format!("capability {} removed: {}", b.matched, at(b))
 }
 
+/// A13's text for a new PQC use whose library the tool does not identify.
+pub fn pqc_unidentified(h: &Finding) -> String {
+    format!(
+        "new PQC use {}: library not identified by the tool: {}",
+        alg(h),
+        at(h)
+    )
+}
+
 fn a5(f: &Facts, ps: &Pairs) -> Vec<Reason> {
     let mut out = vec![];
     for h in ps.iter().filter_map(|p| added(p)) {
@@ -868,11 +877,7 @@ fn a13(f: &Facts, ps: &Pairs) -> Vec<Reason> {
             .is_some_and(|a| a.hybrid)
             && f.control.policy.hybrid == HybridSetting::Ask;
         let text = if unidentified {
-            format!(
-                "new PQC use {}: library not identified by the tool: {}",
-                alg(h),
-                at(h)
-            )
+            pqc_unidentified(h)
         } else if hybrid {
             format!(
                 "new hybrid use {} under the policy's hybrid setting ask: {}",

@@ -2,7 +2,7 @@
 //! after must see exactly the expected change.
 
 use crate::gate::matching::{Pair, State, word};
-use crate::gate::rules::{Code, Decision, Verdict, capability_removed};
+use crate::gate::rules::{Code, Decision, Verdict, capability_removed, pqc_unidentified};
 use crate::model::Kind;
 
 /// What one fix must change.
@@ -21,19 +21,44 @@ pub struct Expected<'a> {
 /// is `unchanged` or an expected new PQC use. Otherwise the rejection: the decision's reasons as
 /// `<code> <text>`, then one line per unexpected pair. The lines are raw: the printer escapes.
 ///
-/// One `ask` is part of the fix: A4 sends every `removed` capability to a human, so when the
-/// target is expected `removed`, its own A4 reason is excused and the rest must still be empty.
+/// Two `ask` reasons are part of the fix. A4 sends every `removed` capability to a human, so when
+/// the target is expected `removed`, its own A4 reason is excused. A13 sends a new PQC use from
+/// source to a human because the tool names no library for it, so the A13 reason of each new use
+/// the fix added, from the target's own rule, is excused. The rest must still be empty.
 pub fn accept(e: &Expected, pairs: &[Pair], d: &Decision) -> Result<(), Vec<String>> {
     let is_target = |p: &Pair| p.base.iter().chain(&p.head).any(|f| f.id == e.target);
+    let added_by_fix = |p: &Pair| {
+        p.state == State::New
+            && p.head.as_ref().is_some_and(|h| {
+                h.kind == Kind::PqcUse
+                    && h.path == e.path
+                    && e.adds.is_some()
+                    && h.algorithm.as_deref() == e.adds
+            })
+    };
     let excused = pairs
         .iter()
         .filter(|p| e.state == State::Gone && p.state == State::Gone && is_target(p))
         .filter_map(|p| p.base.as_ref())
         .map(capability_removed)
         .next();
+    let rule = pairs
+        .iter()
+        .find(|p| is_target(p))
+        .and_then(|p| p.base.as_ref().or(p.head.as_ref()))
+        .map(|f| f.rule.as_str());
+    let unidentified: Vec<String> = pairs
+        .iter()
+        .filter(|p| added_by_fix(p))
+        .filter_map(|p| p.head.as_ref())
+        .filter(|h| Some(h.rule.as_str()) == rule)
+        .map(pqc_unidentified)
+        .collect();
     let mut out = vec![];
     for r in &d.reasons {
-        if r.code == Code::A4 && Some(&r.text) == excused.as_ref() {
+        if r.code == Code::A4 && Some(&r.text) == excused.as_ref()
+            || r.code == Code::A13 && unidentified.contains(&r.text)
+        {
             continue;
         }
         let lines = if r.lines.is_empty() {
@@ -52,15 +77,7 @@ pub fn accept(e: &Expected, pairs: &[Pair], d: &Decision) -> Result<(), Vec<Stri
             seen = true;
             p.state == e.state
         } else {
-            let h = p.head.as_ref();
-            p.state == State::Same
-                || p.state == State::New
-                    && h.is_some_and(|h| {
-                        h.kind == Kind::PqcUse
-                            && h.path == e.path
-                            && e.adds.is_some()
-                            && h.algorithm.as_deref() == e.adds
-                    })
+            p.state == State::Same || added_by_fix(p)
         };
         if !ok {
             let f = p

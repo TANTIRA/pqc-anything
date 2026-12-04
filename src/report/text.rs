@@ -585,6 +585,53 @@ pub fn render_plan(r: &crate::plan::Report) -> String {
     s
 }
 
+/// The `fix` messages for stderr; the patch itself goes to stdout. Every line through `escape`.
+pub fn render_fix(r: &crate::fix::FixReport) -> String {
+    use crate::fix::FixState;
+    use crate::gate::rules::Verdict;
+    let mut s = String::new();
+    let line = |s: &mut String, l: &str| {
+        s.push_str(&escape(l));
+        s.push('\n');
+    };
+    match r.state {
+        FixState::NothingToFix => r.reasons.iter().for_each(|l| line(&mut s, l)),
+        FixState::Rejected => {
+            s += "fix rejected: nothing written\n";
+            r.reasons.iter().for_each(|l| line(&mut s, l));
+        }
+        FixState::Changed => {
+            let adds = r
+                .adds
+                .as_ref()
+                .map_or(String::new(), |g| format!(" adds {g}"));
+            let head = format!(
+                "fix {}: {} {}:{}{adds}",
+                r.id,
+                crate::fix::codemods::name(r.codemod),
+                r.path,
+                r.line
+            );
+            line(&mut s, &head);
+            r.warnings.iter().for_each(|l| line(&mut s, l));
+            s += match (r.verdict, &r.adds) {
+                (Some(Verdict::Allow), _) => "judged as check judges a change: allow\n",
+                (_, None) => {
+                    "judged as check judges a change: ask (the removed finding needs a human at the gate)\n"
+                }
+                (_, Some(_)) => {
+                    "judged as check judges a change: ask (the new PQC use needs a human at the gate)\n"
+                }
+            };
+            line(&mut s, r.partial);
+            if let Some(w) = &r.written {
+                line(&mut s, &format!("written {w}"));
+            }
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::escape;

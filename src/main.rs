@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use pqc_anything::config::is_date;
+use pqc_anything::fix::{self, Target};
 use pqc_anything::probe::list::{ListInput, endpoints};
 use pqc_anything::probe::{self, check};
 use pqc_anything::record::today;
@@ -154,6 +155,27 @@ enum Cmd {
         #[arg(long)]
         probe: bool,
     },
+    /// Apply one additive codemod to one finding, judged as `check` judges a change before any write.
+    Fix {
+        /// The finding id, as `scan` prints it.
+        #[arg(value_name = "ID")]
+        id: String,
+        /// The tree to scan: a git working tree or any directory.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// A config.yaml kept outside the tree.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+        /// The date the scan is for, YYYY-MM-DD (default: today, UTC).
+        #[arg(long, value_name = "DATE")]
+        as_of: Option<String>,
+        /// Edit the working tree instead of printing the patch.
+        #[arg(long, conflicts_with = "out")]
+        write: bool,
+        /// Write the patch to FILE, which must lie outside the tree, instead of stdout.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
     /// Serve the scan, probe, plan, check and gate tools over MCP on stdin and stdout.
     Mcp {
         /// The repository the tool scans (default: the directory the server starts in).
@@ -306,6 +328,25 @@ fn run_plan(
     Ok(ExitCode::SUCCESS)
 }
 
+/// `fix`: the patch goes to stdout only with no `--write` and no `--out`; messages go to stderr.
+fn run_fix(
+    id: &str,
+    path: &Path,
+    config: Option<&Path>,
+    as_of: Option<String>,
+    target: Target,
+) -> Result<ExitCode> {
+    let as_of = as_of_or_today(as_of)?;
+    let tree = open_dir(path)?;
+    let control = load_checked_control(tree.as_ref(), config)?;
+    let r = fix::fix(path, tree.as_ref(), &control, id, &as_of, &target)?;
+    if matches!(target, Target::Patch) {
+        emit(&mut std::io::stdout(), &r.patch)?;
+    }
+    emit(&mut std::io::stderr(), &text::render_fix(&r))?;
+    Ok(ExitCode::from(r.exit()))
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     if let Cmd::Mcp { root } = &cli.command {
         pqc_anything::mcp::serve(root, std::io::stdin().lock(), std::io::stdout().lock())?;
@@ -363,6 +404,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
     } = cli.command
     {
         return run_plan(&id, &path, config.as_deref(), as_of, as_json, with_probe);
+    }
+    if let Cmd::Fix {
+        id,
+        path,
+        config,
+        as_of,
+        write,
+        out,
+    } = cli.command
+    {
+        let target = match (write, out) {
+            (true, _) => Target::WorkingTree,
+            (false, Some(file)) => Target::File(file),
+            (false, None) => Target::Patch,
+        };
+        return run_fix(&id, &path, config.as_deref(), as_of, target);
     }
     if let Cmd::Pcap { file, json, cbom } = &cli.command {
         return run_pcap(file, *json, cbom.as_deref());
@@ -433,7 +490,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         list_rules,
     } = cli.command
     else {
-        unreachable!("`gate`, `check`, `mcp`, `pcap`, `plan` and `probe` returned above")
+        unreachable!("`gate`, `check`, `mcp`, `fix`, `pcap`, `plan` and `probe` returned above")
     };
     let as_of = as_of_or_today(as_of)?;
     let tree = match &commit {

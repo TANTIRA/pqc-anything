@@ -4,8 +4,8 @@ use pqc_anything::config::load_control;
 use pqc_anything::fix::judge::{Expected, accept};
 use pqc_anything::gate::check_trees;
 use pqc_anything::gate::matching::{Pair, State};
-use pqc_anything::gate::rules::{Code, Decision, Reason, Verdict};
-use pqc_anything::model::Kind;
+use pqc_anything::gate::rules::{Code, Decision, Reason, Verdict, pqc_unidentified};
+use pqc_anything::model::{Kind, finding_id};
 use pqc_anything::tree::{Entry, EntryKind, Tree, overlay};
 
 const AS_OF: &str = "2026-12-04";
@@ -215,6 +215,60 @@ fn an_ask_with_a_perfect_pair_set_is_rejected_with_its_reasons() {
     };
     let lines = accept(&groups(&target_id(&b, "tls-groups")), &pairs, &d).unwrap_err();
     assert_eq!(lines, ["A11 chooses_in file changed: deploy/nginx.conf"]);
+}
+
+/// A new group in Go source gets A13 (the tool names no library): the fix's own A13 is excused,
+/// and no other.
+#[test]
+fn only_the_a13_of_the_use_the_fix_added_is_excused() {
+    let go = |list: &str| {
+        format!(
+            "package main\n\nimport \"crypto/tls\"\n\nvar C = &tls.Config{{CurvePreferences: []tls.CurveID{{{list}}}}}\n"
+        )
+    };
+    let b = Mem::new(&[
+        (
+            ".pqc-anything/config.yaml",
+            "assets:\n  - name: web\n    paths: [\"**\"]\n",
+        ),
+        (GO, &go("tls.X25519")),
+    ]);
+    let h = overlay(&b, GO, go("tls.X25519MLKEM768, tls.X25519").into());
+    let (pairs, d) = judge(&b, &h);
+    assert_eq!(d.verdict, Verdict::Ask);
+    assert_eq!(d.reasons.len(), 1, "{:?}", d.reasons);
+    assert_eq!(d.reasons[0].code, Code::A13);
+    let id = target_id(&b, "tls-groups");
+    let e = Expected {
+        target: &id,
+        state: State::Raised,
+        path: GO,
+        adds: Some("X25519MLKEM768"),
+    };
+    assert_eq!(accept(&e, &pairs, &d), Ok(()));
+
+    // The same reason for a use from another rule (so another id) is not the fix's.
+    let mut other = pairs
+        .iter()
+        .find_map(|p| p.head.clone().filter(|h| h.kind == Kind::PqcUse))
+        .unwrap();
+    other.rule = "mine-pqc".into();
+    other.id = finding_id(&other.rule, &other.path, None, &other.matched, 0);
+    let mut d2 = d.clone();
+    d2.reasons[0].text = pqc_unidentified(&other);
+    let lines = accept(&e, &pairs, &d2).unwrap_err();
+    assert!(
+        lines[0].starts_with("A13 new PQC use X25519MLKEM768"),
+        "{lines:?}"
+    );
+
+    // A fix that says it adds another group excuses nothing.
+    let mlkem = Expected {
+        adds: Some("MLKEM1024"),
+        ..e
+    };
+    let lines = accept(&mlkem, &pairs, &d).unwrap_err();
+    assert!(lines[0].starts_with("A13 "), "{lines:?}");
 }
 
 #[test]

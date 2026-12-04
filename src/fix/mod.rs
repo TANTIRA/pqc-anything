@@ -7,6 +7,7 @@ pub mod judge;
 use crate::config::{Control, is_loaded_control};
 use crate::gate::check_trees;
 use crate::gate::matching::State;
+use crate::gate::rules::Verdict;
 use crate::model::{Finding, PathClass};
 use crate::plan::{Eligibility, plan};
 use crate::report::cbom::check_output_target;
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 pub const PARTIAL: &str = "partial: no witness ran; only gate gives a verdict";
 const GATE_ASKS: &str =
     "the finding is removed by this fix: gate still asks a human to approve a removed capability";
+const GATE_ASKS_LIBRARY: &str = "the tool names no library for the new PQC use in source: gate still asks a human to approve it";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -46,6 +48,8 @@ pub struct FixReport {
     /// The rejection lines, or why there is nothing to fix. Raw text: the printer escapes.
     pub reasons: Vec<String>,
     pub warnings: Vec<String>,
+    /// The judgment's verdict when `Changed`: `allow`, or `ask` for a reason the judgment excused.
+    pub verdict: Option<Verdict>,
     pub written: Option<String>,
     pub partial: &'static str,
 }
@@ -155,6 +159,7 @@ pub fn fix_with(
         patch: String::new(),
         reasons: vec![],
         warnings: vec![],
+        verdict: None,
         written: None,
         partial: PARTIAL,
     };
@@ -189,9 +194,12 @@ pub fn fix_with(
         return Ok(report);
     }
     report.state = FixState::Changed;
+    report.verdict = Some(decision.verdict);
     report.warnings.extend(warning(c).map(str::to_string));
     if expected.state == State::Gone {
         report.warnings.push(GATE_ASKS.to_string());
+    } else if decision.verdict != Verdict::Allow {
+        report.warnings.push(GATE_ASKS_LIBRARY.to_string());
     }
     report.patch = diff::unified(&f.path, text, &after);
     match (target, out) {
