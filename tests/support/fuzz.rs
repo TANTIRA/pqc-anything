@@ -74,10 +74,11 @@ pub fn nested(open: &str, close: &str, depth: usize) -> String {
     [open.repeat(depth), close.repeat(depth)].concat()
 }
 
-/// The input as hex, or its length and first bytes when it is too long to print whole.
+/// The input as hex. An input over 16 KiB (a 70 000-byte insertion) shows its length and first
+/// 256 bytes; the seed and mutation index in the panic message reproduce it.
 pub fn hex(b: &[u8]) -> String {
     let h = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-    if b.len() <= 4096 {
+    if b.len() <= 16 * 1024 {
         h(b)
     } else {
         format!("({} bytes) {}...", b.len(), h(&b[..256]))
@@ -91,20 +92,25 @@ pub fn call(name: &str, what: &str, input: &[u8], f: &dyn Fn(&[u8])) {
     }
 }
 
-/// Every prefix, 500 flips and 100 insertions of each seed (decision 10).
+/// Every prefix, 500 flips and 100 insertions of one seed of any size (decision 10).
+pub fn mutate(name: &str, rng: &mut Rng, seed: &[u8], f: &dyn Fn(&[u8])) {
+    for (i, p) in prefixes(seed).enumerate() {
+        call(name, &format!("prefix {i}"), p, f);
+    }
+    for (i, m) in flips(seed, rng, 500).enumerate() {
+        call(name, &format!("flip {i}"), &m, f);
+    }
+    for (i, m) in insertions(seed, rng, 100).enumerate() {
+        call(name, &format!("insertion {i}"), &m, f);
+    }
+}
+
+/// `mutate` on each seed; a seed is at most 4 KiB, so the prefixes stay cheap.
 pub fn run(name: &str, rng_seed: u64, seeds: &[Vec<u8>], f: &dyn Fn(&[u8])) {
     let mut rng = Rng(rng_seed);
     for (s, seed) in seeds.iter().enumerate() {
         assert!(seed.len() <= 4096, "{name}: seed {s} is over 4 KiB");
-        for (i, p) in prefixes(seed).enumerate() {
-            call(name, &format!("seed {s} prefix {i}"), p, f);
-        }
-        for (i, m) in flips(seed, &mut rng, 500).enumerate() {
-            call(name, &format!("seed {s} flip {i}"), &m, f);
-        }
-        for (i, m) in insertions(seed, &mut rng, 100).enumerate() {
-            call(name, &format!("seed {s} insertion {i}"), &m, f);
-        }
+        mutate(&format!("{name} seed {s}"), &mut rng, seed, f);
     }
 }
 

@@ -28,8 +28,9 @@ use pqc_anything::scan::terraform::terraform_findings;
 use pqc_anything::scan::{Outcome, load_checked_control, scan};
 use pqc_anything::tree::{Entry, EntryKind, Tree};
 use rustls::crypto::aws_lc_rs::kx_group;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use support::fuzz::{Rng, call, deep, flips, insertions, nested, prefixes, run};
+use support::fuzz::{Rng, call, deep, flips, hex, insertions, mutate, nested, prefixes, run};
 use support::pcap::*;
 use support::repo::Repo;
 
@@ -50,7 +51,11 @@ fn capped(bytes: Vec<u8>, max: usize) -> Vec<u8> {
     if bytes.len() <= max {
         return bytes;
     }
-    let end = bytes[..max].iter().rposition(|&b| b == b'\n').unwrap() + 1;
+    let end = bytes[..max]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .expect("a seed over the cap has a line break before it")
+        + 1;
     bytes[..end].to_vec()
 }
 
@@ -185,21 +190,27 @@ fn tls_handshake_never_panics() {
     let (c12, s12) = tls12_ecdhe_p256_config();
     let (c12, s12) = handshake(c12, s12, "example.test");
     let dhe = rec(22, &dhe_messages().concat());
-    let check = |c: &[u8], s: &[u8]| {
+    // A mutated client stream may hold no ClientHello; a whole client stream always does.
+    let client = |c: &[u8], s: &[u8]| {
         if let Some(h) = read_tls(c, s) {
             check_reasons(&h);
         }
     };
-    for (c, s) in [(&c, &s), (&c12, &s12), (&c, &dhe)] {
-        for (i, p) in prefixes(c).enumerate() {
-            call("tls client", &format!("prefix {i}"), p, &|b| check(b, s));
-        }
-        for (i, p) in prefixes(s).enumerate() {
-            call("tls server", &format!("prefix {i}"), p, &|b| check(c, b));
-        }
-    }
-    // Flips in both streams at once.
+    let server = |c: &[u8], s: &[u8]| check_reasons(&read_tls(c, s).expect("a ClientHello"));
+    // Every prefix, 500 flips and 100 insertions of each of the five streams, against its
+    // partner. The server flights hold certificates, so they are over 4 KiB.
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for (name, c, s) in [
+        ("tls 1.3", &c, &s),
+        ("tls 1.2 ecdhe", &c12, &s12),
+        ("tls 1.2 dhe", &c, &dhe),
+    ] {
+        if name != "tls 1.2 dhe" {
+            mutate(&format!("{name} client"), &mut rng, c, &|b| client(b, s));
+        }
+        mutate(&format!("{name} server"), &mut rng, s, &|b| server(c, b));
+    }
+    // Flips in both streams at once (moved from pcap_tls.rs).
     for n in 0..1000 {
         let (mut c, mut s) = (c.clone(), if n % 2 == 0 { s.clone() } else { dhe.clone() });
         for _ in 0..1 + rng.below(4) {
@@ -207,19 +218,13 @@ fn tls_handshake_never_panics() {
             let at = rng.below(target.len());
             target[at] ^= (rng.below(255) + 1) as u8;
         }
-        call("tls flips", &format!("flip {n}, client"), &c, &|b| {
-            check(b, &s)
-        });
-    }
-    for (i, m) in insertions(&c, &mut rng, 100).enumerate() {
-        call("tls client", &format!("insertion {i}"), &m, &|b| {
-            check(b, &s)
-        });
-    }
-    for (i, m) in insertions(&s, &mut rng, 100).enumerate() {
-        call("tls server", &format!("insertion {i}"), &m, &|b| {
-            check(&c, b)
-        });
+        if catch_unwind(AssertUnwindSafe(|| client(&c, &s))).is_err() {
+            panic!(
+                "tls flips: panic on flip {n}, client hex: {}, server hex: {}",
+                hex(&c),
+                hex(&s)
+            );
+        }
     }
     let h = read_tls(&c, b"\x16\x03\x03\x00\x02\x02\x00").expect("a ClientHello");
     assert!(h.group.is_none() && !h.not_assessed.is_empty(), "{h:?}");
@@ -345,7 +350,7 @@ fn config_never_panics() {
 }
 
 #[test]
-fn rules_never_panic() {
+fn rules_never_panics() {
     let ont = Ontology::embedded();
     // A block-style and a flow-style rule file, cut to 2 KiB: the loader takes about a
     // millisecond a call, and 4 KiB seeds of all seven files would take minutes.
@@ -402,10 +407,10 @@ fn cert_never_panics() {
 }
 
 #[test]
-fn deps_never_panic() {
+fn deps_never_panics() {
     let cases: Vec<(&str, Vec<u8>)> = vec![
         ("go.mod", fixture("tests/fixtures/mixed/go.mod")),
-        ("Cargo.toml", fixture("Cargo.toml")),
+        ("Cargo.toml", fixture("tests/fixtures/fuzz/Cargo.toml.txt")),
         ("package.json", fixture("tests/fixtures/mixed/package.json")),
         (
             "pyproject.toml",
@@ -488,7 +493,7 @@ fn stack_never_panics() {
     let cases: Vec<(&str, Vec<u8>)> = vec![
         ("go.mod", fixture("tests/fixtures/mixed/go.mod")),
         ("package.json", fixture("tests/fixtures/mixed/package.json")),
-        ("Cargo.toml", fixture("Cargo.toml")),
+        ("Cargo.toml", fixture("tests/fixtures/fuzz/Cargo.toml.txt")),
         (
             ".nvmrc",
             fixture("tests/fixtures/fix/node-ecdh-curve/before/.nvmrc"),
@@ -559,8 +564,11 @@ fn typescript_never_panics() {
 
 #[test]
 fn rust_never_panics() {
-    // No Rust fixture exists; this crate's own sources stand in.
-    let p = ["src/report/json.rs", "src/fix/judge.rs"];
+    // Fixed copies of two of this crate's sources, so the seed does not move with the code.
+    let p = [
+        "tests/fixtures/fuzz/json.rs.txt",
+        "tests/fixtures/fuzz/judge.rs.txt",
+    ];
     extractor(Lang::Rust, 74, &p, "fn f( {");
 }
 
@@ -716,14 +724,25 @@ fn approved_by_never_panics() {
     given.extend(flips(&seed, &mut rng, 500).map(|b| text(&b)));
     given.extend(insertions(&seed, &mut rng, 100).map(|b| text(&b)));
     given.push("alice".to_string());
-    let rep = gate(&Options {
-        repo: r.dir.path().to_path_buf(),
-        base: Some(base),
-        head: None,
-        as_of: AS_OF.to_string(),
-        approvals: given,
-        witnesses: false,
-    });
+    let judge = |approvals: Vec<String>| {
+        gate(&Options {
+            repo: r.dir.path().to_path_buf(),
+            base: Some(base.clone()),
+            head: None,
+            as_of: AS_OF.to_string(),
+            approvals,
+            witnesses: false,
+        })
+    };
+    let Ok(rep) = catch_unwind(AssertUnwindSafe(|| judge(given.clone()))) else {
+        // One run per value, to name the value that panics.
+        for (i, g) in given.iter().enumerate() {
+            call("approved_by", &format!("value {i}"), g.as_bytes(), &|b| {
+                judge(vec![text(b)]);
+            });
+        }
+        panic!("approved_by: gate panicked on the whole list, but on no single value");
+    };
     assert_eq!(rep.approved_by.len(), 1, "{:?}", rep.approved_by);
     let (_, why) = rep
         .approvals_ignored
@@ -735,7 +754,7 @@ fn approved_by_never_panics() {
 
 /// Each codemod on mutated source gives a patch or an error, never a panic.
 #[test]
-fn codemods_never_panic() {
+fn codemods_never_panics() {
     let cases = [
         ("nginx-groups", "deploy/nginx.conf"),
         ("nginx-protocols", "deploy/nginx.conf"),
@@ -783,4 +802,22 @@ fn codemods_never_panic() {
             fix(b);
         });
     }
+    // A group list with an empty entry cannot be read: the codemod refuses and makes no patch.
+    let bad = "server {\n    listen 443 ssl;\n    ssl_ecdh_curve X25519::P-256;\n}\n";
+    let tree = Mem::new(&[("deploy/nginx.conf", bad.as_bytes())]);
+    let r = scan(&tree, &control, AS_OF);
+    let cx = Context {
+        scan: &r,
+        ont: &control.ontology,
+        min_category: control.min_category,
+    };
+    let refused: Vec<Result<bool, String>> = r
+        .findings
+        .iter()
+        .filter_map(|f| codemod_for(f).map(|c| edit(c, f, bad, &cx).map(|e| e.is_some())))
+        .collect();
+    assert!(
+        !refused.is_empty() && refused.iter().all(Result::is_err),
+        "{refused:?}"
+    );
 }
