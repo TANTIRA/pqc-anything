@@ -622,3 +622,30 @@ fn the_right_insertion_at_another_offset_is_rejected() {
         rejected_everywhere(fixture, rule, &edit, NOT_THE_CODEMODS);
     }
 }
+
+/// A list that already offers a post-quantum group needs nothing, under `hybrid: ask` too: the
+/// hybrid rejection applies only when the codemod would really add a hybrid group.
+#[test]
+fn a_list_that_offers_a_pqc_group_needs_nothing_under_every_policy() {
+    for prepare in [&hybrid_ask as &dyn Fn(&Path), &|_: &Path| {}] {
+        let td = copy("nginx-groups");
+        prepare(td.path());
+        let conf = td.path().join(NGINX);
+        let text = std::fs::read_to_string(&conf).unwrap();
+        std::fs::write(
+            &conf,
+            text.replace("\"X25519:prime256v1\"", "MLKEM1024:X25519"),
+        )
+        .unwrap();
+        let id = id_of(td.path(), "tls-groups");
+        let old = files(td.path());
+        let r = run(td.path(), &id, &Target::WorkingTree).unwrap();
+        assert_eq!(r.state, FixState::NothingToFix, "{:?}", r.reasons);
+        assert_eq!(r.exit(), 0);
+        assert_eq!(
+            r.reasons,
+            ["nothing to fix: the list already offers MLKEM1024"]
+        );
+        assert_eq!(files(td.path()), old);
+    }
+}

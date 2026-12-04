@@ -163,9 +163,17 @@ pub fn fix_with(
         written: None,
         partial: PARTIAL,
     };
+    // The shipped codemod's own edit decides, whatever edit function was passed.
+    let own = codemods::edit(c, f, text, &cx);
     // Decision 2 leaves the hybrid setting to the judgment; under `ask` a human adds a hybrid
-    // group, whatever the codemod or the edit function would do.
-    if let Some((_, name)) = group_for(c, cx.ont, cx.min_category)
+    // group. A list that needs nothing is not an addition; a codemod that refuses would still
+    // add the group its policy picks, so the human's decision comes first.
+    let adds = match &own {
+        Ok(Some(o)) => o.adds.as_deref(),
+        Ok(None) => None,
+        Err(_) => group_for(c, cx.ont, cx.min_category).map(|(_, name)| name),
+    };
+    if let Some(name) = adds
         && cx.ont.algorithm(name).is_some_and(|a| a.hybrid)
         && control.policy.hybrid == HybridSetting::Ask
     {
@@ -200,7 +208,7 @@ pub fn fix_with(
         adds: e.adds.as_deref(),
     };
     report.adds = e.adds.clone();
-    let mut lines: Vec<String> = not_the_codemods(c, f, text, &cx, &e).into_iter().collect();
+    let mut lines: Vec<String> = not_the_codemods(c, &own, &e).into_iter().collect();
     lines.extend(
         judge::accept(&expected, &pairs, &decision)
             .err()
@@ -239,8 +247,7 @@ pub fn fix_with(
 /// `None` when `e` is the edit the shipped codemod `c` makes for `f` in `text`: the same offset,
 /// text and group. So the codemod's own placement is the only one accepted, whatever function
 /// made `e`. Otherwise the rejection line.
-fn not_the_codemods(c: Codemod, f: &Finding, text: &str, cx: &Context, e: &Edit) -> Option<String> {
-    let own = codemods::edit(c, f, text, cx);
+fn not_the_codemods(c: Codemod, own: &Result<Option<Edit>, String>, e: &Edit) -> Option<String> {
     (own.as_ref().ok().and_then(Option::as_ref) != Some(e)).then(|| {
         format!(
             "the edit is not the one {} makes: it inserts {:?} at byte {}",

@@ -128,7 +128,9 @@ Every result is marked `untrusted`, with a note: the paths, matched text,
 reasons and network texts in it come from the repository or the network.
 The agent must treat them as data, not as instructions. A `gate` on a
 working tree that is not clean returns an `error` report with reason E2.
-A `fix` that is rejected or refused is also a result, with the reasons.
+A `fix` that is rejected is a normal result, with the reasons. A `fix` that
+is refused is an error result whose `refused` message says why; it is marked
+`untrusted` too, because the message can name a path from the repository.
 
 ## Scan a repository
 
@@ -195,12 +197,12 @@ There are five codemods:
 | `nginx-groups` | `ssl_ecdh_curve`, or `ssl_conf_command Groups` or `Curves`, in an nginx file | `X25519MLKEM768:` at the start of the list |
 | `nginx-protocols` | `ssl_protocols` without `TLSv1.3` in an nginx file | ` TLSv1.3` after the last protocol |
 | `sshd-kex` | `KexAlgorithms` in an sshd file | `mlkem768x25519-sha256,` at the start of the list |
-| `go-curve-preferences` | `CurvePreferences` in Go | `tls.X25519MLKEM768, ` before the first element |
+| `go-curve-preferences` | `CurvePreferences` in Go | `tls.X25519MLKEM768, ` before the first element, with the package name the first element uses (`tls` or an alias); when the first element starts its own line, `tls.X25519MLKEM768,` on a line of its own with the same indentation |
 | `node-ecdh-curve` | `ecdhCurve` in JavaScript or TypeScript | `X25519MLKEM768:` at the start of the string |
 
 When the policy's minimum category is higher, the nginx and Node codemods
-add `MLKEM1024` instead, and the sshd and Go codemods refuse. Line ends, indentation and the end of the file stay
-as they were.
+add `MLKEM1024` instead, and the sshd and Go codemods refuse. Line ends,
+indentation and the end of the file stay as they were.
 
 `fix` changes only a finding that `plan` lets an agent change, in a product
 path that no `protected` glob matches. It refuses, with exit 3, when:
@@ -215,14 +217,15 @@ path that no `protected` glob matches. It refuses, with exit 3, when:
 - the path is vendored, a control file, or reached through a symbolic link;
 - with `--write`, the file changed after `fix` read it.
 
-When the policy says `hybrid: ask`, adding a hybrid group such as
-X25519MLKEM768 is a human's decision, so `fix` rejects it with exit 1.
-
 A list that already offers a post-quantum group needs nothing:
 `fix` prints `nothing to fix: the list already offers X25519MLKEM768` and
-exits 0. So a second `fix` of the same id changes nothing. The exception is
+exits 0, under every policy. So a second `fix` of the same id changes nothing. The exception is
 `nginx-protocols`: its fix removes the finding, so a second run reports an
 unknown id.
+
+When the policy says `hybrid: ask`, adding a hybrid group such as
+X25519MLKEM768 is a human's decision. So when the codemod would add one,
+`fix` rejects it with exit 1.
 
 Each fix prints warnings where they apply:
 
@@ -230,8 +233,9 @@ Each fix prints warnings where they apply:
   OpenSSL, nginx or OpenSSH refuses a name it does not know, and `fix`
   cannot see the version on the server.
 - `nginx-protocols`: the finding is removed, so `gate` still asks a human.
-- Go and Node: the tool names no library for the new post-quantum use, so
-  `gate` still asks a human.
+- When the judgment says `ask` for a new post-quantum use: the tool names
+  no library for that use, so `gate` still asks a human. Today this is the
+  case for the Go and Node codemods.
 
 `fix` also prints the result of its judgment: `allow` for `nginx-groups`
 and `sshd-kex`, `ask` for the other three. This is not the verdict on your
@@ -245,8 +249,9 @@ run `gate`.
 | 1 | the judgment rejected the fix; nothing was written |
 | 3 | error: an unknown id, no codemod, a refusal, or a wrong option |
 
-An example on an sshd file. The diff is on stdout, the last four lines are
-on stderr:
+An example on the sshd file of the test fixture
+`tests/fixtures/fix/sshd-kex`. The diff is on stdout, the last four lines
+are on stderr:
 
 ```console
 $ pqc-anything fix ef2450498563
@@ -271,8 +276,9 @@ Not yet:
   removes a pin to an old TLS version;
 - code changes for stored formats and signature checks: the agent makes
   them by hand;
-- `fix --all`, and `--json` on the CLI (the MCP tool returns JSON);
-- `--write` on Windows.
+- `fix --all`, and `--json` on the CLI (the MCP tool returns JSON).
+
+`--write` is not tested on Windows.
 
 ## Gate a change
 
@@ -723,8 +729,10 @@ The exit codes are:
   (SLH-DSA, LMS and XMSS today), the tool says so and runs a command you
   supply instead, which counts for less than its own check.
 - **It edits your code only when you ask.** `fix --write` is the only
-  command that changes a file, and only after its judgment accepts the
-  edit. No MCP tool writes.
+  command that changes a file in the scanned tree, and only after its
+  judgment accepts the edit. Options such as `--out`, `--cbom` and
+  `--sarif` write only the files you name, outside the tree. No MCP tool
+  writes.
 
 ## Limits you should know
 
