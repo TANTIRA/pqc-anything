@@ -65,11 +65,12 @@ Use the label `scan-rule`.
 
 Source rules live in `data/rules/<language>.yaml`, one file per language.
 They are compiled into the binary. A rule names the symbols or imports it
-matches, its `kind` (`legacy-use`, `pqc-use` or `selection`), the algorithm
-and the primitive. The algorithm must be a name that `data/ontology.yaml`
-lists, or the rules don't load. Put the page where you confirmed the API in
-the comment at the top of the file. `go.yaml` explains how symbols,
-`key_size` and the argument matches are spelled.
+matches, its `kind` (`legacy-use`, `pqc-use` or `selection`) and the
+primitive, and usually the algorithm. An algorithm must be a name that
+`data/ontology.yaml` lists, or the rules don't load. Put the page where you
+confirmed the API in the comment at the top of the file.
+`data/rules/go.yaml` explains how symbols, `key_size` and the argument
+matches are spelled.
 
 Add a test in `src/scan/source.rs` that scans a few lines of code and checks
 the rule id, the algorithm and the line. Add a second one where the same
@@ -87,11 +88,42 @@ Use the label `ontology`.
 
 `data/ontology.yaml` lists the algorithms, the policies, the libraries that
 offer post-quantum algorithms (`libraries`) and the libraries that bring
-classical ones (`legacy_bearing`). Every entry names its source. A library
-entry has a `source` field with the URL. An algorithm entry gets its URL in
-the comment block above the list, next to the others. Write only what the
-source says. If you can't confirm a detail, leave it out and say so in the
-comment.
+classical ones (`legacy_bearing`).
+
+An algorithm entry needs `name`, `primitive` and `quantum_vulnerable`. The
+other fields are optional:
+
+- `aliases`: other spellings, such as a TLS group name or an SSH name.
+- `primitive`: one of `key-establishment`, `public-key-encryption`,
+  `signature`, `symmetric-cipher`, `hash` or `protocol`.
+- `standard`: the standard that defines it, such as `FIPS 203`.
+- `quantum_vulnerable`: `true` or `false`.
+- `category`: the NIST security category, from 1 to 5.
+- `oid`: the dotted OIDs of the key and of the signature algorithms.
+- `hybrid`: `true` when it joins a classical and a post-quantum algorithm.
+- `pre_standard`: `true` when no published standard defines it yet.
+- `weak`: `true` when it is broken or too small to rely on.
+- `screen_exact_case`: `true` when the name is also an ordinary word in
+  lower case, so the text screen matches it only as written.
+
+```yaml
+- {name: 'ML-KEM-768', aliases: ['MLKEM768'], primitive: key-establishment, standard: 'FIPS 203', quantum_vulnerable: false, category: 3}
+```
+
+A library entry, in `libraries` or `legacy_bearing`, needs `ecosystem`,
+`package` and `source`, the URL where you confirmed it. A `libraries` entry
+also lists the algorithms it offers in `provides`.
+
+```yaml
+- {ecosystem: go, package: crypto/mlkem, provides: [ML-KEM-768, ML-KEM-1024], source: 'https://pkg.go.dev/crypto/mlkem'}
+```
+
+Today only library entries carry their own `source`. The comment block at
+the top of the file gives URLs for the OIDs, the TLS group names and the
+SSH names. Other algorithm entries name only a `standard`, or nothing. For a
+new algorithm, add the URL where you confirmed it to that comment block,
+and name the standard (for example "FIPS 203") in the pull request. Write
+only what the source says. If you can't confirm a detail, leave it out.
 
 Add a test in `src/ontology.rs` that loads the embedded ontology and finds
 the new entry by its name, an alias or an OID, with the fields you set.
@@ -100,12 +132,16 @@ the new entry by its name, an alias or an OID, with the fields you set.
 
 Use the label `codemod`.
 
-Codemods live in `src/fix/codemods.rs`. A codemod is a pure function: it
+Codemods live in `src/fix/codemods.rs`. A codemod edits a setting, not a
+source call: it acts only on a capability finding, such as the TLS groups
+of an nginx server or the key exchange list of `sshd_config`. It is a pure
+function: it
 takes the finding, the file text, the scan result and the policy's minimum
 category, and gives one insertion. It removes nothing, so the classical
 entry stays beside the new one. When it can't edit the file safely it
-refuses and says why. Add a variant to `Codemod`, and choose it in
-`codemod_for`.
+refuses and says why. Add a variant to `Codemod`, choose it in
+`codemod_for`, write its case in `edit`, and add a `warning` if the edit
+needs one.
 
 Add a fixture in `tests/fixtures/fix/<codemod-name>/` with a `before/` tree
 and an `after/` tree. The two trees hold the same files, and only the file
@@ -119,15 +155,17 @@ Use the label `scan-rule`. Open an issue first: a language needs a new
 tree-sitter grammar crate, and a new dependency needs a reason.
 
 A language has an extractor in `src/lang/<language>.rs` that turns the
-syntax tree into calls, imports and arguments. It needs a value in `Lang`
-in `src/rules.rs`, its file extensions in `lang_of` in `src/lang/mod.rs`,
-and a rule file `data/rules/<language>.yaml` listed in `EMBEDDED` in
-`src/rules.rs`.
+syntax tree into calls, imports and arguments. In `src/lang/mod.rs` it
+needs a `pub mod` line, a case in `extract` and its file extensions in
+`lang_of`. It also needs a value in `Lang` in `src/rules.rs`, and a rule
+file `data/rules/<language>.yaml` listed in `EMBEDDED` there.
 
 Add `positive/` and `negative/` fixtures in `tests/fixtures/lang/<language>/`
 and a test in `tests/cli_languages.rs` that scans both: the expected findings in
 the first, nothing is found in the second. Then add labelled code to the corpus
-so recall is measured for the language too.
+so recall is measured for the language too. (Go, Python, JavaScript,
+TypeScript and Rust came earlier and are tested in `src/scan/source.rs`
+instead.)
 
 ### Report a wrong finding
 
@@ -135,13 +173,24 @@ Use the label `bug`. Open the bug form and give the smallest file that shows
 the finding, and the finding as printed. Cut out anything private first.
 
 If you fix it yourself, add a test that fails before the fix. A source
-finding goes in `src/scan/source.rs`; a finding in a configuration file,
-a certificate or a dependency list goes in `tests/cli_scan.rs`. Never fix
-a miss by changing the labelled corpus.
+finding goes in `src/scan/source.rs`. A finding in a configuration file,
+a certificate or a dependency list goes in the matching file under
+`src/scan/`, or in `tests/cli_scan.rs`. Never fix a miss by changing the
+labelled corpus.
 
-While the fix waits, a waiver in `.pqc-anything/config.yaml` keeps the
-finding out of your own CI. A waiver names a reason, an owner and an expiry
-date.
+While the fix waits, a waiver keeps the finding out of your own CI. Put it
+in `.pqc-anything/waivers.yaml` in your repository. Each waiver needs five
+fields: `path` (a glob), `algorithm`, `reason`, `owner` and `expires` (a
+date such as 2027-06-30).
+
+```yaml
+waivers:
+  - path: "src/legacy/**"
+    algorithm: RSA
+    reason: the partner API accepts only RSA until its next release
+    owner: platform-team
+    expires: 2027-06-30
+```
 
 ### Other labels
 
@@ -168,9 +217,14 @@ the label `mcp`. A change that adds or fixes tests only gets the label
 ## Releases
 
 A release is made only by pushing a `v*` tag, such as `v0.1.0`. Only an
-organization admin can create one. The tag starts `release.yml`, which
-builds the binaries and creates the GitHub release, then publishes to
-crates.io and npm.
+organization admin can create one: a GitHub ruleset on the repository,
+named "release tags", blocks everyone else. The tag starts
+`.github/workflows/release.yml`, which builds the binaries and creates the
+GitHub release, then publishes to crates.io and npm.
+
+The workflow stops before it builds when the tagged commit is not on
+`main`, when the tag is not `v` plus the version in `Cargo.toml`, or when
+`CHANGELOG.md` has no `## [<version>] - <date>` section.
 
 If a job of a release fails, use "Re-run failed jobs". Don't use
 "Re-run all jobs": it fails at the step that creates the GitHub release,

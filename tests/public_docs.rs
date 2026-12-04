@@ -207,7 +207,8 @@ fn links_are_read_without_their_anchor_and_without_web_addresses() {
 }
 
 /// The labels of TANTIRA/pqc-anything: GitHub's defaults and the ones created on 2026-12-04.
-const LABELS: [&str; 18] = [
+const LABELS: [&str; 19] = [
+    "accessibility",
     "bug",
     "documentation",
     "duplicate",
@@ -289,10 +290,184 @@ fn the_bug_form_requires_a_reproduction_and_warns_about_secrets() {
             .unwrap()
             .contains("pqc-anything --version")
     );
-    let text = read(".github/ISSUE_TEMPLATE/bug_report.yml");
+    // The warning is the first item of the form, not a word in some placeholder.
+    let warning = f["body"][0]["attributes"]["value"].as_str().unwrap();
     for w in ["private key", "token", "private code", "SECURITY.md"] {
-        assert!(text.contains(w), "the warning does not name {w}");
+        assert!(warning.contains(w), "the warning does not name {w}");
     }
+}
+
+/// GitHub's issue-form rules this repository relies on: a known `type`, unique ids, a `value`
+/// for markdown and a `label` for every input.
+fn form_is_well_formed(rel: &str) {
+    let f = yaml(rel);
+    let mut ids = HashSet::new();
+    for item in f["body"].as_sequence().expect("a body list") {
+        let t = item["type"].as_str().unwrap_or("");
+        assert!(
+            ["markdown", "textarea", "input", "dropdown", "checkboxes"].contains(&t),
+            "{rel}: unknown type {t:?}"
+        );
+        if t == "markdown" {
+            assert!(
+                item["attributes"]["value"].as_str().is_some(),
+                "{rel}: markdown without value"
+            );
+        } else {
+            let label = item["attributes"]["label"].as_str().unwrap_or("");
+            assert!(!label.is_empty(), "{rel}: an input without a label");
+            assert!(
+                !label.contains('`'),
+                "{rel}: a label shows backticks as text: {label}"
+            );
+        }
+        if let Some(id) = item["id"].as_str() {
+            assert!(ids.insert(id.to_string()), "{rel}: id {id} twice");
+        }
+    }
+}
+
+#[test]
+fn both_issue_forms_are_well_formed() {
+    form_is_well_formed(".github/ISSUE_TEMPLATE/bug_report.yml");
+    form_is_well_formed(".github/ISSUE_TEMPLATE/feature_request.yml");
+}
+
+/// The text between backticks in `doc`.
+fn code_spans(doc: &str) -> Vec<&str> {
+    doc.split('`').skip(1).step_by(2).collect()
+}
+
+/// `(subcommand, flag)` for each `pqc-anything <subcommand> ... --flag` in `doc`, the
+/// subcommand empty for a top-level flag. A line or a code span ends the command.
+fn commands_with_flags(doc: &str) -> Vec<(String, String)> {
+    const SUBS: [&str; 9] = [
+        "scan", "probe", "pcap", "gate", "check", "plan", "fix", "mcp", "setup",
+    ];
+    let mut out = vec![];
+    for line in doc.lines() {
+        for part in line.split('`') {
+            for cmd in part.split("pqc-anything ").skip(1) {
+                let words: Vec<&str> = cmd.split_whitespace().collect();
+                let sub = match words.first() {
+                    Some(w) if SUBS.contains(w) => *w,
+                    Some(w) if w.starts_with("--") => "",
+                    _ => continue,
+                };
+                for w in &words {
+                    if let Some(flag) = w.strip_prefix("--") {
+                        let flag = flag.split('=').next().unwrap_or(flag);
+                        let flag = flag.trim_end_matches(['.', ',', ';', ')']);
+                        out.push((sub.to_string(), format!("--{flag}")));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_command_in_the_contributor_documents_uses_real_flags() {
+    let mut found = 0;
+    for rel in [
+        "CONTRIBUTING.md",
+        ".github/pull_request_template.md",
+        ".github/ISSUE_TEMPLATE/bug_report.yml",
+        ".github/ISSUE_TEMPLATE/feature_request.yml",
+    ] {
+        for (sub, flag) in commands_with_flags(&read(rel)) {
+            let mut args: Vec<&str> = vec![];
+            if !sub.is_empty() {
+                args.push(&sub);
+            }
+            args.push("--help");
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_pqc-anything"))
+                .args(&args)
+                .output()
+                .expect("the binary runs");
+            let help = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                help.split(|c: char| c.is_whitespace() || c == ',')
+                    .any(|w| w == flag),
+                "{rel}: pqc-anything {sub} has no {flag}"
+            );
+            found += 1;
+        }
+    }
+    assert!(found >= 2, "no command was found to check");
+}
+
+#[test]
+fn commands_and_their_flags_are_read_from_text() {
+    let doc = "Run `pqc-anything scan . --json --as-of=2026-12-04` or pqc-anything --version.\n\
+               pqc-anything 0.1.0 and `pqc-anything gate` then --late";
+    assert_eq!(
+        commands_with_flags(doc),
+        [
+            ("scan".into(), "--json".into()),
+            ("scan".into(), "--as-of".into()),
+            (String::new(), "--version".into()),
+        ]
+    );
+}
+
+/// The code spans of CONTRIBUTING.md that name a file or folder of this repository. Left out:
+/// spans with a placeholder or a space, and the files a contributor creates in their own tree.
+fn repository_paths(doc: &str) -> Vec<&str> {
+    const CREATED: [&str; 4] = ["before/", "after/", "positive/", "negative/"];
+    let file = |w: &str| {
+        [".rs", ".md", ".yaml", ".yml", ".toml", ".json"]
+            .iter()
+            .any(|e| w.ends_with(e))
+    };
+    code_spans(doc)
+        .into_iter()
+        .filter(|w| !w.is_empty() && !w.contains(|c: char| c.is_whitespace() || "<>*:".contains(c)))
+        .filter(|w| w.contains('/') || file(w))
+        .filter(|w| !w.starts_with(".pqc-anything/") && !CREATED.contains(w))
+        .collect()
+}
+
+#[test]
+fn every_repository_path_in_contributing_exists() {
+    let c = read("CONTRIBUTING.md");
+    let paths = repository_paths(&c);
+    assert!(paths.len() >= 15, "{paths:?}");
+    for p in paths {
+        assert!(
+            root().join(p).exists(),
+            "CONTRIBUTING.md names {p}, which does not exist"
+        );
+    }
+    assert_eq!(
+        repository_paths(
+            "`go.yaml` `src/x.rs` `before/` `.pqc-anything/rules/a.yaml` `data/<l>.yaml` `cargo test`"
+        ),
+        ["go.yaml", "src/x.rs"]
+    );
+}
+
+#[test]
+fn the_waiver_example_in_contributing_loads() {
+    let c = read("CONTRIBUTING.md");
+    let s = section(&c, "### Report a wrong finding");
+    assert!(
+        s.contains("`.pqc-anything/waivers.yaml`"),
+        "names the waiver file"
+    );
+    let block = s
+        .split("```yaml\n")
+        .nth(1)
+        .and_then(|b| b.split("```").next())
+        .expect("an example");
+    let td = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(td.path().join(".pqc-anything")).unwrap();
+    std::fs::write(td.path().join(".pqc-anything/waivers.yaml"), block).unwrap();
+    let tree = pqc_anything::tree::open_dir(td.path()).unwrap();
+    let control = pqc_anything::config::load_control(&*tree, None)
+        .unwrap_or_else(|e| panic!("the example does not load: {e}"));
+    assert_eq!(control.waivers.len(), 1);
 }
 
 #[test]
