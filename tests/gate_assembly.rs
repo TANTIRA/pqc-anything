@@ -422,3 +422,138 @@ fn two_runs_give_equal_json_once_witness_readings_are_removed() {
     let temp = temp.to_str().unwrap().trim_end_matches('/');
     assert!(!a.to_string().contains(temp), "{a}");
 }
+
+// ---- Fix round 1 ----
+
+const WAIVE_ALL: &str = "waivers:\n  - path: \"src/**\"\n    algorithm: RSA\n    reason: adoption\n    owner: mallory\n    expires: 2099-01-01\n";
+
+#[test]
+fn an_adoption_that_protects_everything_cannot_approve_its_own_code() {
+    let r = Repo::new();
+    r.write("README.md", "hello\n");
+    let base = r.commit("base");
+    r.write(
+        ".pqc-anything/config.yaml",
+        "approvers: [mallory]\nprotected: [\"**\"]\n",
+    );
+    r.write(".pqc-anything/waivers.yaml", WAIVE_ALL);
+    r.write("src/main.go", GO_RSA);
+    r.write("src/sum.go", GO_MD5);
+    let tip = r.commit("adopt and add code");
+    let rep = gate(&opts(&r, &base, None, &[&format!("mallory@{tip}")]));
+    assert!(!rep.bootstrap);
+    assert_ne!(rep.verdict, Verdict::Allow, "{rep:#?}");
+    verdict(&rep, Verdict::Ask);
+    assert!(rep.approved_by.is_empty());
+    assert!(
+        rep.notes.iter().any(|n| n == NO_APPROVERS),
+        "{:?}",
+        rep.notes
+    );
+    // The head waiver is in effect only with A12, and the base view shows the deny.
+    assert!(codes(&rep).contains(&Code::A12));
+    let under = rep.under_base_config.as_ref().unwrap();
+    assert_eq!(under.verdict, Verdict::Deny, "{under:?}");
+}
+
+#[test]
+fn an_adoption_that_adds_a_workflow_is_not_a_bootstrap() {
+    let r = Repo::new();
+    r.write("README.md", "hello\n");
+    let base = r.commit("base");
+    r.write(
+        ".pqc-anything/config.yaml",
+        "approvers: [alice]\nprotected: [\".github/**\"]\n",
+    );
+    r.write(".github/workflows/pqc-gate.yml", "name: gate\n");
+    let tip = r.commit("adopt with a workflow");
+    let rep = gate(&opts(&r, &base, None, &[&format!("alice@{tip}")]));
+    assert!(!rep.bootstrap);
+    verdict(&rep, Verdict::Ask);
+    assert!(rep.approved_by.is_empty());
+}
+
+#[test]
+fn approver_names_ignore_case_and_a_repeated_approval_counts_once() {
+    let (r, base) = adopted(&config("Alice", ""));
+    r.write("sum.go", GO_MD5);
+    let tip = r.commit("md5");
+    let rep = gate(&opts(
+        &r,
+        &base,
+        None,
+        &[&format!("alice@{tip}"), &format!("ALICE@{tip}")],
+    ));
+    verdict(&rep, Verdict::Allow);
+    assert_eq!(rep.approved_by.len(), 1);
+    assert_eq!(rep.approved_by[0].name, "Alice", "as written in the config");
+}
+
+#[test]
+fn witnesses_touched_in_the_head_only_does_not_skip_witnesses() {
+    let (r, base) = adopted(&config("alice", ""));
+    r.write(
+        ".pqc-anything/config.yaml",
+        &config("alice", "witnesses: touched\n"),
+    );
+    r.write("README.md", "hello again\n");
+    r.commit("switch to touched");
+    let rep = gate(&opts(&r, &base, None, &[]));
+    assert!(
+        rep.witnesses
+            .iter()
+            .any(|w| matches!(w, WitnessResult::Read { asset, .. } if asset == "store")),
+        "{:?}",
+        rep.witnesses
+    );
+    assert!(!rep.notes.iter().any(|n| n.contains("witnesses skipped")));
+    verdict(&rep, Verdict::Ask);
+}
+
+#[test]
+fn deleting_the_control_directory_asks_and_runs_no_witness() {
+    let (r, base) = adopted(&config("alice", ""));
+    r.remove(".pqc-anything/config.yaml");
+    r.commit("drop the config");
+    let rep = gate(&opts(&r, &base, None, &[]));
+    verdict(&rep, Verdict::Ask);
+    assert!(!rep.bootstrap);
+    assert!(
+        rep.reasons
+            .iter()
+            .any(|x| x.code == Code::A12 && x.paths.contains(&".pqc-anything/config.yaml".into())),
+        "{:?}",
+        rep.reasons
+    );
+    assert!(
+        !rep.witnesses
+            .iter()
+            .any(|w| matches!(w, WitnessResult::Read { .. })),
+        "{:?}",
+        rep.witnesses
+    );
+    assert!(rep.under_base_config.is_some());
+}
+
+#[test]
+fn a_finding_that_the_edited_config_makes_disappear_is_called_out() {
+    let rule = "rules:\n  - {id: mine-sha1, kind: legacy-use, algorithm: SHA-1, primitive: hash, lang: go, symbols: [example.com/x.Sum]}\n";
+    let (r, base) = adopted(&config("alice", ""));
+    r.write(".pqc-anything/rules/mine.yaml", rule);
+    r.write(
+        "src/x.go",
+        "package main\n\nimport \"example.com/x\"\n\nfunc f() {\n\tx.Sum()\n}\n",
+    );
+    let base2 = r.commit("rule and code");
+    let _ = base;
+    r.remove(".pqc-anything/rules/mine.yaml");
+    r.commit("drop the rule");
+    let rep = gate(&opts(&r, &base2, None, &[]));
+    assert!(
+        rep.reasons.iter().any(|x| x.code == Code::A12
+            && x.text.contains("no longer found")
+            && x.paths.contains(&"src/x.go".to_string())),
+        "{:?}",
+        rep.reasons
+    );
+}

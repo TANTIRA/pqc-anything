@@ -91,8 +91,8 @@ pub fn gate_with(o: &Options, run: &Runner) -> Report {
             .map(|s| s.to_string())
             .or_else(|| p.downcast_ref::<String>().cloned())
             .unwrap_or_default();
-        // No E code names a failure of the tool itself; E1 says the change could not be read.
-        let text = format!("gate stopped with an internal failure, nothing was judged: {why}");
+        // No E code names a failure of the tool itself: E1 keeps exit 3, the text says what it is.
+        let text = format!("internal failure: gate stopped, nothing was judged: {why}");
         error(o, "", "", vec![reason(Code::E1, text, vec![])])
     })
 }
@@ -168,7 +168,8 @@ fn default_base(repo: &Path, head: &str) -> Result<String, String> {
     })
 }
 
-/// `NAME@COMMIT` counts when NAME is an approver and COMMIT, a commit id (not a ref name, whose
+/// `NAME@COMMIT` counts when NAME is an approver (GitHub logins ignore case; the name is
+/// reported as the config writes it) and COMMIT, a commit id (not a ref name, whose
 /// target can move), resolves to the last commit of the change.
 fn judge_approval(
     repo: &Path,
@@ -188,9 +189,9 @@ fn judge_approval(
     } else {
         "the base config.yaml"
     };
-    if !approvers.iter().any(|a| a == name) {
+    let Some(name) = approvers.iter().find(|a| a.eq_ignore_ascii_case(name)) else {
         return Err(format!("{name} is not an approver in {side}"));
-    }
+    };
     if !(4..=40).contains(&commit.len()) || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!("{commit} is not a commit id"));
     }
@@ -201,7 +202,7 @@ fn judge_approval(
         ));
     }
     Ok(Approval {
-        name: name.to_string(),
+        name: name.clone(),
         commit: sha,
     })
 }
@@ -396,6 +397,14 @@ fn control_edits(
         .collect();
     for f in &under_head.findings {
         let Some(b) = before.get(f.id.as_str()) else {
+            out.push(reason(
+                Code::A12,
+                format!(
+                    "finding {} at {}:{} is found only under the edited configuration",
+                    f.id, f.path, f.line
+                ),
+                vec![f.path.clone()],
+            ));
             continue;
         };
         let mut what = vec![];
@@ -442,6 +451,21 @@ fn control_edits(
                 vec![f.path.clone()],
             ));
         }
+    }
+    let after: BTreeSet<&str> = under_head.findings.iter().map(|f| f.id.as_str()).collect();
+    for f in under_base
+        .findings
+        .iter()
+        .filter(|f| !after.contains(f.id.as_str()))
+    {
+        out.push(reason(
+            Code::A12,
+            format!(
+                "finding {} at {}:{} is no longer found under the edited configuration",
+                f.id, f.path, f.line
+            ),
+            vec![f.path.clone()],
+        ));
     }
     let targets = |c: &Control, s: &ScanResult| {
         let lines: Vec<String> = check_targets(s, c, as_of)
@@ -555,9 +579,11 @@ fn assemble(o: &Options, run: &Runner) -> Report {
         .collect();
     let protected = |p: &str| base_c.is_protected(p) || head_c.is_protected(p);
     let edited = touched.iter().any(|p| is_control(p));
+    // The spec outranks decision 8's wording here: only a config-only adoption is a bootstrap.
+    // The base has no globs, so a path protected only by the head's own globs does not count.
     let bootstrap = edited
         && !base_tree.entries().iter().any(|e| is_control(&e.path))
-        && touched.iter().all(|p| is_control(p) || protected(p));
+        && touched.iter().all(|p| is_control(p));
     let effect = if edited { &head_c } else { &base_c };
     let approvers = if bootstrap {
         &head_c.approvers
@@ -567,7 +593,10 @@ fn assemble(o: &Options, run: &Runner) -> Report {
     let (mut approved_by, mut approvals_ignored) = (Vec::<Approval>::new(), vec![]);
     for given in &o.approvals {
         match judge_approval(repo, given, approvers, bootstrap, &last) {
-            Ok(a) if approved_by.iter().any(|x| x.name == a.name) => {}
+            Ok(a)
+                if approved_by
+                    .iter()
+                    .any(|x| x.name.eq_ignore_ascii_case(&a.name)) => {}
             Ok(a) => approved_by.push(a),
             Err(why) => approvals_ignored.push((given.clone(), why)),
         }
@@ -730,7 +759,9 @@ fn assemble(o: &Options, run: &Runner) -> Report {
         })
     });
     // Approval turns `ask` into `allow`, never `deny` or `error`.
-    if d.verdict == Verdict::Ask && approved {
+    // At bootstrap the approver is named by the change itself: it may approve only A12.
+    let approvable = !bootstrap || d.reasons.iter().all(|r| r.code == Code::A12);
+    if d.verdict == Verdict::Ask && approved && approvable {
         d.verdict = Verdict::Allow;
     }
     d.notes.extend(extra_notes);
