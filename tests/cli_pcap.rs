@@ -170,75 +170,6 @@ fn a_cut_file_keeps_what_was_read() {
     assert!(v["error"].as_str().unwrap().contains("cut off"));
 }
 
-#[test]
-fn every_prefix_never_panics() {
-    let ont = Ontology::embedded();
-    for name in ["three-sessions.pcap", "three-sessions.pcapng"] {
-        let bytes = std::fs::read(fixture(name)).unwrap();
-        for end in 0..=bytes.len() {
-            // A prefix that ends on a record boundary is a whole, shorter capture.
-            let a = analyze(&bytes[..end], &ont);
-            assert!(end >= 24 || a.error.is_some(), "{name} {end}");
-        }
-    }
-}
-
-/// Offsets worth flipping: each record or block header, the link, IP and TCP headers after it,
-/// and the first bytes of the TCP payload, where TLS records and SSH lines begin.
-fn hot_offsets(bytes: &[u8], pcapng: bool) -> Vec<usize> {
-    let u32_at = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
-    let mut hot = Vec::new();
-    let (mut at, header, data_off) = if pcapng { (0, 0, 28) } else { (24, 16, 16) };
-    hot.extend(0..at.max(28));
-    while at + 12 <= bytes.len() {
-        let (len, data) = if pcapng {
-            (u32_at(at + 4), at + data_off)
-        } else {
-            (header + u32_at(at + 8), at + data_off)
-        };
-        hot.extend(at..(at + 28).min(bytes.len()));
-        hot.extend(data..(data + 54 + 12).min(bytes.len()));
-        if len == 0 {
-            break;
-        }
-        at += len;
-    }
-    hot.retain(|&i| i < bytes.len());
-    hot
-}
-
-#[test]
-fn seeded_byte_flips_never_panic() {
-    let ont = Ontology::embedded();
-    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-    let mut next = move || {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        x
-    };
-    for (name, pcapng) in [
-        ("three-sessions.pcap", false),
-        ("three-sessions.pcapng", true),
-    ] {
-        let bytes = std::fs::read(fixture(name)).unwrap();
-        let hot = hot_offsets(&bytes, pcapng);
-        assert!(hot.len() > 100, "{name}: {}", hot.len());
-        for _ in 0..1000 {
-            let mut b = bytes.clone();
-            for _ in 0..1 + next() % 3 {
-                let i = if next() % 3 == 0 {
-                    next() as usize % b.len()
-                } else {
-                    hot[next() as usize % hot.len()]
-                };
-                b[i] ^= (next() % 255 + 1) as u8;
-            }
-            analyze(&b[..], &ont);
-        }
-    }
-}
-
 fn three_frames_with_sni(sni_patch: &[u8]) -> Vec<u8> {
     let (c, s) = tls13_config(&[kx_group::X25519MLKEM768], &[kx_group::X25519MLKEM768]);
     let (mut to_server, to_client) = handshake(c, s, "example.test");
@@ -273,6 +204,8 @@ fn a_server_name_with_escapes_is_escaped_in_text_and_kept_in_json() {
     assert_eq!(v["sessions"][0]["server_name"], "\x1b[31mxx.test");
 }
 
+// Windows refuses a control character in a file name.
+#[cfg(unix)]
 #[test]
 fn a_path_with_a_control_character_is_escaped() {
     let d = temp();

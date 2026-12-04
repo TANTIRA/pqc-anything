@@ -270,3 +270,67 @@ pub fn write_pcapng(frames: &[Vec<u8>], link: u16) -> Vec<u8> {
     }
     out
 }
+
+// Hand-built messages.
+pub fn v8(b: &[u8]) -> Vec<u8> {
+    [&[b.len() as u8][..], b].concat()
+}
+pub fn v16(b: &[u8]) -> Vec<u8> {
+    [&(b.len() as u16).to_be_bytes()[..], b].concat()
+}
+pub fn v24(b: &[u8]) -> Vec<u8> {
+    [&(b.len() as u32).to_be_bytes()[1..], b].concat()
+}
+pub fn rec(t: u8, body: &[u8]) -> Vec<u8> {
+    [&[t, 3, 3][..], &v16(body)].concat()
+}
+pub fn hs(t: u8, body: &[u8]) -> Vec<u8> {
+    [&[t][..], &v24(body)].concat()
+}
+pub fn client_hello(sni: &str, groups: &[u16]) -> Vec<u8> {
+    let groups: Vec<u8> = groups.iter().flat_map(|g| g.to_be_bytes()).collect();
+    let sni_ext = [
+        &[0, 0][..],
+        &v16(&v16(&[&[0][..], &v16(sni.as_bytes())].concat())),
+    ]
+    .concat();
+    let groups_ext = [&[0, 0x0a][..], &v16(&v16(&groups))].concat();
+    let body = [
+        &[3, 3][..],
+        &[1; 32],
+        &v8(&[]),
+        &v16(&[0x00, 0x9e, 0xc0, 0x2b]),
+        &[1, 0],
+        &v16(&[sni_ext, groups_ext].concat()),
+    ]
+    .concat();
+    hs(1, &body)
+}
+pub fn server_hello_12(suite: u16, session_id: &[u8]) -> Vec<u8> {
+    let body = [
+        &[3, 3][..],
+        &[7; 32],
+        &v8(session_id),
+        &suite.to_be_bytes(),
+        &[0],
+        &v16(&[]),
+    ]
+    .concat();
+    hs(2, &body)
+}
+pub fn dhe_messages() -> Vec<Vec<u8>> {
+    let ske = [
+        &v16(&[0xff; 256])[..],
+        &v16(&[2]),
+        &v16(&[0x55; 256]),
+        &[0x04, 0x01], // rsa_pkcs1_sha256
+        &v16(&[0x99; 256]),
+    ]
+    .concat();
+    vec![
+        server_hello_12(0x009e, &[]), // TLS_DHE_RSA_WITH_AES_128_GCM_SHA256
+        hs(11, &v24(&v24(&[0x30; 100]))),
+        hs(12, &ske),
+        hs(14, &[]),
+    ]
+}

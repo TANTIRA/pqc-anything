@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+pub mod fuzz;
 pub mod pcap;
 pub mod repo;
 pub mod schema;
