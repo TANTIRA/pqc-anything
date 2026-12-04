@@ -396,3 +396,34 @@ fn the_working_tree_write_keeps_the_mode_and_leaves_no_temporary_file() {
             .any(|k| k.to_string_lossy().contains(".pqc-anything-fix"))
     );
 }
+
+/// A removed target is accepted only when the directive stays, with every protocol it listed
+/// and TLSv1.3: commenting it out, or listing TLSv1.3 alone, also makes the finding disappear.
+#[test]
+fn a_protocols_edit_that_hides_the_directive_is_rejected() {
+    let anchor = "    listen 443 ssl;\n    ";
+    let comment = hostile(anchor, "#");
+    let only_13 = hostile(anchor, "ssl_protocols TLSv1.3;\n    #");
+    for (which, edit) in [("comment", &comment as EditFn), ("only 1.3", &only_13)] {
+        let outside = tempfile::tempdir().unwrap();
+        for target in targets(outside.path()) {
+            let td = copy("nginx-protocols");
+            let id = id_of(td.path(), "tls-protocols");
+            let old = files(td.path());
+            let r = run_with(td.path(), &id, &target, edit).unwrap();
+            assert_eq!(r.state, FixState::Rejected, "{which} {target:?}");
+            assert_eq!(r.exit(), 1);
+            assert!(r.patch.is_empty());
+            assert_eq!(r.written, None);
+            assert!(
+                r.reasons
+                    .iter()
+                    .any(|l| l.starts_with("removed tls-protocols deploy/nginx.conf:3")),
+                "{which}: {:?}",
+                r.reasons
+            );
+            assert!(!outside.path().join("p.diff").exists());
+            assert_eq!(files(td.path()), old, "{which} {target:?}");
+        }
+    }
+}

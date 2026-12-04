@@ -227,3 +227,40 @@ fn a_head_equal_to_the_base_is_rejected_because_the_target_did_not_move() {
         ["unchanged tls-groups deploy/nginx.conf:1 (ssl_ecdh_curve): not part of this fix"]
     );
 }
+
+/// A tree that lists every file of `Mem` but cannot read `DATA`.
+struct Broken(Mem);
+const DATA: &str = "deploy/app.yaml";
+
+impl Tree for Broken {
+    fn entries(&self) -> &[Entry] {
+        self.0.entries()
+    }
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        if path == DATA {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        self.0.read(path)
+    }
+    fn is_git(&self) -> bool {
+        false
+    }
+}
+
+/// The changed lines of a screened hit come from both sides: a side that fails to read is an
+/// error, not an empty file.
+#[test]
+fn a_listed_file_that_cannot_be_read_is_an_error_not_an_empty_file() {
+    let config = (
+        ".pqc-anything/config.yaml",
+        "assets:\n  - name: web\n    paths: [\"**\"]\n",
+    );
+    let b = Broken(Mem::new(&[config, (DATA, "cipher: aes-256-gcm\n")]));
+    let h = Mem::new(&[config, (DATA, "cipher: aes-128-gcm\n")]);
+    let control = load_control(&h, None).unwrap();
+    let e = check_trees(&b, &h, &control, AS_OF).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("cannot read deploy/app.yaml"),
+        "{e:#}"
+    );
+}

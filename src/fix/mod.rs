@@ -12,6 +12,7 @@ use crate::plan::{Eligibility, plan};
 use crate::report::cbom::check_output_target;
 use crate::report::text::escape;
 use crate::rules::load_rules;
+use crate::scan::config_packs::{Directive, nginx_directives_in_file};
 use crate::scan::scan;
 use crate::tree::{Tree, overlay};
 use anyhow::{Context as _, anyhow, bail};
@@ -175,7 +176,14 @@ pub fn fix_with(
         adds: e.adds.as_deref(),
     };
     report.adds = e.adds.clone();
-    if let Err(lines) = judge::accept(&expected, &pairs, &decision) {
+    let mut lines = judge::accept(&expected, &pairs, &decision)
+        .err()
+        .unwrap_or_default();
+    // A finding also disappears when its directive is commented out or rewritten.
+    if expected.state == State::Gone {
+        lines.extend(protocols_kept(f, text, &after));
+    }
+    if !lines.is_empty() {
         report.state = FixState::Rejected;
         report.reasons = lines;
         return Ok(report);
@@ -199,6 +207,32 @@ pub fn fix_with(
         _ => {}
     }
     Ok(report)
+}
+
+/// `None` when the edited file shows what an `nginx-protocols` fix adds: on the finding's line,
+/// exactly one directive of its name, listing `TLSv1.3` and every protocol it listed before, and
+/// as many directives of that name in the file as before. Otherwise the rejection line.
+fn protocols_kept(f: &Finding, before: &str, after: &str) -> Option<String> {
+    let named = |t: &str| -> Vec<Directive> {
+        let all = nginx_directives_in_file(t.as_bytes()).map_or(vec![], |d| d.0);
+        all.into_iter()
+            .filter(|d| d.words.first() == Some(&f.matched))
+            .collect()
+    };
+    let (b, a) = (named(before), named(after));
+    let here: Vec<_> = a.iter().filter(|d| d.line == f.line).collect();
+    let listed = f.capability_source.as_deref().unwrap_or("").split(' ');
+    let kept = |d: &Directive| {
+        let has = |w: &str| d.words[1..].iter().any(|x| x == w);
+        has("TLSv1.3") && listed.clone().all(has)
+    };
+    let ok = b.len() == a.len() && matches!(here.as_slice(), [d] if kept(d));
+    (!ok).then(|| {
+        format!(
+            "removed {} {}:{} ({}): the directive must stay, listing TLSv1.3 and every protocol it listed before",
+            f.rule, f.path, f.line, f.matched
+        )
+    })
 }
 
 /// "nothing to fix: the list already offers <group>", with the first PQC name of the list.

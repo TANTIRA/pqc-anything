@@ -987,8 +987,15 @@ pub fn check_trees(
     as_of: &str,
 ) -> anyhow::Result<(Vec<Pair>, Decision)> {
     let lines_of = |_: Option<&str>, path: &str| {
-        let read = |t: &dyn Tree| t.read(path).unwrap_or_default();
-        Ok(lines_changed(&read(base), &read(head)))
+        // A path a tree does not list is empty on that side; a listed file that fails to read is
+        // an error, never an empty file.
+        let read = |t: &dyn Tree| match t.entries().iter().any(|e| e.path == path) {
+            true => t
+                .read(path)
+                .map_err(|e| anyhow::anyhow!("cannot read {path}: {e}")),
+            false => Ok(vec![]),
+        };
+        Ok(lines_changed(&read(base)?, &read(head)?))
     };
     let changed = tree_changes(base, head);
     check_steps(base, head, control, as_of, changed, &|_| true, &lines_of)
