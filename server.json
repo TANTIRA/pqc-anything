@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.TANTIRA/pqc-anything",
+  "title": "PQC Anything",
+  "description": "Referee for post-quantum cryptography migrations: scan, probe, plan, check, gate and fix",
+  "repository": {
+    "url": "https://github.com/TANTIRA/pqc-anything",
+    "source": "github"
+  },
+  "websiteUrl": "https://pqc.anterodaemon.com",
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "pqc-anything",
+      "version": "0.1.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}

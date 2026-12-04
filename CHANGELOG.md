@@ -42,6 +42,10 @@ released yet.
 - Every JSON output, and the `structuredContent` of every MCP tool result,
   starts with `schema_version`. Each document has a JSON Schema under
   `docs/schema/`; [docs/json-output.md](docs/json-output.md) lists them.
+- Each release has binaries for Linux (x86_64, arm64), macOS (arm64,
+  x86_64) and Windows (x86_64), with a `SHA256SUMS` file. The same release
+  goes to crates.io and npm: `npx pqc-anything mcp` starts the MCP server
+  with no install.
 
 ### Changed
 

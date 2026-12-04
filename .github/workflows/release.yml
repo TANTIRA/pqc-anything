@@ -1,0 +1,235 @@
+name: release
+
+# A pushed tag v<version> builds, checksums and publishes a release, then publishes the crate and
+# the npm packages. A manual run (workflow_dispatch) is the dry run: it builds the five archives as
+# workflow artifacts and stops before any release or publish.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: versions
+        id: versions
+        run: |
+          set -euo pipefail
+          version=$(grep -m 1 '^version = "' Cargo.toml | cut -d '"' -f 2)
+          for f in npm/package.json server.json; do
+            for v in $(jq -r '.version, (.packages[]?.version)' "$f"); do
+              if [ "$v" != "$version" ]; then
+                echo "::error::$f has version $v but Cargo.toml has $version; set every version to $version"
+                exit 1
+              fi
+            done
+          done
+          awk -v v="$version" '
+            index($0, "## [" v "] - ") == 1 { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "::error::the tag $GITHUB_REF_NAME is not v$version, the Cargo.toml version; tag v$version or change the version"
+              exit 1
+            fi
+            if ! grep -q '[^[:space:]]' notes.md; then
+              echo "::error::CHANGELOG.md has no section '## [$version] - <date>'; add it, then tag again"
+              exit 1
+            fi
+          elif ! grep -q '[^[:space:]]' notes.md; then
+            echo "::warning::CHANGELOG.md has no section for $version yet; add it before you tag v$version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+
+  build:
+    needs: check
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET"
+      # x86_64-apple-darwin is a cross build on the arm64 macos-latest runner: there this step runs
+      # the tests of the host build (aarch64-apple-darwin), not of the x86_64 binary.
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target "$TARGET"
+      - name: archive
+        run: |
+          set -euo pipefail
+          name="pqc-anything-$VERSION-$TARGET"
+          mkdir -p "dist/$name"
+          cp LICENSE README.md CHANGELOG.md "dist/$name/"
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "../target/$TARGET/release/pqc-anything.exe" "$name/"
+            7z a -tzip "$name.zip" "$name"
+          else
+            cp "../target/$TARGET/release/pqc-anything" "$name/"
+            tar -czf "$name.tar.gz" "$name"
+          fi
+          rm -r "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [check, build]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+      - name: checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum pqc-anything-* > SHA256SUMS
+          cat SHA256SUMS
+          [ "$(wc -l < SHA256SUMS)" -eq 5 ]
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md dist/*
+
+  crates:
+    needs: [check, release]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      # A re-run is safe: a version that crates.io already has is skipped.
+      - name: published
+        id: published
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -A 'pqc-anything release workflow (https://github.com/TANTIRA/pqc-anything)' \
+            "https://crates.io/api/v1/crates/pqc-anything/$VERSION")
+          case "$code" in
+            200)
+              echo "::notice::pqc-anything $VERSION is already on crates.io; skipping cargo publish"
+              echo skip=true >> "$GITHUB_OUTPUT" ;;
+            404) echo skip=false >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::crates.io answered HTTP $code; run this job again later"
+              exit 1 ;;
+          esac
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+        if: steps.published.outputs.skip == 'false'
+      - name: publish
+        if: steps.published.outputs.skip == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked
+
+  npm:
+    needs: [check, release]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node 24 brings npm 11, which publishes through OIDC trusted publishing.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - name: packages
+        run: |
+          set -euo pipefail
+          for a in dist/*.tar.gz dist/*.zip; do
+            t=${a#dist/pqc-anything-"$VERSION"-}
+            t=${t%.tar.gz}
+            t=${t%.zip}
+            mkdir -p "bin/$t"
+            case "$a" in
+              *.zip) unzip -j -q "$a" -d "bin/$t" ;;
+              *) tar -xzf "$a" -C "bin/$t" --strip-components=1 ;;
+            esac
+          done
+          node scripts/npm-packages.mjs "$VERSION" bin npm-out
+      # The platform packages go first: the launcher package depends on them. A re-run is safe:
+      # a version that npm already has is skipped.
+      - name: publish
+        run: |
+          set -euo pipefail
+          for dir in npm-out/pqc-anything-* npm-out/pqc-anything; do
+            name=$(jq -r .name "$dir/package.json")
+            if [ -n "$(npm view "$name@$VERSION" version 2> /dev/null)" ]; then
+              echo "::notice::$name $VERSION is already on npm; skipping it"
+              continue
+            fi
+            npm publish --provenance --access public "$dir"
+          done

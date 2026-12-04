@@ -503,3 +503,298 @@ fn ci_runs_on_three_platforms() {
         }
     }
 }
+
+// The release workflow of decisions 4, 5 and 18 of Plan 8.
+
+const RELEASE_TARGETS: [(&str, &str); 5] = [
+    ("x86_64-unknown-linux-gnu", "ubuntu-22.04"),
+    ("aarch64-unknown-linux-gnu", "ubuntu-22.04-arm"),
+    ("aarch64-apple-darwin", "macos-latest"),
+    ("x86_64-apple-darwin", "macos-latest"),
+    ("x86_64-pc-windows-msvc", "windows-latest"),
+];
+
+fn release_text() -> String {
+    std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/.github/workflows/release.yml"
+    ))
+    .unwrap()
+}
+
+fn needs(job: &Value) -> Vec<&str> {
+    match &job["needs"] {
+        Value::String(s) => vec![s.as_str()],
+        v => v
+            .as_sequence()
+            .map(|s| s.iter().map(|x| x.as_str().unwrap()).collect())
+            .unwrap_or_default(),
+    }
+}
+
+#[test]
+fn release_needs_the_owners_tag() {
+    let text = release_text();
+    let w = load("release.yml");
+    assert_eq!(keys(&w["on"]), ["push", "workflow_dispatch"]);
+    assert_eq!(keys(&w["on"]["push"]), ["tags"]);
+    let tags: Vec<&str> = w["on"]["push"]["tags"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(tags, ["v*"]);
+    for (_, p) in w["permissions"].as_mapping().into_iter().flatten() {
+        assert_ne!(p, "write", "a top-level write permission");
+    }
+    assert_eq!(
+        keys(&w["jobs"]),
+        ["build", "check", "crates", "npm", "release"]
+    );
+
+    // Permissions: write only where it is used.
+    for (name, job) in w["jobs"].as_mapping().unwrap() {
+        let name = name.as_str().unwrap();
+        let p = &job["permissions"];
+        let contents_write = p["contents"] == "write";
+        let id_token = p["id-token"] == "write";
+        assert_eq!(contents_write, name == "release", "{name}: {p:?}");
+        assert_eq!(id_token, name == "crates" || name == "npm", "{name}: {p:?}");
+        for (k, v) in p.as_mapping().unwrap() {
+            if v == "write" {
+                assert!(k == "contents" || k == "id-token", "{name}: {k:?}");
+            }
+        }
+        let on_tag = ["release", "crates", "npm"].contains(&name);
+        assert_eq!(
+            job["if"] == "github.event_name == 'push'",
+            on_tag,
+            "{name}: {:?}",
+            job["if"]
+        );
+    }
+    for job in ["crates", "npm"] {
+        assert!(needs(&w["jobs"][job]).contains(&"release"), "{job}");
+        assert_eq!(
+            keys(&w["jobs"][job]["permissions"]),
+            ["contents", "id-token"]
+        );
+        assert_eq!(w["jobs"][job]["permissions"]["contents"], "read");
+    }
+    assert_eq!(keys(&w["jobs"]["release"]["permissions"]), ["contents"]);
+    assert!(needs(&w["jobs"]["build"]).contains(&"check"));
+    assert!(needs(&w["jobs"]["release"]).contains(&"build"));
+
+    // The check job compares the tag with every versioned file and reads the CHANGELOG section.
+    let check = runs(&w, "check").join("\n");
+    for needle in [
+        "GITHUB_REF_NAME",
+        "Cargo.toml",
+        "npm/package.json",
+        "server.json",
+        "CHANGELOG.md",
+    ] {
+        assert!(check.contains(needle), "check job lacks {needle}: {check}");
+    }
+
+    // The build matrix: exactly five targets, each on its runner.
+    let b = &w["jobs"]["build"];
+    assert_eq!(b["runs-on"], "${{ matrix.runner }}");
+    assert_eq!(b["strategy"]["fail-fast"], false);
+    assert_eq!(keys(&b["strategy"]["matrix"]), ["include"]);
+    let got: Vec<(&str, &str)> = b["strategy"]["matrix"]["include"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            assert_eq!(keys(e), ["runner", "target"]);
+            (e["target"].as_str().unwrap(), e["runner"].as_str().unwrap())
+        })
+        .collect();
+    assert_eq!(got, RELEASE_TARGETS);
+    let br = runs(&w, "build");
+    let test = br.iter().position(|r| r.contains("cargo test --locked"));
+    let build = br
+        .iter()
+        .position(|r| r.contains("cargo build --release --locked --target \"$TARGET\""));
+    assert!(test.is_some() && build.is_some() && test < build, "{br:?}");
+    // The cross build's comment says whose tests ran.
+    assert!(
+        text.contains("x86_64-apple-darwin") && text.contains("tests of the host build"),
+        "the x86_64-apple-darwin build says it runs the host build's tests"
+    );
+
+    // The release job: checksums over the five archives, then a published release.
+    let rel = runs(&w, "release").join("\n");
+    assert!(rel.contains("SHA256SUMS"), "{rel}");
+    assert!(
+        rel.contains("-eq 5"),
+        "SHA256SUMS covers five archives: {rel}"
+    );
+    let create = rel
+        .lines()
+        .find(|l| l.contains("gh release create"))
+        .expect("gh release create");
+    assert!(create.contains("--verify-tag"), "{create}");
+    assert!(create.contains("--notes-file"), "{create}");
+    assert!(!rel.contains("--draft"), "{rel}");
+
+    // Publishing: only in its own job, after a check that the version is not there yet.
+    for (name, job) in w["jobs"].as_mapping().unwrap() {
+        let name = name.as_str().unwrap();
+        for s in job["steps"].as_sequence().unwrap() {
+            let r = s["run"].as_str().unwrap_or("");
+            // A command, not a message that names it.
+            let runs_cmd = |c: &str| r.lines().any(|l| l.trim_start().starts_with(c));
+            let publish = s["name"] == "publish";
+            assert_eq!(
+                runs_cmd("cargo publish"),
+                name == "crates" && publish,
+                "{name}: {r}"
+            );
+            assert_eq!(
+                runs_cmd("npm publish"),
+                name == "npm" && publish,
+                "{name}: {r}"
+            );
+            if let Some(u) = s["uses"].as_str() {
+                let (_, r) = u.split_once('@').unwrap_or_else(|| panic!("{u}"));
+                assert!(
+                    r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "{u}"
+                );
+            }
+        }
+    }
+    let crates = job_steps(&w, "crates");
+    let exists = crates
+        .iter()
+        .position(|s| s["name"] == "published")
+        .expect("crates: a step checks whether the version exists");
+    let auth = crates
+        .iter()
+        .position(|s| {
+            s["uses"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("rust-lang/crates-io-auth-action@"))
+        })
+        .expect("crates: trusted publishing");
+    let publish = crates.iter().position(|s| s["name"] == "publish").unwrap();
+    assert!(exists < auth && auth < publish);
+    let e = crates[exists]["run"].as_str().unwrap();
+    assert!(
+        e.contains("https://crates.io/api/v1/crates/pqc-anything/$VERSION"),
+        "{e}"
+    );
+    assert!(e.contains("skip=true"), "{e}");
+    for i in [auth, publish] {
+        assert_eq!(crates[i]["if"], "steps.published.outputs.skip == 'false'");
+    }
+    assert_eq!(
+        crates[publish]["env"]["CARGO_REGISTRY_TOKEN"],
+        "${{ steps.auth.outputs.token }}"
+    );
+    assert!(
+        crates[publish]["run"]
+            .as_str()
+            .unwrap()
+            .contains("cargo publish --locked")
+    );
+    let npm = runs(&w, "npm").join("\n");
+    let view = npm
+        .find("npm view")
+        .expect("npm: a check that the version exists");
+    let publish = npm
+        .find("npm publish --provenance --access public")
+        .unwrap();
+    assert!(view < publish, "{npm}");
+    assert!(npm.contains("scripts/npm-packages.mjs"), "{npm}");
+
+    // No secret but the job's own token.
+    let mut rest = text.as_str();
+    while let Some(i) = rest.find("secrets.") {
+        rest = &rest[i + "secrets.".len()..];
+        assert!(
+            rest.starts_with("GITHUB_TOKEN"),
+            "a step reads a secret: {rest}"
+        );
+    }
+    assert!(!text.contains("NPM_TOKEN") && !text.contains("CARGO_REGISTRY_TOKEN: ${{ secrets"));
+}
+
+/// Runs the check job's version step on a copy of the versioned files.
+#[cfg(unix)]
+#[test]
+fn release_check_step_compares_versions() {
+    if std::process::Command::new("jq")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("SKIPPED release_check_step_compares_versions: jq is not installed");
+        return;
+    }
+    let w = load("release.yml");
+    let s = job_steps(&w, "check");
+    let step = s
+        .iter()
+        .find(|x| x["name"] == "versions")
+        .expect("check: a step named versions");
+    let script = step["run"].as_str().unwrap().to_string();
+    let changelog = "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2027-01-02\n\n### Added\n\n- A thing.\n\n## [1.2.2] - 2026-12-30\n\n- Old.\n";
+    let run = |tag: &str, event: &str, npm: &str, log: &str| {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        std::fs::write(p.join("Cargo.toml"), "[package]\nname = \"x\"\nversion = \"1.2.3\"\n\n[dependencies]\nfoo = { version = \"9.9.9\" }\n").unwrap();
+        std::fs::create_dir(p.join("npm")).unwrap();
+        std::fs::write(
+            p.join("npm/package.json"),
+            format!(r#"{{"version":"{npm}"}}"#),
+        )
+        .unwrap();
+        std::fs::write(
+            p.join("server.json"),
+            r#"{"version":"1.2.3","packages":[{"version":"1.2.3"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(p.join("CHANGELOG.md"), log).unwrap();
+        let out = std::process::Command::new("bash")
+            .args(["-e", "-c", &script])
+            .current_dir(p)
+            .env("GITHUB_REF_NAME", tag)
+            .env("GITHUB_EVENT_NAME", event)
+            .env("GITHUB_OUTPUT", p.join("out"))
+            .output()
+            .unwrap();
+        let notes = std::fs::read_to_string(p.join("notes.md")).unwrap_or_default();
+        let outputs = std::fs::read_to_string(p.join("out")).unwrap_or_default();
+        (
+            out.status.success(),
+            notes,
+            outputs,
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let (ok, notes, outputs, _) = run("v1.2.3", "push", "1.2.3", changelog);
+    assert!(ok);
+    assert_eq!(notes.trim(), "### Added\n\n- A thing.");
+    assert!(outputs.contains("version=1.2.3"), "{outputs}");
+    assert!(
+        !run("v1.2.4", "push", "1.2.3", changelog).0,
+        "a tag that is not the version"
+    );
+    assert!(
+        !run("v1.2.3", "push", "1.2.2", changelog).0,
+        "npm/package.json differs"
+    );
+    let no_section = "# Changelog\n\n## [Unreleased]\n";
+    assert!(
+        !run("v1.2.3", "push", "1.2.3", no_section).0,
+        "no CHANGELOG section"
+    );
+    // A dry run from a branch builds without a section and says so.
+    let (ok, _, _, stdout) = run("main", "workflow_dispatch", "1.2.3", no_section);
+    assert!(ok);
+    assert!(stdout.contains("::warning::"), "{stdout}");
+}
