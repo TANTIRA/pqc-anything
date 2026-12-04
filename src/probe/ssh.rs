@@ -203,8 +203,10 @@ pub fn probe_ssh(
     });
     let hello = format!("SSH-2.0-pqc-anything_{}\r\n", env!("CARGO_PKG_VERSION"));
     s.get_mut().write_all(hello.as_bytes()).map_err(io_text)?;
-    let identification = read_identification(&mut s)?;
-    let KexInit { kex, host_key } = read_kexinit(&mut s)?;
+    // The readers' texts are reasons that `pcap` shows too; here they are the endpoint's error.
+    let not_ssh = |e: String| format!("{e}; check that the endpoint serves SSH on this port");
+    let identification = read_identification(&mut s).map_err(not_ssh)?;
+    let KexInit { kex, host_key } = read_kexinit(&mut s).map_err(not_ssh)?;
     let (posture, pq_kex, notes) =
         ssh_posture(&kex, &control.ontology, &control.policy, ep.min_category);
     Ok(SshReading {

@@ -41,7 +41,7 @@ type Readings = (BTreeMap<Dimension, Posture>, Vec<String>);
 
 /// Decision 3 of Plan 8: Windows has no shebang and no process group to kill.
 pub const NOT_ON_WINDOWS: &str =
-    "witnesses run only on Linux and macOS: run gate in a Linux CI job";
+    "witnesses run only on Linux and macOS; run gate in a Linux CI job";
 
 /// One witness, with one retry on an E4 cause. `min_category` from `Control::min_category_for`.
 pub fn run_witness(asset: &Asset, w: &Witness, control: &Control, env: &Env) -> WitnessResult {
@@ -80,10 +80,15 @@ fn handshake(
     env: &Env,
 ) -> Result<Readings, String> {
     let (Some(address), Some(ca)) = (&w.address, &w.ca) else {
-        return Err("a handshake witness needs `address` and `ca`".to_string());
+        return Err(
+            "a handshake witness needs `address` and `ca`; add them to the witness in config.yaml"
+                .to_string(),
+        );
     };
     if !is_loopback(address) {
-        return Err(format!("{address} is not a loopback address"));
+        return Err(format!(
+            "{address} is not a loopback address; use 127.0.0.1:<port>, [::1]:<port> or localhost:<port>"
+        ));
     }
     let (host, port) = parse_target(address)?;
     let ca_pem = std::fs::read(process::inside(env, ca)?)
@@ -121,7 +126,7 @@ fn handshake(
         }
         let Some(p) = &d.posture else {
             return Err(format!(
-                "{address}: {name} could not be read: {}",
+                "{address}: {name} could not be read: {}; check the server the witness script starts",
                 d.notes.join("; ")
             ));
         };
@@ -235,7 +240,7 @@ fn keep_only_ca(run: &Path) -> Result<(), String> {
     if !std::fs::symlink_metadata(run).map_err(cannot)?.is_dir() {
         std::fs::remove_file(run).map_err(cannot)?;
         return Err(format!(
-            "{} was replaced by a symbolic link or a file during the run",
+            "{} was replaced by a symbolic link or a file during the run; make the witness script leave its run directory in place",
             run.display()
         ));
     }
@@ -264,7 +269,10 @@ fn run_script(w: &Witness, env: &Env) -> Result<Option<i32>, String> {
     match status.code() {
         Some(0) => Ok(None),
         Some(code) => Ok(Some(code)),
-        None => Err(format!("{}: killed by a signal ({status})", w.start)),
+        None => Err(format!(
+            "{}: killed by a signal ({status}); run the script by hand to see why",
+            w.start
+        )),
     }
 }
 
@@ -276,13 +284,18 @@ fn file_witness(
     env: &Env,
 ) -> Result<Readings, String> {
     let Some(rel) = &w.file else {
-        return Err("a file witness needs `file`".to_string());
+        return Err(
+            "a file witness needs `file`; add it to the witness in config.yaml".to_string(),
+        );
     };
     // Only what this run writes counts: not a file committed in the head, not a retry's leftover.
     file::clear_output(env, rel)?;
     // A build that fails produced nothing it vouches for: the witness did not run (E4).
     if let Some(code) = run_script(w, env)? {
-        return Err(format!("{}: exited with code {code}", w.start));
+        return Err(format!(
+            "{}: exited with code {code}; run the script by hand to see why",
+            w.start
+        ));
     }
     let sig = Dimension::Signature;
     let (posture, notes) = match process::inside(env, rel) {
@@ -306,7 +319,9 @@ fn file_witness(
 /// Decision 11: the exit code is the whole observation, for the one dimension it names.
 fn command_witness(w: &Witness, env: &Env) -> Result<Readings, String> {
     let Some(dim) = w.dimension.clone().filter(|d| witness_covers(w, d.clone())) else {
-        return Err("a command witness needs `dimension`".to_string());
+        return Err(
+            "a command witness needs `dimension`; add it to the witness in config.yaml".to_string(),
+        );
     };
     let (posture, notes) = match run_script(w, env)? {
         None => (Posture::PqPreferred, Vec::new()),
@@ -333,7 +348,7 @@ fn wait_listening(address: &str, limit: Duration) -> Result<(), String> {
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "timed out: nothing answered on {address} within {} s",
+                "timed out: nothing answered on {address} within {} s; check that the script starts a server there, or raise timeout_seconds",
                 limit.as_secs()
             ));
         }

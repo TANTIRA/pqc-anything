@@ -203,7 +203,7 @@ fn keep(c: Connection, ont: &Ontology, sessions: &mut Vec<Session>, counts: &mut
 fn message(e: FileError) -> String {
     match e {
         FileError::NotCapture => {
-            "not a pcap or pcapng file: save the capture as .pcap or .pcapng".to_string()
+            "not a pcap or pcapng file; save the capture as .pcap or .pcapng".to_string()
         }
         FileError::CutOff { at } => format!(
             "capture cut off at byte {at}: the file is incomplete; take the capture again or use the part read"
@@ -211,7 +211,9 @@ fn message(e: FileError) -> String {
         FileError::Malformed { at, what } => format!(
             "malformed capture at byte {at}: {what}; the file is damaged, take the capture again"
         ),
-        FileError::Io(e) => format!("cannot read the capture: {e}"),
+        FileError::Io(e) => {
+            format!("cannot read the capture: {e}; check that you can read the file")
+        }
     }
 }
 

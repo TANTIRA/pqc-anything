@@ -910,7 +910,7 @@ pub fn check(repo: &Path, id: &str, as_of: &str) -> anyhow::Result<CheckReport> 
     )?;
     let Some(first) = mine.iter().find(|p| has(p, true)).or(mine.first()) else {
         anyhow::bail!(
-            "no finding with id {} in the working tree or at the merge base {}",
+            "no finding with id {} in the working tree or at the merge base {}; run `pqc-anything scan` to list the ids",
             crate::report::text::escape(id),
             base.chars().take(12).collect::<String>()
         );
@@ -1005,7 +1005,10 @@ pub fn check_trees(
         // an error, never an empty file.
         let read = |t: &dyn Tree| match t.entries().iter().any(|e| e.path == path) {
             true => t.read(path).map_err(|e| {
-                anyhow::anyhow!("cannot read {}: {e}", crate::report::text::escape(path))
+                anyhow::anyhow!(
+                    "cannot read {}: {e}; check that you can read the file",
+                    crate::report::text::escape(path)
+                )
             }),
             false => Ok(vec![]),
         };

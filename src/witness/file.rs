@@ -11,6 +11,8 @@ use std::path::{Component, Path};
 use x509_parser::pem::Pem;
 use x509_parser::prelude::*;
 
+const CHECK_CERT: &str = "check the certificate the witness script writes";
+
 /// `issuer` is the issuer certificate (PEM or DER); `None` reads `cert` as self-signed.
 pub fn read_certificate(
     cert: &[u8],
@@ -32,9 +34,11 @@ fn check(
 ) -> Result<(), String> {
     let der = first_der(cert).map_err(|e| format!("the certificate {e}"))?;
     let (_, c) = parse_x509_certificate(&der)
-        .map_err(|_| "the certificate does not parse as X.509".to_string())?;
+        .map_err(|_| format!("the certificate does not parse as X.509; {CHECK_CERT}"))?;
     if c.signature_algorithm != c.tbs_certificate.signature {
-        return Err("the certificate names two different signature algorithms".to_string());
+        return Err(format!(
+            "the certificate names two different signature algorithms; {CHECK_CERT}"
+        ));
     }
     let oid = c.signature_algorithm.algorithm.to_id_string();
     let ont = &control.ontology;
@@ -55,7 +59,7 @@ fn check(
         "ML-DSA-87" => SignatureScheme::ML_DSA_87,
         _ => {
             return Err(format!(
-                "a {name} signature cannot be verified by this tool"
+                "a {name} signature cannot be verified by this tool; {CHECK_CERT}"
             ));
         }
     };
@@ -68,7 +72,7 @@ fn check(
     // An ML-DSA key carries the OID of its signature algorithm and no parameters.
     let key_alg = &i.public_key().algorithm;
     if key_alg.algorithm != c.signature_algorithm.algorithm || key_alg.parameters.is_some() {
-        return Err(format!("the issuer key is not {name}"));
+        return Err(format!("the issuer key is not {name}; {CHECK_CERT}"));
     }
     let algs = rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms;
     let verifier = algs
@@ -89,7 +93,7 @@ fn check(
 /// The first certificate: the first `CERTIFICATE` block of PEM, else the bytes as DER.
 fn first_der(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.is_empty() {
-        return Err("file is empty".to_string());
+        return Err(format!("file is empty; {CHECK_CERT}"));
     }
     if !bytes.windows(10).any(|w| w == b"-----BEGIN") {
         return Ok(bytes.to_vec());
@@ -107,9 +111,11 @@ pub(crate) fn read_capped(path: &Path, rel: &str) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(SIZE_CAP + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("cannot read {rel}: {e}"))?;
+        .map_err(|e| format!("cannot read {rel}: {e}; check that the witness script writes it"))?;
     if bytes.len() as u64 > SIZE_CAP {
-        return Err(format!("{rel} is larger than {SIZE_CAP} bytes"));
+        return Err(format!(
+            "{rel} is larger than {SIZE_CAP} bytes; make the witness script write a smaller file"
+        ));
     }
     Ok(bytes)
 }

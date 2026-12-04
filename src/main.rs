@@ -3,7 +3,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use pqc_anything::config::is_date;
 use pqc_anything::fix::{self, Target};
@@ -139,7 +139,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Advice for one finding: whether an agent should touch it, and how. Reads only.
+    /// Advice for one finding: whether an agent should touch it, and how. Writes nothing; contacts
+    /// the network only with --probe.
     Plan {
         /// The finding id, as `scan` prints it.
         #[arg(value_name = "ID")]
@@ -248,7 +249,7 @@ fn run_pcap(file: &Path, as_json: bool, cbom_file: Option<&Path>) -> Result<Exit
         && (r.error.is_none() || a.counts.packets > 0)
     {
         let text = serde_json::to_string_pretty(&pcap_cbom(&a, &ont))? + "\n";
-        std::fs::write(out, text).with_context(|| format!("cannot write {}", out.display()))?;
+        write_file(out, &text)?;
     }
     if let Some(e) = &r.error {
         return Err(cannot(e));
@@ -256,10 +257,23 @@ fn run_pcap(file: &Path, as_json: bool, cbom_file: Option<&Path>) -> Result<Exit
     Ok(ExitCode::from(if a.error.is_some() { 3 } else { 0 }))
 }
 
+/// Writes a `--cbom` or `--sarif` file.
+fn write_file(file: &Path, text: &str) -> Result<()> {
+    std::fs::write(file, text).map_err(|e| {
+        anyhow::anyhow!(
+            "cannot write {}: {e}; check that you can write there",
+            text::shown_path(file)
+        )
+    })
+}
+
 fn as_of_or_today(as_of: Option<String>) -> Result<String> {
     match as_of {
         Some(d) if is_date(&d) => Ok(d),
-        Some(d) => bail!("--as-of {d}: must be a calendar date, YYYY-MM-DD"),
+        Some(d) => bail!(
+            "--as-of {}: not a calendar date; write it as YYYY-MM-DD",
+            text::escape(&d)
+        ),
         None => Ok(today()),
     }
 }
@@ -284,12 +298,7 @@ fn run_plan(
         bail!(
             "no finding with id {} in {}; run `pqc-anything scan` to list the ids",
             text::escape(id),
-            text::escape(
-                &path
-                    .display()
-                    .to_string()
-                    .replace(std::path::MAIN_SEPARATOR, "/")
-            )
+            text::shown_path(path)
         );
     };
     let advice = plan::plan(f, &control, &set);
@@ -374,7 +383,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
     } = cli.command
     {
         if let Some(bad) = approved_by.iter().find(|a| !a.contains('@')) {
-            bail!("--approved-by {}: expected NAME@COMMIT", text::escape(bad));
+            bail!(
+                "--approved-by {}: not of the form NAME@COMMIT; give the approver's login and the change's last commit, as alice@1a2b3c4",
+                text::escape(bad)
+            );
         }
         let o = pqc_anything::gate::Options {
             repo: pqc_anything::tree::repo_root(Path::new("."))?,
@@ -453,7 +465,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
     {
         // Every input is checked here, before any connection.
         if ssh && expect {
-            bail!("--expect compares TLS endpoints with config.yaml and cannot be used with --ssh");
+            bail!(
+                "--expect compares TLS endpoints with config.yaml and cannot be used with --ssh; drop one of the two flags"
+            );
         }
         let as_of = as_of_or_today(as_of)?;
         // Read on demand: no walk of the directory, no git, git-ignored files visible.
@@ -479,8 +493,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         if let Some(file) = &cbom_file {
             let text =
                 serde_json::to_string_pretty(&probe_cbom(&rows, &as_of, &control.ontology))? + "\n";
-            std::fs::write(file, text)
-                .with_context(|| format!("cannot write {}", file.display()))?;
+            write_file(file, &text)?;
         }
         let policy = &control.policy.name;
         let out = if as_json {
@@ -532,12 +545,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     let mut r = scan(tree.as_ref(), &control, &as_of);
     if let Some(file) = &cbom_file {
-        let text = serde_json::to_string_pretty(&cbom(&r, &control.ontology))? + "\n";
-        std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))?;
+        write_file(
+            file,
+            &(serde_json::to_string_pretty(&cbom(&r, &control.ontology))? + "\n"),
+        )?;
     }
     if let Some(file) = &sarif_file {
-        let text = serde_json::to_string_pretty(&sarif(&r))? + "\n";
-        std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))?;
+        write_file(file, &(serde_json::to_string_pretty(&sarif(&r))? + "\n"))?;
     }
     if !check {
         let out = if as_json {

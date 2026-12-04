@@ -206,11 +206,13 @@ fn control_children(root: &Path, dir: &str) -> Result<Vec<Entry>> {
     let rd = match std::fs::read_dir(root.join(dir)) {
         Ok(rd) => rd,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e).with_context(|| format!("cannot list {dir}")),
+        Err(e) => bail!("cannot list {dir}: {e}; check that you can read the directory"),
     };
     let mut out = Vec::new();
     for e in rd {
-        let e = e.with_context(|| format!("cannot list {dir}"))?;
+        let e = e.map_err(|e| {
+            anyhow::anyhow!("cannot list {dir}: {e}; check that you can read the directory")
+        })?;
         if e.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
@@ -232,11 +234,7 @@ fn control_children(root: &Path, dir: &str) -> Result<Vec<Entry>> {
 
 /// An `OnDemand` tree rooted at `root`.
 pub fn open_on_demand(root: &Path) -> Result<Box<dyn Tree>> {
-    let root =
-        std::fs::canonicalize(root).with_context(|| format!("cannot open {}", root.display()))?;
-    if !root.is_dir() {
-        bail!("{} is not a directory", root.display());
-    }
+    let root = open_root(root)?;
     let mut entries = control_children(&root, ".pqc-anything")?;
     // `read_dir` follows a linked control directory; list the link so the loader refuses it.
     if std::fs::symlink_metadata(root.join(".pqc-anything")).is_ok_and(|m| m.is_symlink()) {
@@ -298,8 +296,12 @@ impl Tree for OnDemand {
     }
 }
 
-/// The context of the error when git cannot be started; `open_dir` matches it.
+/// The start of the error when git cannot be started; `open_dir` matches it.
 const NO_GIT: &str = "cannot run git";
+
+pub(crate) fn no_git(e: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!("{NO_GIT}: {e}; install git and put it on PATH")
+}
 
 /// Runs git without a shell and returns stdout. See `git_run`.
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
@@ -312,7 +314,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
 fn git_run(dir: &Path, args: &[&str], input: &[u8]) -> Result<std::process::Output> {
     let mut cmd = git_command(dir, args);
     let out = if input.is_empty() {
-        cmd.output().context(NO_GIT)?
+        cmd.output().map_err(no_git)?
     } else {
         git_with_input(cmd, input)?
     };
@@ -350,15 +352,18 @@ fn git_with_input(mut cmd: Command, input: &[u8]) -> Result<std::process::Output
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = cmd.spawn().context(NO_GIT)?;
-    let mut stdin = child.stdin.take().context(NO_GIT)?;
+    let mut child = cmd.spawn().map_err(no_git)?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| no_git("no pipe to its input"))?;
     let input = input.to_vec();
     // Written from a thread: git answers while it reads, and a full pipe would block both.
     let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &input));
-    let out = child.wait_with_output().context(NO_GIT)?;
-    let written = writer
-        .join()
-        .map_err(|_| anyhow::anyhow!("git input writer failed"))?;
+    let out = child.wait_with_output().map_err(no_git)?;
+    let written = writer.join().map_err(|_| {
+        anyhow::anyhow!("git input writer failed; this is a bug, report it as SECURITY.md says")
+    })?;
     // When git failed, its own message says why; a broken pipe would not.
     if out.status.success() {
         written?;
@@ -375,7 +380,10 @@ pub(crate) fn git_output(out: std::process::Output, args: &[&str]) -> Result<std
             .chars()
             .take(200)
             .collect();
-        bail!("git {} failed: {why}", args.first().copied().unwrap_or(""));
+        bail!(
+            "git {} failed: {why}; check the repository and the names given to git",
+            args.first().copied().unwrap_or("")
+        );
     }
     Ok(out)
 }
@@ -390,12 +398,19 @@ enum Class {
     BadName,
 }
 
-pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
-    let root =
-        std::fs::canonicalize(root).with_context(|| format!("cannot open {}", root.display()))?;
-    if !root.is_dir() {
-        bail!("{} is not a directory", root.display());
+/// The canonical path of the directory `root`, or the error that names it.
+fn open_root(root: &Path) -> Result<PathBuf> {
+    let shown = crate::report::text::shown_path(root);
+    let canonical = std::fs::canonicalize(root)
+        .map_err(|e| anyhow::anyhow!("cannot open {shown}: {e}; check the path"))?;
+    if !canonical.is_dir() {
+        bail!("{shown} is not a directory; give the path of a directory");
     }
+    Ok(canonical)
+}
+
+pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
+    let root = open_root(root)?;
     let mut git_tree = match git(&root, &["rev-parse", "--is-inside-work-tree"]) {
         Ok(o) => o.starts_with(b"true"),
         // Only "no repository" and "no git" mean a plain directory.
@@ -574,17 +589,18 @@ fn resolve_lexical(link_path: &str, target: &str) -> Option<String> {
 /// The top of the work tree that holds `dir`. `gate` and `check` work from it, so that a path
 /// means the same in every scan and every `git diff`, wherever the command runs.
 pub fn repo_root(dir: &Path) -> Result<PathBuf> {
-    let out = git(dir, &["rev-parse", "--show-toplevel"]).map_err(|_| {
+    let not_inside = || {
         anyhow::anyhow!(
             "{} is not inside a git work tree; run this command in the repository",
-            dir.display()
+            crate::report::text::shown_path(dir)
         )
-    })?;
+    };
+    let out = git(dir, &["rev-parse", "--show-toplevel"]).map_err(|_| not_inside())?;
     let root = String::from_utf8_lossy(&out)
         .trim_end_matches('\n')
         .to_string();
     if root.is_empty() {
-        bail!("{} is not inside a git work tree", dir.display());
+        return Err(not_inside());
     }
     Ok(PathBuf::from(root))
 }
@@ -607,34 +623,46 @@ pub fn default_branch(repo: &Path) -> Result<String> {
         }
     }
     bail!(
-        "no default branch in {}: no origin/HEAD, main or master",
-        repo.display()
+        "no default branch in {}: no origin/HEAD, main or master; run `git remote set-head origin --auto`, or create a branch main",
+        crate::report::text::shown_path(repo)
     )
 }
 
 /// The commit id of the best common ancestor of `a` and `b`.
 pub fn merge_base(repo: &Path, a: &str, b: &str) -> Result<String> {
     if a.starts_with('-') || b.starts_with('-') {
-        bail!("invalid revision");
+        bail!("invalid revision: it starts with `-`; name a branch, tag or commit");
     }
     let out = git(repo, &["merge-base", a, b])?;
     let sha = String::from_utf8_lossy(&out).trim().to_string();
     if sha.is_empty() {
-        bail!("no merge base of {a} and {b}");
+        bail!(
+            "no merge base of {} and {}; if this clone is shallow, fetch the full history (fetch-depth: 0)",
+            crate::report::text::escape(a),
+            crate::report::text::escape(b)
+        );
     }
     Ok(sha)
 }
 
 pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
     if rev.starts_with('-') {
-        bail!("invalid revision {rev}");
+        bail!(
+            "invalid revision {}: it starts with `-`; name a branch, tag or commit",
+            crate::report::text::escape(rev)
+        );
     }
     let spec = format!("{rev}^{{commit}}");
-    let no_commit = || format!("no commit {rev} in {}", repo.display());
-    let out = git(repo, &["rev-parse", "--verify", &spec]).with_context(no_commit)?;
+    let named = format!(
+        "{} in {}",
+        crate::report::text::escape(rev),
+        crate::report::text::shown_path(repo)
+    );
+    let out = git(repo, &["rev-parse", "--verify", &spec])
+        .with_context(|| format!("no commit {named}"))?; // error-advice: inner
     let sha = String::from_utf8_lossy(&out).trim().to_string();
     if sha.is_empty() {
-        bail!(no_commit());
+        bail!("no commit {named}; check the name with `git log --oneline`");
     }
     let listing = git(repo, &["ls-tree", "-r", "-z", "-l", &sha])?;
 

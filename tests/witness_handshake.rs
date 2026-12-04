@@ -213,7 +213,7 @@ fn a_script_without_the_executable_bit_says_how_to_fix_it() {
     let r = f.run(1);
     assert_eq!(
         failed(&r),
-        format!("{SCRIPT} is not executable: run `git update-index --chmod=+x {SCRIPT}`")
+        format!("{SCRIPT} is not executable; run `git update-index --chmod=+x {SCRIPT}`")
     );
 }
 

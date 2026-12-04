@@ -1,5 +1,6 @@
 //! The embedded ontology: algorithms, policies and libraries, and the lookups over them.
 use crate::model::Primitive;
+use crate::report::text::escape;
 use anyhow::{Result, bail};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -112,12 +113,15 @@ impl Ontology {
         for (i, a) in data.algorithms.iter().enumerate() {
             for n in std::iter::once(&a.name).chain(&a.aliases) {
                 if by_name.insert(key(n), i).is_some() {
-                    bail!("algorithm name or alias {n} is defined twice");
+                    bail!(
+                        "algorithm name or alias {} is defined twice; remove or rename one of them",
+                        escape(n)
+                    );
                 }
             }
             for o in &a.oid {
                 if by_oid.insert(o.clone(), i).is_some() {
-                    bail!("OID {o} is defined twice");
+                    bail!("OID {} is defined twice; remove one of them", escape(o));
                 }
             }
         }
@@ -130,15 +134,20 @@ impl Ontology {
 
     /// Adds entries from a YAML file. An addition may not redefine anything already present.
     pub fn with_additions(mut self, yaml: &str) -> Result<Ontology> {
-        let add: Data = serde_yaml_ng::from_str(yaml)?;
+        let add: Data = serde_yaml_ng::from_str(yaml).map_err(|e| {
+            anyhow::anyhow!("{}; correct the YAML at that place", escape(&e.to_string()))
+        })?;
         for p in &add.policies {
             if self.policy(&p.name).is_some() {
-                bail!("policy {} already exists", p.name);
+                bail!(
+                    "policy {} already exists; give the new policy another name",
+                    escape(&p.name)
+                );
             }
             if !CATEGORIES.contains(&p.min_category) {
                 bail!(
-                    "policy {}: min_category must be {} to {}",
-                    p.name,
+                    "policy {}: min_category is outside {} to {}; set a number in that range",
+                    escape(&p.name),
                     CATEGORIES.start(),
                     CATEGORIES.end()
                 );
@@ -146,15 +155,19 @@ impl Ontology {
         }
         for l in &add.libraries {
             if self.library(&l.ecosystem, &l.package).is_some() {
-                bail!("library {}:{} already exists", l.ecosystem, l.package);
+                bail!(
+                    "library {}:{} already exists; remove it from ontology.yaml",
+                    escape(&l.ecosystem),
+                    escape(&l.package)
+                );
             }
         }
         for l in &add.legacy_bearing {
             if self.legacy_bearing(&l.ecosystem, &l.package) {
                 bail!(
-                    "legacy-bearing library {}:{} already exists",
-                    l.ecosystem,
-                    l.package
+                    "legacy-bearing library {}:{} already exists; remove it from ontology.yaml",
+                    escape(&l.ecosystem),
+                    escape(&l.package)
                 );
             }
         }

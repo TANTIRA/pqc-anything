@@ -2,6 +2,7 @@
 //! This module defines the data format and the loader; matching happens elsewhere.
 use crate::model::{Kind, Observer, Primitive};
 use crate::ontology::Ontology;
+use crate::report::text::escape;
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -76,7 +77,9 @@ impl TryFrom<KeySizeYaml> for KeySizeFrom {
     fn try_from(y: KeySizeYaml) -> Result<Self, String> {
         match y {
             KeySizeYaml::Word(w) if w == "unknown" => Ok(Self::Unknown),
-            KeySizeYaml::Word(w) => Err(format!("key_size {w:?}: expected `unknown` or a map")),
+            KeySizeYaml::Word(w) => Err(format!(
+                "key_size {w:?}: not `unknown` and not a map; write `unknown` or a map such as {{arg: 1}}"
+            )),
             KeySizeYaml::Map(m) => match (m.arg, m.kwarg, m.object_key, m.fixed) {
                 (Some(a), None, None, None) => Ok(Self::Arg(a)),
                 (None, Some(k), None, None) => Ok(Self::Kwarg(k)),
@@ -85,7 +88,10 @@ impl TryFrom<KeySizeYaml> for KeySizeFrom {
                     key: o.key,
                 }),
                 (None, None, None, Some(n)) => Ok(Self::Fixed(n)),
-                _ => Err("key_size needs exactly one of arg, kwarg, object_key, fixed".into()),
+                _ => Err(
+                    "key_size names none or several of arg, kwarg, object_key, fixed; keep exactly one"
+                        .into(),
+                ),
             },
         }
     }
@@ -175,29 +181,44 @@ pub fn load_rules(user_rules_yaml: &[(String, String)], ontology: &Ontology) -> 
             .map(|(p, t)| (p.as_str(), t.as_str(), false)),
     );
     for (path, text, embedded) in files {
-        let file: RuleFile = serde_yaml_ng::from_str(text).map_err(|e| anyhow!("{path}: {e}"))?;
+        let shown = escape(path);
+        let file: RuleFile = serde_yaml_ng::from_str(text).map_err(|e| {
+            anyhow!(
+                "{shown}: {}; correct the rule file at that place",
+                escape(&e.to_string())
+            )
+        })?;
         for mut rule in file.rules {
-            let id = &rule.id;
+            let id = escape(&rule.id);
             if !matches!(rule.kind, Kind::LegacyUse | Kind::PqcUse | Kind::Selection) {
-                bail!("{path}: rule {id}: kind must be legacy-use, pqc-use or selection");
+                bail!(
+                    "{shown}: rule {id}: kind is not legacy-use, pqc-use or selection; set it to one of them"
+                );
             }
             if let Some(a) = &rule.algorithm
                 && ontology.algorithm(a).is_none()
             {
-                bail!("{path}: rule {id}: unknown algorithm {a}");
+                bail!(
+                    "{shown}: rule {id}: unknown algorithm {}; use a name the ontology lists, or add it in .pqc-anything/ontology.yaml",
+                    escape(a)
+                );
             }
             if !ids.insert(rule.id.clone()) {
-                bail!("{path}: rule {id}: duplicate rule id");
+                bail!(
+                    "{shown}: rule {id}: duplicate rule id; give the rule an id that no other rule uses (`scan --list-rules` lists them)"
+                );
             }
             if rule.symbols.is_empty() && rule.imports.is_empty() {
-                bail!("{path}: rule {id}: needs symbols or imports");
+                bail!("{shown}: rule {id}: no symbols and no imports; list at least one of them");
             }
             // A selection fires on an unreadable argument, or it is a use whose key size is unknown.
             if rule.kind == Kind::Selection
                 && rule.selector_arg.is_none()
                 && rule.key_size != Some(KeySizeFrom::Unknown)
             {
-                bail!("{path}: rule {id}: a selection needs selector_arg or key_size: unknown");
+                bail!(
+                    "{shown}: rule {id}: a selection needs selector_arg or key_size: unknown; add one of them"
+                );
             }
             rule.embedded = embedded;
             rule.source = path.to_string();

@@ -117,9 +117,11 @@ fn probe_one(ep: &Endpoint, control: &Control, timeout: Duration) -> Row {
     row
 }
 
+const INTERNAL: &str = "internal error; this is a bug, report it as SECURITY.md says";
+
 /// A panic in one probe becomes that endpoint's error, so it cannot stop the run.
 fn caught<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err("internal error".to_string()))
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err(INTERNAL.to_string()))
 }
 
 #[cfg(test)]
@@ -128,10 +130,7 @@ mod tests {
 
     #[test]
     fn a_panic_is_an_internal_error() {
-        assert_eq!(
-            caught::<()>(|| panic!("boom")),
-            Err("internal error".to_string())
-        );
+        assert_eq!(caught::<()>(|| panic!("boom")), Err(INTERNAL.to_string()));
         assert_eq!(caught(|| Ok::<_, String>(1)), Ok(1));
     }
 

@@ -119,7 +119,11 @@ fn an_approval_without_an_at_sign_is_exit_3() {
     let (r, base) = base_repo();
     let o = r.gate(&["gate", "--base", &base, "--approved-by", "alice"]);
     assert_eq!(code(&o), 3);
-    assert!(err(&o).contains("expected NAME@COMMIT"), "{}", err(&o));
+    assert!(
+        err(&o).contains("not of the form NAME@COMMIT"),
+        "{}",
+        err(&o)
+    );
     assert_eq!(out(&o), "");
 }
 

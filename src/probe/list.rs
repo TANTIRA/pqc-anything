@@ -10,26 +10,26 @@ use std::path::Path;
 
 /// "host:port" or "[v6]:port" => (host, port). Refuses ranges, CIDR blocks, wildcards.
 pub fn parse_target(text: &str) -> Result<(String, u16), String> {
-    let bad = |why: &str| Err(format!("{text:?} is not an endpoint: {why}"));
+    let bad = |why: &str| Err(format!("{text:?} is not an endpoint; {why}"));
     // ASCII only: international names are written in punycode, and this keeps
     // direction marks and look-alike characters out of the list.
     if text.chars().any(|c| !c.is_ascii_graphic()) {
-        return bad("it holds a space, control or non-ASCII character");
+        return bad("remove the space, control or non-ASCII character it holds");
     }
     if text.contains(['*', '/', '?', ',', '{', '}']) {
-        return bad("ranges, CIDR blocks and wildcards are not accepted");
+        return bad("name one host, since ranges, CIDR blocks and wildcards are not accepted");
     }
     let (host, port) = if let Some(rest) = text.strip_prefix('[') {
         let Some((h, p)) = rest.split_once("]:") else {
-            return bad("expected [v6]:port");
+            return bad("write it as [v6]:port");
         };
         if h.parse::<Ipv6Addr>().is_err() {
-            return bad("not an IPv6 address");
+            return bad("put an IPv6 address between the brackets");
         }
         (h, p)
     } else {
         let Some((h, p)) = text.rsplit_once(':') else {
-            return bad("expected host:port");
+            return bad("write it as host:port");
         };
         if h.contains([':', '[', ']']) {
             return bad("write an IPv6 address as [v6]:port");
@@ -39,36 +39,48 @@ pub fn parse_target(text: &str) -> Result<(String, u16), String> {
             && h.chars()
                 .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
         {
-            return bad("address ranges are not accepted");
+            return bad("name one address, since address ranges are not accepted");
         }
         (h, p)
     };
     if host.is_empty() {
-        return bad("the host is empty");
+        return bad("name the host before the port");
     }
     match port.parse::<u16>() {
         Ok(p) if p > 0 && port.bytes().all(|b| b.is_ascii_digit()) => Ok((host.to_string(), p)),
-        _ => bad("the port must be one number from 1 to 65535"),
+        _ => bad("give the port as one number from 1 to 65535"),
     }
 }
 
 /// Reads at most `SIZE_CAP` bytes; a larger file is refused before it is held whole.
 fn read_capped(file: &Path) -> Result<Vec<u8>, String> {
-    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
+    let err = |e: &dyn std::fmt::Display| {
+        format!(
+            "{}: {e}; check the path and that you can read the file",
+            crate::report::text::shown_path(file)
+        )
+    };
     let mut bytes = Vec::new();
     std::fs::File::open(file)
         .and_then(|f| f.take(SIZE_CAP + 1).read_to_end(&mut bytes))
         .map_err(|e| err(&e))?;
     if bytes.len() as u64 > SIZE_CAP {
-        return Err(err(&format!("larger than {SIZE_CAP} bytes")));
+        return Err(format!(
+            "{}: larger than {SIZE_CAP} bytes; give a smaller file",
+            crate::report::text::shown_path(file)
+        ));
     }
     Ok(bytes)
 }
 
 /// The addresses of a target file, in file order. Errors name the line: "line 3: ...".
 pub fn read_targets(file: &Path) -> Result<Vec<String>, String> {
-    let text = String::from_utf8(read_capped(file)?)
-        .map_err(|_| format!("{}: not valid UTF-8", file.display()))?;
+    let text = String::from_utf8(read_capped(file)?).map_err(|_| {
+        format!(
+            "{}: not valid UTF-8; save it as UTF-8 text",
+            crate::report::text::shown_path(file)
+        )
+    })?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -108,19 +120,22 @@ impl std::fmt::Display for ListError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::CaWithSsh => {
-                f.write_str("--ca is for TLS endpoints and cannot be used with --ssh")
+                f.write_str("--ca is for TLS endpoints and cannot be used with --ssh; drop --ca")
             }
             Self::SshNeedsList => {
-                f.write_str("--ssh needs endpoints typed on the command line or in --targets")
+                f.write_str("--ssh needs endpoints typed on the command line or in --targets; type host:port or give --targets <file>")
             }
             Self::Targets(m) | Self::CliCa(m) | Self::BadAddress(m) => f.write_str(m),
             Self::CaUnreadable {
                 address,
                 path,
                 reason,
-            } => write!(f, "{address}: cannot read ca file {path:?}: {reason}"),
+            } => write!(
+                f,
+                "{address}: cannot read ca file {path:?}: {reason}; check the `ca` path in config.yaml"
+            ),
             Self::NoEndpoints => f.write_str(
-                "no endpoints to probe: type host:port, give --targets <file>, or list \
+                "no endpoints to probe; type host:port, give --targets <file>, or list \
 endpoints under an asset in .pqc-anything/config.yaml",
             ),
         }
@@ -441,7 +456,7 @@ mod tests {
         assert!(matches!(e, ListError::NoEndpoints), "{e:?}");
         assert_eq!(
             e.to_string(),
-            "no endpoints to probe: type host:port, give --targets <file>, or list endpoints \
+            "no endpoints to probe; type host:port, give --targets <file>, or list endpoints \
 under an asset in .pqc-anything/config.yaml"
         );
     }

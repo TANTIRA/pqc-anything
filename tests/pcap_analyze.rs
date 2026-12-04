@@ -155,7 +155,7 @@ fn not_a_capture_says_so() {
     let a = analyze(&b"hello, this is text"[..], &Ontology::embedded());
     assert_eq!(
         a.error.as_deref(),
-        Some("not a pcap or pcapng file: save the capture as .pcap or .pcapng")
+        Some("not a pcap or pcapng file; save the capture as .pcap or .pcapng")
     );
     assert!(a.sessions.is_empty());
 }

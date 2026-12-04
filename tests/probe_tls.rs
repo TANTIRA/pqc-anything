@@ -45,6 +45,8 @@ fn support_servers_answer() {
 use pqc_anything::ontology::Ontology;
 use pqc_anything::probe::offer::{Offers, offers};
 use pqc_anything::probe::tls::{Outcome, handshake, roots};
+
+const CLIENT_CERT_DEMANDED: &str = "not probed: the server demands a client certificate; probe sends none, so read this endpoint another way, such as a capture";
 use pqc_anything::probe::{Endpoint, Protocol};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -192,7 +194,7 @@ fn required_client_cert_is_demanded() {
     };
     let addr = tls_server(vec![kx_group::X25519], &p, opts);
     let err = probe_tls(&trusted(addr, &p), &Control::defaults(), T).unwrap_err();
-    assert_eq!(err, "not probed: the server demands a client certificate");
+    assert_eq!(err, CLIENT_CERT_DEMANDED);
 }
 
 #[test]
@@ -206,7 +208,7 @@ fn late_refusal_is_still_demanded() {
     let addr = tls_server(vec![kx_group::X25519], &p, opts);
     let start = Instant::now();
     let err = probe_tls(&trusted(addr, &p), &Control::defaults(), T).unwrap_err();
-    assert_eq!(err, "not probed: the server demands a client certificate");
+    assert_eq!(err, CLIENT_CERT_DEMANDED);
     assert!(start.elapsed() >= Duration::from_millis(300));
 }
 
@@ -259,7 +261,7 @@ fn a_refusal_alert_that_arrives_in_two_pieces_is_still_demanded() {
     };
     let addr = tls_server(vec![kx_group::X25519], &p, opts);
     let err = probe_tls(&trusted(addr, &p), &Control::defaults(), T).unwrap_err();
-    assert_eq!(err, "not probed: the server demands a client certificate");
+    assert_eq!(err, CLIENT_CERT_DEMANDED);
 }
 
 #[test]
@@ -549,7 +551,10 @@ fn a_silent_host_is_an_error_after_four_timeouts() {
     let t = Duration::from_millis(200);
     let start = Instant::now();
     let r = probe_tls(&trusted(silent_server(), &ec()), &Control::defaults(), t);
-    assert_eq!(r.unwrap_err(), "no reply");
+    assert_eq!(
+        r.unwrap_err(),
+        "no reply; check that the endpoint serves TLS on this port"
+    );
     // Four timeouts are 800 ms; nine handshakes with retries would be 3.6 s.
     assert!(
         start.elapsed() < Duration::from_millis(2500),
@@ -660,7 +665,13 @@ fn ssh_silent_or_refused_server_is_an_error_within_one_deadline() {
         &Control::defaults(),
         Duration::from_millis(300),
     );
-    assert_eq!(silent, Err("no reply before the deadline".to_string()));
+    assert_eq!(
+        silent,
+        Err(
+            "no reply before the deadline; check that the endpoint serves SSH on this port"
+                .to_string()
+        )
+    );
     assert!(start.elapsed() < Duration::from_millis(900));
     let start = Instant::now();
     assert!(probe_ssh(&ssh_ep(dead_addr()), &Control::defaults(), T).is_err());

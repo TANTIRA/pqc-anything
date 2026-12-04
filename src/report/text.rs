@@ -34,6 +34,15 @@ pub fn escape(s: &str) -> String {
         .collect()
 }
 
+/// A path the user gave, for a message: `/` on every platform, then `escape`.
+pub fn shown_path(p: &std::path::Path) -> String {
+    escape(
+        &p.display()
+            .to_string()
+            .replace(std::path::MAIN_SEPARATOR, "/"),
+    )
+}
+
 fn or_dash(n: Option<u8>) -> String {
     n.map_or("-".to_string(), |n| n.to_string())
 }

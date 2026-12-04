@@ -4,6 +4,7 @@
 
 use crate::model::{Dimension, PathClass, Posture};
 use crate::ontology::{CATEGORIES, Ontology, Policy};
+use crate::report::text::escape;
 use crate::scan::chooses_in::{MAX_DEPTH, too_deep};
 use crate::tree::{EntryKind, SIZE_CAP, Tree};
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
@@ -190,7 +191,7 @@ pub struct ConfigError {
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.file, self.field)?;
+        write!(f, "{}: {}", escape(&self.file), escape(&self.field))?;
         if let Some(l) = self.line {
             write!(f, " (line {l})")?;
         }
@@ -222,10 +223,14 @@ const DEFAULT_DOC: &[&str] = &["**/*.md", "**/*.rst", "**/*.adoc"];
 
 /// The policy used when `config.yaml` names none.
 const DEFAULT_POLICY: &str = "nist";
-const DATE_MSG: &str = "must be a calendar date, YYYY-MM-DD";
+const DATE_MSG: &str = "not a calendar date; write it as YYYY-MM-DD";
 
 fn category_msg() -> String {
-    format!("must be {} to {}", CATEGORIES.start(), CATEGORIES.end())
+    format!(
+        "is outside {} to {}; set a number in that range",
+        CATEGORIES.start(),
+        CATEGORIES.end()
+    )
 }
 
 /// `*` stays inside one path segment; `**` crosses directories.
@@ -236,7 +241,7 @@ fn glob(pattern: &str) -> Result<Glob, globset::Error> {
 fn glob_set(file: &str, field: &str, patterns: &[String]) -> Result<GlobSet, ConfigError> {
     let mut b = GlobSetBuilder::new();
     for (i, p) in patterns.iter().enumerate() {
-        let g = glob(p).map_err(|e| err(file, format!("{field}[{i}]"), e.to_string()))?;
+        let g = glob(p).map_err(|e| err(file, format!("{field}[{i}]"), bad_glob(&e)))?;
         b.add(g);
     }
     b.build().map_err(|e| err(file, field, e.to_string()))
@@ -334,14 +339,14 @@ fn check_witness_fields(
             return Err(err(
                 file,
                 f(&format!("witness.{name}")),
-                format!("a {kind} witness does not use `{name}`: remove it"),
+                format!("a {kind} witness does not use `{name}`; remove it"),
             ));
         }
         if !present && needs.contains(&name) {
             return Err(err(
                 file,
                 f(&format!("witness.{name}")),
-                format!("a {kind} witness needs `{name}`: add it"),
+                format!("a {kind} witness needs `{name}`; add it"),
             ));
         }
     }
@@ -350,7 +355,7 @@ fn check_witness_fields(
             file,
             f("witness.address"),
             format!(
-                "{a:?} must be a loopback address: 127.0.0.1:<port>, [::1]:<port> or localhost:<port>"
+                "{a:?} is not a loopback address; use 127.0.0.1:<port>, [::1]:<port> or localhost:<port>"
             ),
         ));
     }
@@ -360,7 +365,7 @@ fn check_witness_fields(
         return Err(err(
             file,
             f("witness.timeout_seconds"),
-            format!("must be 1 to {MAX_WITNESS_TIMEOUT} seconds"),
+            format!("is outside 1 to {MAX_WITNESS_TIMEOUT} seconds; set a number in that range"),
         ));
     }
     Ok(())
@@ -404,8 +409,17 @@ enum Src<'a> {
     Dir { base: PathBuf, config: PathBuf },
 }
 
-const TOO_LARGE: &str = "larger than the 1 MiB size cap: not read";
-const NOT_A_LINK: &str = "a control file must be a regular file, not a link";
+const TOO_LARGE: &str = "larger than the 1 MiB size cap, so not read; make the file smaller";
+const NOT_A_LINK: &str =
+    "a control file must be a regular file, not a link; replace the link with the file";
+
+fn cannot_read(e: &std::io::Error) -> String {
+    format!("{e}; check that you can read it")
+}
+
+fn bad_glob(e: &globset::Error) -> String {
+    format!("{}; correct the pattern", escape(&e.to_string()))
+}
 
 impl Src<'_> {
     /// `Ok(None)` when the file does not exist. Returns (name for messages, text). A file over the
@@ -417,7 +431,9 @@ impl Src<'_> {
                 return Err(err(file, "(file)", TOO_LARGE));
             }
             if too_deep(text) {
-                let why = format!("brackets nested deeper than {MAX_DEPTH}: not parsed");
+                let why = format!(
+                    "brackets nested deeper than {MAX_DEPTH}, so not parsed; nest them less"
+                );
                 return Err(err(file, "(file)", why));
             }
         }
@@ -440,9 +456,14 @@ impl Src<'_> {
                 }
                 let bytes = t
                     .read(&path)
-                    .map_err(|e| err(&path, "(file)", e.to_string()))?;
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| err(&path, "(file)", "the file is not valid UTF-8"))?;
+                    .map_err(|e| err(&path, "(file)", cannot_read(&e)))?;
+                let text = String::from_utf8(bytes).map_err(|_| {
+                    err(
+                        &path,
+                        "(file)",
+                        "the file is not valid UTF-8; save it as UTF-8 text",
+                    )
+                })?;
                 Ok(Some((path, text)))
             }
             Src::Dir { base, config } => {
@@ -455,7 +476,7 @@ impl Src<'_> {
                 let file = match std::fs::File::open(&path) {
                     Ok(f) => f,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                    Err(e) => return Err(err(&shown, "(file)", e.to_string())),
+                    Err(e) => return Err(err(&shown, "(file)", cannot_read(&e))),
                 };
                 if file.metadata().is_ok_and(|m| m.len() > SIZE_CAP) {
                     return Err(err(&shown, "(file)", TOO_LARGE));
@@ -466,7 +487,7 @@ impl Src<'_> {
                     &mut std::io::Read::take(file, SIZE_CAP + 1),
                     &mut text,
                 )
-                .map_err(|e| err(&shown, "(file)", e.to_string()))?;
+                .map_err(|e| err(&shown, "(file)", cannot_read(&e)))?;
                 Ok(Some((shown, text)))
             }
         }
@@ -489,11 +510,15 @@ impl Src<'_> {
                         let mut v = Vec::new();
                         for e in rd {
                             let name = e
-                                .map_err(|e| err(&shown, "(file)", e.to_string()))?
+                                .map_err(|e| err(&shown, "(file)", cannot_read(&e)))?
                                 .file_name()
                                 .into_string()
                                 .map_err(|n| {
-                                    err(&shown, "(file)", format!("file name {n:?} is not UTF-8"))
+                                    err(
+                                        &shown,
+                                        "(file)",
+                                        format!("file name {n:?} is not UTF-8; rename the file"),
+                                    )
                                 })?;
                             if name.ends_with(".yaml") {
                                 v.push(name);
@@ -502,7 +527,7 @@ impl Src<'_> {
                         v
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                    Err(e) => return Err(err(&shown, "(file)", e.to_string())),
+                    Err(e) => return Err(err(&shown, "(file)", cannot_read(&e))),
                 }
             }
         };
@@ -511,8 +536,13 @@ impl Src<'_> {
             .iter()
             .map(|n| {
                 let name = format!("rules/{n}");
-                self.read(&name)?
-                    .ok_or_else(|| err(&name, "(file)", "the file disappeared while it was read"))
+                self.read(&name)?.ok_or_else(|| {
+                    err(
+                        &name,
+                        "(file)",
+                        "the file disappeared while it was read; run the command again",
+                    )
+                })
             })
             .collect()
     }
@@ -522,11 +552,18 @@ fn parse<T: serde::de::DeserializeOwned>(file: &str, text: &str) -> Result<T, Co
     serde_yaml_ng::from_str(text).map_err(|e| {
         let msg = e.to_string();
         let line = e.location().map(|l| l.line());
+        let advice = if msg.contains("unknown field `") {
+            "remove the key or correct its name"
+        } else if msg.contains("missing field `") {
+            "add the key"
+        } else {
+            "correct the YAML at that place"
+        };
         ConfigError {
             file: file.to_string(),
             field: field_of(&msg, text, line),
             line,
-            message: msg,
+            message: format!("{}; {advice}", escape(&msg)),
         }
     })
 }
@@ -577,11 +614,11 @@ fn parse_waivers(file: &str, text: &str) -> Result<Vec<Waiver>, ConfigError> {
                 return Err(err(
                     file,
                     format!("waivers[{i}].{name}"),
-                    "is required and must not be empty",
+                    "is missing or empty; fill it in",
                 ));
             }
         }
-        glob(&w.path).map_err(|e| err(file, format!("waivers[{i}].path"), e.to_string()))?;
+        glob(&w.path).map_err(|e| err(file, format!("waivers[{i}].path"), bad_glob(&e)))?;
         if !is_date(&w.expires) {
             return Err(err(file, format!("waivers[{i}].expires"), DATE_MSG));
         }
@@ -636,7 +673,7 @@ pub fn load_control(
         return Err(err(
             &e.path,
             "(file)",
-            "a control directory must be a directory, not a link",
+            "a control directory must be a directory, not a link; replace the link with the directory",
         ));
     }
 
@@ -652,7 +689,7 @@ pub fn load_control(
         return Err(err(
             &p.display().to_string(),
             "(file)",
-            "the configuration file does not exist",
+            "the configuration file does not exist; check the --config path",
         ));
     }
     let waivers = || -> Result<Vec<Waiver>, ConfigError> {
@@ -674,7 +711,15 @@ pub fn load_control(
     let policy_name = raw.policy.as_deref().unwrap_or(DEFAULT_POLICY);
     let policy = ontology
         .policy(policy_name)
-        .ok_or_else(|| err(&file, "policy", format!("unknown policy {policy_name:?}")))?
+        .ok_or_else(|| {
+            err(
+                &file,
+                "policy",
+                format!(
+                    "unknown policy {policy_name:?}; name a policy the ontology lists, such as nist"
+                ),
+            )
+        })?
         .clone();
     let min_category = match raw.min_category {
         None => policy.min_category,
@@ -686,8 +731,9 @@ pub fn load_control(
                 &file,
                 "min_category",
                 format!(
-                    "cannot be below {}, the minimum of policy {}",
-                    policy.min_category, policy.name
+                    "cannot be below {}, the minimum of policy {}; raise it, or choose another policy",
+                    policy.min_category,
+                    escape(&policy.name)
                 ),
             ));
         }
@@ -709,7 +755,7 @@ pub fn load_control(
         return Err(err(
             &file,
             format!("approvers[{i}]"),
-            "must be a GitHub login: letters, digits and hyphens, 1 to 39 characters, not starting with a hyphen",
+            "is not a GitHub login; write letters, digits and hyphens, 1 to 39 characters, not starting with a hyphen",
         ));
     }
 
@@ -718,13 +764,16 @@ pub fn load_control(
     for (i, a) in raw.assets.iter().enumerate() {
         let f = |s: &str| format!("assets[{i}].{s}");
         if a.name.trim().is_empty() {
-            return Err(err(&file, f("name"), "must not be empty"));
+            return Err(err(&file, f("name"), "is empty; give the asset a name"));
         }
         if !names.insert(a.name.as_str()) {
             return Err(err(
                 &file,
                 f("name"),
-                format!("asset name {:?} is used twice", a.name),
+                format!(
+                    "asset name {:?} is used twice; give each asset its own name",
+                    a.name
+                ),
             ));
         }
         if a.min_category.is_some_and(|m| !CATEGORIES.contains(&m)) {
@@ -739,7 +788,7 @@ pub fn load_control(
                 return Err(err(
                     &file,
                     f("witness.start"),
-                    "must be a file under a path listed in `protected`",
+                    "is not under a path listed in `protected`; add its path to `protected`",
                 ));
             }
             for (d, p) in a.expect.iter().filter(|(_, p)| **p > Posture::Classical) {
@@ -748,14 +797,14 @@ pub fn load_control(
                     return Err(err(
                         &file,
                         field,
-                        "the witness does not cover this dimension",
+                        "the witness does not cover this dimension; use a witness that reads it, or remove the expectation",
                     ));
                 }
                 if *p > witness_max(&w.kind) {
                     return Err(err(
                         &file,
                         field,
-                        "the witness cannot read a posture this high",
+                        "the witness cannot read a posture this high; lower the expectation, or use a witness that reads it",
                     ));
                 }
             }
@@ -765,13 +814,13 @@ pub fn load_control(
             return Err(err(
                 &file,
                 f("expect"),
-                "an expectation above classical needs a witness",
+                "an expectation above classical needs a witness; add a witness to the asset",
             ));
         }
         for (j, e) in a.endpoints.iter().enumerate() {
             let ef = |s: &str| f(&format!("endpoints[{j}].{s}"));
             if e.address.trim().is_empty() {
-                return Err(err(&file, ef("address"), "must not be empty"));
+                return Err(err(&file, ef("address"), "is empty; give host:port"));
             }
             // Two assets may not claim one endpoint: the stricter one could be dropped unseen.
             if let Some(other) = address_owner.insert(address_key(&e.address), a.name.as_str())
@@ -781,8 +830,10 @@ pub fn load_control(
                     &file,
                     ef("address"),
                     format!(
-                        "endpoint {} is listed under assets {other} and {}",
-                        e.address, a.name
+                        "endpoint {} is listed under assets {} and {}; list it under one asset only",
+                        escape(&e.address),
+                        escape(other),
+                        escape(&a.name)
                     ),
                 ));
             }
@@ -793,7 +844,7 @@ pub fn load_control(
                 return Err(err(
                     &file,
                     ef("expect.stored_data"),
-                    "an endpoint speaks only for key_exchange and signature",
+                    "an endpoint speaks only for key_exchange and signature; remove stored_data",
                 ));
             }
         }
@@ -806,8 +857,8 @@ pub fn load_control(
                             &file,
                             f(&format!("expect.{}", dim_name(d))),
                             format!(
-                                "is below the expectation of endpoint {} that has no `from` date",
-                                e.address
+                                "is below the expectation of endpoint {} that has no `from` date; raise it, or give the endpoint a `from` date",
+                                escape(&e.address)
                             ),
                         ));
                     }
@@ -821,7 +872,11 @@ pub fn load_control(
             return Err(err(&file, format!("targets[{i}].date"), DATE_MSG));
         }
         if t.asset.as_deref().is_some_and(|n| !names.contains(n)) {
-            return Err(err(&file, format!("targets[{i}].asset"), "names no asset"));
+            return Err(err(
+                &file,
+                format!("targets[{i}].asset"),
+                "names no asset; name one of `assets`",
+            ));
         }
     }
 
@@ -1445,7 +1500,7 @@ mod tests {
                 "      kind: handshake\n      address: \"{bad}\"\n      ca: \"ca.pem\"\n"
             )));
             assert_eq!(e.field, "assets[0].witness.address", "{bad}: {e}");
-            assert!(e.message.contains("must be a loopback address"), "{e}");
+            assert!(e.message.contains("is not a loopback address"), "{e}");
         }
         for good in ["127.0.0.1:1", "[::1]:443", "localhost:8443"] {
             assert!(is_loopback(good), "{good}");

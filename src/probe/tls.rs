@@ -24,6 +24,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+const CA_ADVICE: &str = "give a PEM file that holds the CA certificate";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Done {
     pub group: String,
@@ -57,13 +59,13 @@ pub fn roots(ca_pem: Option<&[u8]>) -> Result<Arc<RootCertStore>, String> {
     };
     let mut store = RootCertStore::empty();
     for cert in CertificateDer::pem_slice_iter(pem) {
-        let cert = cert.map_err(|e| format!("bad CA file: {e}"))?;
+        let cert = cert.map_err(|e| format!("bad CA file: {e}; {CA_ADVICE}"))?;
         store
             .add(cert)
-            .map_err(|e| format!("bad CA certificate: {e}"))?;
+            .map_err(|e| format!("bad CA certificate: {e}; {CA_ADVICE}"))?;
     }
     if store.is_empty() {
-        return Err("the CA file holds no certificate".to_string());
+        return Err(format!("the CA file holds no certificate; {CA_ADVICE}"));
     }
     Ok(Arc::new(store))
 }
@@ -127,7 +129,11 @@ fn handshake_with(
         Err(e) if is_resolve_timeout(&e) => {
             return Outcome::ResolveTimeout(format!("cannot connect: {e}"));
         }
-        Err(e) => return Outcome::NoConnection(format!("cannot connect: {e}")),
+        Err(e) => {
+            return Outcome::NoConnection(format!(
+                "cannot connect: {e}; check the host, the port and the network"
+            ));
+        }
     };
     let mut io = Timed {
         sock,
@@ -280,9 +286,16 @@ pub fn probe_tls(
             Outcome::NoConnection(e) | Outcome::ResolveTimeout(e) if first => {
                 return Err(e.clone());
             }
-            Outcome::Untrusted(e) => return Err(format!("untrusted certificate: {e}")),
+            Outcome::Untrusted(e) => {
+                return Err(format!(
+                    "untrusted certificate: {e}; give the CA that issued it with --ca, or with `ca` in config.yaml"
+                ));
+            }
             Outcome::ClientCertDemanded => {
-                return Err("not probed: the server demands a client certificate".to_string());
+                return Err(
+                    "not probed: the server demands a client certificate; probe sends none, so read this endpoint another way, such as a capture"
+                        .to_string(),
+                );
             }
             Outcome::Done(d) if first_chain.is_none() => first_chain = Some(d.chain.clone()),
             _ => {}
@@ -308,7 +321,9 @@ pub fn probe_tls(
         }
     };
     let Some(chain) = sig_both.or(first_chain) else {
-        return Err("no handshake succeeded".to_string());
+        return Err(
+            "no handshake succeeded; check that the endpoint serves TLS on this port".to_string(),
+        );
     };
     let mut names: Vec<String> = Vec::new();
     for oid in chain {
@@ -422,7 +437,7 @@ fn dimension(
         outs.push(run(offer)?);
         // Silent to both single-kind key-exchange hellos: the host does not answer at all.
         if dim == Dim::Kx && outs.len() == 2 && outs.iter().all(|x| *x == Outcome::NoReply) {
-            return Err("no reply".to_string());
+            return Err("no reply; check that the endpoint serves TLS on this port".to_string());
         }
     }
     let s: Vec<Seen> = outs.iter().map(seen).collect();
