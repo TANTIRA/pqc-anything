@@ -511,7 +511,10 @@ fn export_never_writes_through_a_link_it_wrote() {
     let into = tempfile::tempdir().unwrap();
     let res = export(r.dir.path(), &c, into.path());
     assert!(is_empty_dir(&target), "wrote outside the target directory");
-    if folds_case(into.path()) {
+    if cfg!(windows) {
+        let err = res.unwrap_err().to_string();
+        assert!(err.contains("links cannot be exported"), "{err}");
+    } else if folds_case(into.path()) {
         let err = res.unwrap_err().to_string();
         assert!(err.contains("collides with"), "{err}");
         assert!(

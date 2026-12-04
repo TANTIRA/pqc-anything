@@ -409,7 +409,7 @@ fn errors_exit_3() {
     assert_eq!(out.status.code(), Some(3));
 }
 
-/// Every path under `dir` (but `.git`) with its size and modification time.
+/// Every path under `dir` (but `.git`) with its size and, for a file, its modification time.
 fn listing(dir: &Path, out: &mut Vec<(String, u64, std::time::SystemTime)>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let e = e.unwrap();
@@ -417,11 +417,13 @@ fn listing(dir: &Path, out: &mut Vec<(String, u64, std::time::SystemTime)>) {
             continue;
         }
         let m = e.metadata().unwrap();
-        out.push((
-            e.path().display().to_string(),
-            m.len(),
-            m.modified().unwrap(),
-        ));
+        // NTFS settles the time of a new directory late, so only a file's time is compared.
+        let time = if m.is_dir() {
+            std::time::UNIX_EPOCH
+        } else {
+            m.modified().unwrap()
+        };
+        out.push((e.path().display().to_string(), m.len(), time));
         if m.is_dir() {
             listing(&e.path(), out);
         }
@@ -678,6 +680,8 @@ fn check_targets_exit_codes() {
     assert!(v.get("targets").is_none());
 }
 
+// Windows refuses a control character in a file name.
+#[cfg(unix)]
 #[test]
 fn the_text_report_escapes_text_from_the_tree() {
     let t = tempfile::tempdir().unwrap();

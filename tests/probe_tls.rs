@@ -71,6 +71,10 @@ fn ep(addr: SocketAddr) -> Endpoint {
 
 const T: Duration = Duration::from_secs(5);
 
+/// The longest one connection to a closed port may take. Windows tries a refused loopback
+/// connection again for about two seconds before it reports the refusal; still under `T`.
+const REFUSED: Duration = Duration::from_millis(if cfg!(windows) { 4000 } else { 1000 });
+
 fn run(addr: SocketAddr, trust: &Pki, offer: &pqc_anything::probe::offer::Offer) -> Outcome {
     let r = roots(Some(trust.ca_pem.as_bytes())).unwrap();
     handshake(&ep(addr), offer, r, T)
@@ -543,7 +547,7 @@ fn a_dead_host_is_an_error_after_one_retry() {
     let r = probe_tls(&trusted(dead_addr(), &ec()), &Control::defaults(), T);
     let err = r.unwrap_err();
     assert!(err.starts_with("cannot connect: "), "{err}");
-    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(start.elapsed() < REFUSED * 2);
 }
 
 #[test]
@@ -675,7 +679,7 @@ fn ssh_silent_or_refused_server_is_an_error_within_one_deadline() {
     assert!(start.elapsed() < Duration::from_millis(900));
     let start = Instant::now();
     assert!(probe_ssh(&ssh_ep(dead_addr()), &Control::defaults(), T).is_err());
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < REFUSED);
 }
 
 // ---- Task 9: running many endpoints concurrently ----

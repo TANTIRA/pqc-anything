@@ -308,6 +308,8 @@ fn a_link_between_the_root_and_the_file_is_refused() {
     pqc_anything::fix::check_path(td.path(), ".pqc-anything/config.yaml").unwrap();
 }
 
+// Windows refuses a quote or a control character in a file name.
+#[cfg(unix)]
 #[test]
 fn a_path_the_patch_cannot_name_is_refused() {
     for bad in ["de\"ploy", "de\u{1}ploy"] {

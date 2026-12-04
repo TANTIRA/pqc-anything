@@ -143,6 +143,8 @@ fn a_usage_error_is_exit_3() {
     assert_eq!(code(&r.gate(&["check"])), 3);
 }
 
+// Windows refuses a control character in a file name.
+#[cfg(unix)]
 #[test]
 fn text_from_the_tree_is_escaped_in_text_and_kept_in_json() {
     let (r, base) = base_repo();
@@ -335,7 +337,11 @@ fn listing(dir: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(dir: &std::path::Path, root: &std::path::Path, into: &mut BTreeMap<String, Vec<u8>>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
-            let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let rel = p
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             if p.is_dir() {
                 into.insert(format!("{rel}/"), vec![]);
                 walk(&p, root, into);

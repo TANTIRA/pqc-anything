@@ -256,10 +256,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-// shortcut: no file identity off unix, so a hard link is not caught; add it with Windows CI (Plan 8).
+// Off unix the canonical path of an existing file has the name as the disk holds it, so a name
+// that differs only in case is caught.
+// shortcut: no file identity off unix, so a hard link is not caught; upgrade when a user needs it.
 #[cfg(not(unix))]
-fn same_file(_: &Path, _: &Path) -> bool {
-    false
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// An existing file with other hard links may be a name for a file inside the tree.
