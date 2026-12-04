@@ -681,7 +681,10 @@ mod tests {
         let line = String::from_utf8(REPORTED.lock().unwrap().clone()).unwrap();
         assert_eq!(line.matches('\n').count(), 1, "one line only: {line:?}");
         assert!(line.starts_with("error: internal error: boom second line at "));
-        assert!(line.contains("src/main.rs:"), "names file and line: {line}");
+        assert!(
+            line.replace('\\', "/").contains("src/main.rs:"),
+            "names file and line: {line}"
+        );
         assert!(line.trim_end().ends_with("report it as SECURITY.md says"));
         assert!(!line.contains("stack backtrace"));
     }

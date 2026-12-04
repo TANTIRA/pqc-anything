@@ -86,6 +86,9 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut v = vec![];
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
+        if p.file_name() == Some(std::ffi::OsStr::new(".git")) {
+            continue;
+        }
         if p.is_dir() {
             v.extend(walk(&p));
         } else {
@@ -510,6 +513,8 @@ fn git(dir: &Path, args: &[&str]) {
         .arg("-C")
         .arg(dir)
         .args(args)
+        .env("GIT_CONFIG_GLOBAL", "")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
     assert!(
