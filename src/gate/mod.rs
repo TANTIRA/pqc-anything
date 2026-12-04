@@ -70,6 +70,7 @@ pub struct Report {
 pub const NO_APPROVERS: &str =
     "no approvers: the gate is advisory until .pqc-anything/config.yaml exists";
 pub const WITNESSES_SKIPPED: &str = "witnesses skipped (witnesses: touched)";
+const AT_BOOTSTRAP: &str = "witnesses do not run at bootstrap: the change names its own approvers";
 const NOT_YET: &str =
     "the change edits a witness definition or a protected path: witnesses run once it is approved";
 const CONTROL_DIR: &str = ".pqc-anything/";
@@ -133,8 +134,9 @@ fn error(o: &Options, base: &str, head: &str, reasons: Vec<Reason>) -> Report {
     }
 }
 
+/// A path under `.pqc-anything/` with no `.` or `..` component (git plumbing can store one).
 fn is_control(path: &str) -> bool {
-    path.starts_with(CONTROL_DIR)
+    path.starts_with(CONTROL_DIR) && !path.split('/').any(|c| c == "." || c == "..")
 }
 
 /// Decision 14's build files.
@@ -664,17 +666,21 @@ fn assemble(o: &Options, run: &Runner) -> Report {
             || is_control(p)
             || protected(p)
     });
-    if o.witnesses {
+    let not_run = |c: &Control, why: &str| -> Vec<WitnessResult> {
+        witness_map(c)
+            .keys()
+            .map(|a| WitnessResult::NotRun {
+                asset: a.to_string(),
+                why: why.to_string(),
+            })
+            .collect()
+    };
+    if o.witnesses && bootstrap {
+        // A self-approval names its own approver: it never authorizes the change's commands.
+        witnesses = not_run(&head_c, AT_BOOTSTRAP);
+    } else if o.witnesses {
         match source {
-            None => {
-                witnesses = witness_map(&base_c)
-                    .keys()
-                    .map(|a| WitnessResult::NotRun {
-                        asset: a.to_string(),
-                        why: NOT_YET.to_string(),
-                    })
-                    .collect();
-            }
+            None => witnesses = not_run(&base_c, NOT_YET),
             Some(c) if same_commit || !touched_mode || relevant => {
                 if !witness_map(c).is_empty() {
                     witnesses = run_witnesses(repo, &head, c, run);
@@ -942,4 +948,18 @@ pub fn check(repo: &Path, id: &str, as_of: &str) -> anyhow::Result<CheckReport> 
         reasons: d.reasons,
         partial: PARTIAL,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_control;
+
+    #[test]
+    fn a_dot_or_dot_dot_component_is_not_a_control_path() {
+        assert!(is_control(".pqc-anything/config.yaml"));
+        assert!(is_control(".pqc-anything/rules/mine.yaml"));
+        assert!(!is_control(".pqc-anything/../src/x"));
+        assert!(!is_control(".pqc-anything/./config.yaml"));
+        assert!(!is_control(".pqc-anything-evil/x"));
+    }
 }

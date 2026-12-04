@@ -557,3 +557,50 @@ fn a_finding_that_the_edited_config_makes_disappear_is_called_out() {
         rep.reasons
     );
 }
+
+// ---- Fix round 2 ----
+
+#[test]
+fn no_witness_runs_at_bootstrap_even_with_a_self_approval() {
+    let r = Repo::new();
+    r.write("README.md", "hello\n");
+    let base = r.commit("base");
+    r.write(".pqc-anything/config.yaml", &config("alice", ""));
+    let tip = r.commit("adopt with a witness");
+    let rep = gate_with(
+        &opts(&r, &base, None, &[&format!("alice@{tip}")]),
+        &|_, _, _, _| panic!("no witness may run at bootstrap"),
+    );
+    assert!(rep.bootstrap);
+    verdict(&rep, Verdict::Allow);
+    assert!(
+        matches!(&rep.witnesses[..], [WitnessResult::NotRun { asset, why }]
+            if asset == "store" && why.contains("bootstrap")),
+        "{:?}",
+        rep.witnesses
+    );
+    assert!(
+        rep.notes
+            .iter()
+            .any(|n| n.contains("do not run at bootstrap")),
+        "{:?}",
+        rep.notes
+    );
+}
+
+#[test]
+fn a_bootstrap_approval_does_not_lift_a_reason_other_than_a12() {
+    let r = Repo::new();
+    r.write("README.md", "hello\n");
+    let base = r.commit("base");
+    r.write(
+        ".pqc-anything/config.yaml",
+        "approvers: [mallory]\nassets:\n  - name: algo\n    chooses_in: [\".pqc-anything/**\"]\n",
+    );
+    let tip = r.commit("adopt");
+    let rep = gate(&opts(&r, &base, None, &[&format!("mallory@{tip}")]));
+    assert!(rep.bootstrap);
+    assert!(codes(&rep).contains(&Code::A11), "{:?}", rep.reasons);
+    assert_eq!(rep.approved_by.len(), 1, "the approval is valid");
+    verdict(&rep, Verdict::Ask);
+}
