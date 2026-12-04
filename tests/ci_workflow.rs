@@ -871,7 +871,7 @@ fn release_needs_the_owners_tag() {
     }
     assert_eq!(
         keys(&w["jobs"]),
-        ["build", "check", "crates", "npm", "release"]
+        ["build", "check", "crates", "mcp", "npm", "release"]
     );
 
     // Permissions: write only where it is used.
@@ -881,13 +881,17 @@ fn release_needs_the_owners_tag() {
         let contents_write = p["contents"] == "write";
         let id_token = p["id-token"] == "write";
         assert_eq!(contents_write, name == "release", "{name}: {p:?}");
-        assert_eq!(id_token, name == "crates" || name == "npm", "{name}: {p:?}");
+        assert_eq!(
+            id_token,
+            ["crates", "npm", "mcp"].contains(&name),
+            "{name}: {p:?}"
+        );
         for (k, v) in p.as_mapping().unwrap() {
             if v == "write" {
                 assert!(k == "contents" || k == "id-token", "{name}: {k:?}");
             }
         }
-        let on_tag = ["release", "crates", "npm"].contains(&name);
+        let on_tag = ["release", "crates", "npm", "mcp"].contains(&name);
         assert_eq!(
             job["if"] == "github.event_name == 'push'",
             on_tag,
@@ -904,8 +908,12 @@ fn release_needs_the_owners_tag() {
         assert_eq!(w["jobs"][job]["permissions"]["contents"], "read");
     }
     // The trusted publishers name the `release` environment; only the publishing jobs use it.
+    // The `mcp` job calls mcp-registry.yml, whose job names the environment.
     for (name, job) in w["jobs"].as_mapping().unwrap() {
         let name = name.as_str().unwrap();
+        if name == "mcp" {
+            continue;
+        }
         let publishes = name == "crates" || name == "npm";
         assert_eq!(job["environment"] == "release", publishes, "{name}");
         assert_eq!(job.get("environment").is_some(), publishes, "{name}");
@@ -987,7 +995,11 @@ fn release_needs_the_owners_tag() {
     // Publishing: only in its own job, after a check that the version is not there yet.
     for (name, job) in w["jobs"].as_mapping().unwrap() {
         let name = name.as_str().unwrap();
-        for s in job["steps"].as_sequence().unwrap() {
+        let Some(steps) = job["steps"].as_sequence() else {
+            assert_eq!(name, "mcp", "{name}: a job without steps");
+            continue;
+        };
+        for s in steps {
             let r = s["run"].as_str().unwrap_or("");
             // A command, not a message that names it.
             let runs_cmd = |c: &str| r.lines().any(|l| l.trim_start().starts_with(c));
@@ -1076,6 +1088,85 @@ fn release_needs_the_owners_tag() {
         );
     }
     assert!(!text.contains("NPM_TOKEN") && !text.contains("CARGO_REGISTRY_TOKEN: ${{ secrets"));
+
+    // The registry entry names the npm package, so it comes after npm, on the pushed tag.
+    let mcp = &w["jobs"]["mcp"];
+    assert_eq!(mcp["uses"], "./.github/workflows/mcp-registry.yml");
+    assert_eq!(mcp["with"]["tag"], "${{ github.ref_name }}");
+    assert!(needs(mcp).contains(&"npm"), "{mcp:?}");
+    assert_eq!(keys(&mcp["permissions"]), ["contents", "id-token"]);
+    assert_eq!(mcp["permissions"]["contents"], "read");
+}
+
+#[test]
+fn mcp_registry_publishes_a_tag_of_main_through_oidc() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/.github/workflows/mcp-registry.yml"
+    ))
+    .unwrap();
+    let w = load("mcp-registry.yml");
+    assert_eq!(keys(&w["on"]), ["workflow_call", "workflow_dispatch"]);
+    for on in ["workflow_call", "workflow_dispatch"] {
+        assert_eq!(keys(&w["on"][on]["inputs"]), ["tag"], "{on}");
+        assert_eq!(w["on"][on]["inputs"]["tag"]["required"], true, "{on}");
+    }
+    assert_eq!(keys(&w["permissions"]), ["contents"]);
+    assert_eq!(w["permissions"]["contents"], "read");
+    assert_eq!(keys(&w["jobs"]), ["publish"]);
+    let job = &w["jobs"]["publish"];
+    assert_eq!(job["environment"], "release");
+    assert_eq!(keys(&job["permissions"]), ["contents", "id-token"]);
+    assert_eq!(job["permissions"]["contents"], "read");
+    assert_eq!(job["permissions"]["id-token"], "write");
+    // The tag reaches the shell only through the environment, never inside `run:`.
+    assert_eq!(job["env"]["TAG"], "${{ inputs.tag }}");
+    let s = job_steps(&w, "publish");
+    for st in &s {
+        let r = st["run"].as_str().unwrap_or("");
+        assert!(!r.contains("${{"), "an expression inside run: {r}");
+        if let Some(u) = st["uses"].as_str() {
+            let (_, r) = u.split_once('@').unwrap();
+            assert!(is_hex(r, 40), "{u}");
+        }
+    }
+    assert_eq!(s[0]["with"]["persist-credentials"], false);
+    assert_eq!(s[0]["with"]["fetch-depth"], 0);
+    let at = |n: &str| {
+        s.iter()
+            .position(|st| st["name"] == n)
+            .unwrap_or_else(|| panic!("a step named {n}"))
+    };
+    let (tag, published, publisher, publish) =
+        (at("tag"), at("published"), at("publisher"), at("publish"));
+    assert!(tag < published && published < publisher && publisher < publish);
+    let t = s[tag]["run"].as_str().unwrap();
+    for needle in [
+        "refs/tags/$TAG",
+        "git merge-base --is-ancestor \"refs/tags/$TAG\" origin/main",
+        "\"$TAG\" != \"v$version\"",
+    ] {
+        assert!(t.contains(needle), "tag step lacks {needle}: {t}");
+    }
+    assert!(
+        s[published]["run"].as_str().unwrap().contains("skip=true"),
+        "a version the registry has is skipped"
+    );
+    for i in [publisher, publish] {
+        assert_eq!(s[i]["if"], "steps.published.outputs.skip == 'false'");
+    }
+    // The publisher binary is pinned by version and checked by its SHA-256.
+    assert!(is_hex(job["env"]["PUBLISHER_SHA256"].as_str().unwrap(), 64));
+    assert!(
+        s[publisher]["run"]
+            .as_str()
+            .unwrap()
+            .contains("sha256sum -c")
+    );
+    let p = s[publish]["run"].as_str().unwrap();
+    assert!(p.contains("mcp-publisher login github-oidc"), "{p}");
+    assert!(p.contains("mcp-publisher publish"), "{p}");
+    assert!(!text.contains("secrets."), "no secret: OIDC only");
 }
 
 /// Runs the check job's version step on a copy of the versioned files.
