@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run; runs on main always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     name: test (${{ matrix.os }})
@@ -23,7 +28,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo build --locked
-      - run: cargo test --locked
+      # Without --no-fail-fast, Windows stops at the first failing test binary.
+      - run: cargo test --locked --no-fail-fast
 
   lint:
     runs-on: ubuntu-latest
@@ -31,6 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: bash scripts/check-secrets.sh
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -50,3 +57,67 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo install --locked --path .
       - run: pqc-anything --version
+
+  # The lowest Rust that builds: `rust-version` in Cargo.toml.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.90 --profile minimal
+      - run: cargo +1.90 check --locked --all-targets
+
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        env:
+          # From the release's actionlint_1.7.12_checksums.txt.
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          f="actionlint_${VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/$f" "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/$f"
+          echo "$SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP"/actionlint -color
+
+  # The documented install, the README's commands, and one fix loop that the gate allows.
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo install --locked --path .
+      - name: quick start
+        run: |
+          set -euo pipefail
+          pqc-anything --version
+          pqc-anything setup cursor --dry-run
+          pqc-anything scan .
+          pqc-anything probe github.com:443
+      - name: fix loop
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/nginx-groups"
+          cp -R tests/fixtures/fix/nginx-groups/before "$work"
+          cd "$work"
+          git init -q
+          git config maintenance.auto false
+          git config user.name demo
+          git config user.email demo@example.invalid
+          git add -A
+          git commit -qm before
+          id=$(pqc-anything scan --json | jq -r '.findings[] | select(.rule == "tls-groups" and .matched == "ssl_ecdh_curve") | .id')
+          test -n "$id"
+          pqc-anything fix "$id" --write
+          git commit -qam "fix $id"
+          # Exit 0 only on allow.
+          pqc-anything gate --base HEAD~1

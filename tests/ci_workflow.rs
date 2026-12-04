@@ -443,7 +443,10 @@ fn ci_runs_on_three_platforms() {
     assert_eq!(w["on"]["push"]["branches"][0], "main");
     assert_eq!(keys(&w["permissions"]), ["contents"]);
     assert_eq!(w["permissions"]["contents"], "read");
-    assert_eq!(keys(&w["jobs"]), ["install", "lint", "test"]);
+    assert_eq!(
+        keys(&w["jobs"]),
+        ["actionlint", "demo", "install", "lint", "msrv", "test"]
+    );
 
     for job in ["test", "install"] {
         let j = &w["jobs"][job];
@@ -463,11 +466,17 @@ fn ci_runs_on_three_platforms() {
     let toolchain = "rustup toolchain install stable --profile minimal --component clippy,rustfmt";
     assert_eq!(
         runs(&w, "test"),
-        [toolchain, "cargo build --locked", "cargo test --locked"]
+        [
+            toolchain,
+            "cargo build --locked",
+            // Without it, Windows stops at the first failing test binary.
+            "cargo test --locked --no-fail-fast"
+        ]
     );
     assert_eq!(
         runs(&w, "lint"),
         [
+            "bash scripts/check-secrets.sh",
             toolchain,
             "cargo fmt --check",
             "cargo clippy --locked --all-targets -- -D warnings"
@@ -502,6 +511,242 @@ fn ci_runs_on_three_platforms() {
             }
         }
     }
+}
+
+// The CI hardening of decision 18 of Plan 8.
+
+fn step_named<'a>(w: &'a Value, job: &str, name: &str) -> &'a Value {
+    job_steps(w, job)
+        .into_iter()
+        .find(|s| s["name"] == name)
+        .unwrap_or_else(|| panic!("{job}: no step named {name}"))
+}
+
+fn is_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[test]
+fn ci_cancels_an_older_run_of_the_same_pull_request_only() {
+    let w = load("ci.yml");
+    let c = &w["concurrency"];
+    assert_eq!(keys(c), ["cancel-in-progress", "group"]);
+    assert_eq!(
+        c["group"],
+        "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+    );
+    assert_eq!(
+        c["cancel-in-progress"],
+        "${{ github.event_name == 'pull_request' }}"
+    );
+}
+
+#[test]
+fn msrv_job_checks_with_the_rust_version_of_cargo_toml() {
+    let manifest: toml::Value = toml::from_str(
+        &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap(),
+    )
+    .unwrap();
+    let v = manifest["package"]["rust-version"].as_str().unwrap();
+    let w = load("ci.yml");
+    assert_eq!(w["jobs"]["msrv"]["runs-on"], "ubuntu-latest");
+    assert_eq!(
+        runs(&w, "msrv"),
+        [
+            format!("rustup toolchain install {v} --profile minimal"),
+            format!("cargo +{v} check --locked --all-targets"),
+        ]
+    );
+}
+
+#[test]
+fn actionlint_is_pinned_and_checked_before_it_runs() {
+    let w = load("ci.yml");
+    assert_eq!(w["jobs"]["actionlint"]["runs-on"], "ubuntu-latest");
+    let s = step_named(&w, "actionlint", "actionlint");
+    let version = s["env"]["VERSION"].as_str().unwrap();
+    let parts: Vec<&str> = version.split('.').collect();
+    assert!(
+        parts.len() == 3 && parts.iter().all(|p| p.parse::<u32>().is_ok()),
+        "{version}"
+    );
+    assert!(is_hex(s["env"]["SHA256"].as_str().unwrap(), 64), "{s:?}");
+    let r = s["run"].as_str().unwrap();
+    assert!(r.starts_with("set -euo pipefail\n"), "{r}");
+    assert!(!r.contains("${{"), "an expression in a script: {r}");
+    let at = |needle: &str| r.find(needle).unwrap_or_else(|| panic!("{needle}: {r}"));
+    let download = at("https://github.com/rhysd/actionlint/releases/download/v${VERSION}/");
+    let check = at("sha256sum -c");
+    let unpack = at("tar -xzf");
+    let run = at("/actionlint -color");
+    assert!(download < check && check < unpack && unpack < run, "{r}");
+}
+
+#[test]
+fn demo_job_installs_runs_the_quick_start_and_one_fix_loop() {
+    let w = load("ci.yml");
+    assert_eq!(w["jobs"]["demo"]["runs-on"], "ubuntu-latest");
+    let r = runs(&w, "demo");
+    assert!(r.contains(&"cargo install --locked --path .".to_string()));
+    let quick = step_named(&w, "demo", "quick start")["run"]
+        .as_str()
+        .unwrap();
+    for cmd in [
+        "pqc-anything --version",
+        "pqc-anything setup cursor --dry-run",
+        "pqc-anything scan .",
+        "pqc-anything probe ",
+    ] {
+        assert!(quick.contains(cmd), "{cmd}: {quick}");
+    }
+    let fix = step_named(&w, "demo", "fix loop")["run"].as_str().unwrap();
+    let at = |needle: &str| {
+        fix.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {fix}"))
+    };
+    let steps = [
+        at("set -euo pipefail"),
+        at("cp -R tests/fixtures/fix/nginx-groups/before"),
+        at("git init"),
+        at("git commit"),
+        at("pqc-anything scan --json"),
+        at("pqc-anything fix \"$id\" --write"),
+        at("git commit -qam"),
+        at("pqc-anything gate --base HEAD~1"),
+    ];
+    assert!(steps.windows(2).all(|p| p[0] < p[1]), "{fix}");
+    assert!(fix.contains("maintenance.auto false"), "{fix}");
+}
+
+#[test]
+fn dependabot_updates_cargo_and_actions_weekly_in_groups() {
+    let d: Value = serde_yaml_ng::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/.github/dependabot.yml"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(d["version"], 2);
+    let u = d["updates"].as_sequence().unwrap();
+    let eco: Vec<&str> = u
+        .iter()
+        .map(|x| x["package-ecosystem"].as_str().unwrap())
+        .collect();
+    assert_eq!(eco, ["cargo", "github-actions"]);
+    for x in u {
+        assert_eq!(x["directory"], "/", "{x:?}");
+        assert_eq!(x["schedule"]["interval"], "weekly", "{x:?}");
+        let groups = x["groups"].as_mapping().unwrap();
+        assert_eq!(groups.len(), 1, "{x:?}");
+        let (_, g) = groups.iter().next().unwrap();
+        assert_eq!(g["patterns"][0], "*", "{x:?}");
+    }
+}
+
+/// Runs `scripts/check-secrets.sh` in `dir` and returns its exit code and stderr.
+#[cfg(unix)]
+fn check_secrets(dir: &std::path::Path) -> (Option<i32>, String) {
+    let o = std::process::Command::new("bash")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scripts/check-secrets.sh"
+        ))
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    (o.status.code(), String::from_utf8(o.stderr).unwrap())
+}
+
+/// A git repository in a temporary directory with `files` added to the index.
+#[cfg(unix)]
+fn repo_with(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let td = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .current_dir(td.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {o:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["config", "maintenance.auto", "false"]);
+    git(&["config", "gc.auto", "0"]);
+    for (path, text) in files {
+        let p = td.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    // -f: a global ignore file may skip `*.key`.
+    git(&["add", "-A", "-f"]);
+    td
+}
+
+/// On Unix only: on a Windows runner `bash` may be the WSL launcher; the `lint` job runs the
+/// script on Linux.
+#[cfg(unix)]
+#[test]
+fn check_secrets_fails_on_a_key_or_a_token_and_honours_a_reasoned_allowlist() {
+    if std::process::Command::new("bash")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("SKIPPED check_secrets: bash is not installed");
+        return;
+    }
+    // Built from parts, so this file holds no key block and no token for the script to find.
+    let key = format!(
+        "-----BEGIN {0} KEY-----\nQUJD\n-----END {0} KEY-----\n",
+        "PRIVATE"
+    );
+    let token = format!("token = \"gh{}_{}\"\n", "p", "A1b2".repeat(9));
+
+    let (code, err) = check_secrets(repo_with(&[("README.md", "nothing here\n")]).path());
+    assert_eq!(code, Some(0), "{err}");
+
+    let (code, err) = check_secrets(repo_with(&[("deploy/server.key", &key)]).path());
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("deploy/server.key:1"), "{err}");
+    assert!(
+        !err.contains("QUJD"),
+        "the script printed the secret: {err}"
+    );
+
+    let (code, err) = check_secrets(repo_with(&[("src/config.py", &token)]).path());
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("src/config.py:1"), "{err}");
+    assert!(
+        !err.contains("A1b2"),
+        "the script printed the secret: {err}"
+    );
+
+    let (code, err) = check_secrets(
+        repo_with(&[
+            ("tests/k.pem", &key),
+            (
+                "scripts/check-secrets.allow",
+                "# path reason\ntests/k.pem  a fake key the parser test reads\n",
+            ),
+        ])
+        .path(),
+    );
+    assert_eq!(code, Some(0), "{err}");
+
+    let (code, err) = check_secrets(
+        repo_with(&[
+            ("tests/k.pem", &key),
+            ("scripts/check-secrets.allow", "tests/k.pem\n"),
+        ])
+        .path(),
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("no reason"), "{err}");
+
+    let (code, err) = check_secrets(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
+    assert_eq!(code, Some(0), "this repository: {err}");
 }
 
 // The release workflow of decisions 4, 5 and 18 of Plan 8.
