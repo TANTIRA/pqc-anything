@@ -368,9 +368,10 @@ fn commands_with_flags(doc: &str) -> Vec<(String, String)> {
 }
 
 #[test]
-fn every_command_in_the_contributor_documents_uses_real_flags() {
+fn every_command_in_the_readme_and_contributor_documents_uses_real_flags() {
     let mut found = 0;
     for rel in [
+        "README.md",
         "CONTRIBUTING.md",
         ".github/pull_request_template.md",
         ".github/ISSUE_TEMPLATE/bug_report.yml",

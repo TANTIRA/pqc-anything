@@ -127,8 +127,9 @@ pqc-anything probe example.com:443
 ```
 
 The output below comes from a test server on this machine that offers
-X25519MLKEM768 and X25519. Its CA certificate is in `ca.pem`. The test of
-this README starts that server.
+X25519MLKEM768 and X25519. You cannot run this command as it is: it needs a
+server on port 8443 and its CA certificate in `ca.pem`. The test of this
+README starts one.
 
 <!-- readme-test: output server=tls replace=port,time,date -->
 ```console
@@ -184,12 +185,14 @@ Until then, install from source as the [quick start](#quick-start) says.
 
 After the first release, the
 [releases page](https://github.com/TANTIRA/pqc-anything/releases) has one
-archive for each of three platforms:
+archive for each of these platforms:
 
 | Target | Platform |
 |---|---|
 | `x86_64-unknown-linux-gnu` | Linux on x86-64, built on Ubuntu 22.04 |
+| `aarch64-unknown-linux-gnu` | Linux on ARM64, built on Ubuntu 22.04 |
 | `aarch64-apple-darwin` | macOS on Apple silicon |
+| `x86_64-apple-darwin` | macOS on Intel |
 | `x86_64-pc-windows-msvc` | Windows on x86-64 |
 
 The archive is `pqc-anything-<version>-<target>.tar.gz`, or `.zip` for
@@ -201,7 +204,9 @@ it:
 - Linux: `sha256sum -c --ignore-missing SHA256SUMS`
 - macOS: `shasum -a 256 -c --ignore-missing SHA256SUMS`
 - Windows: `Get-FileHash <archive>` in PowerShell, and compare the hash
-  with the line for that archive in `SHA256SUMS`.
+  with the line for that archive in `SHA256SUMS`. `Get-FileHash` prints the
+  hash in capital letters and `SHA256SUMS` in small letters; the case does
+  not matter.
 
 Then unpack it and put the `pqc-anything` binary on your `PATH`. The
 release workflow also publishes the package to crates.io and npm. After the
@@ -459,7 +464,7 @@ An example on the sshd file of the test fixture
 `tests/fixtures/fix/sshd-kex`. The diff is on stdout, the last four lines
 are on stderr:
 
-<!-- readme-test: output fixture=fix/sshd-kex/before stderr -->
+<!-- readme-test: output fixture=fix/sshd-kex/before stderr=4 -->
 ```console
 $ pqc-anything fix ef2450498563
 --- a/etc/ssh/sshd_config
@@ -642,15 +647,15 @@ the head commit of the pull request, so a new commit voids every earlier
 approval. A submitted review does not start a `pull_request_target` run. After
 the approval, re-run the `pqc-gate` job: the re-run reads the reviews again.
 
-A witness runs code from the pull request inside this job: its script runs
-in a copy of the change, so the server, client, build or check that it
-starts is the change's own code. That code runs on the same machine as the gate. On a
-GitHub-hosted runner it can read the job's token (read access to the
-contents and pull requests of this repository) from the runner, and it can
-reach the network. It can also write to the Actions cache of `main`, which
-matters as soon as any workflow restores a cache. The workflow has no
-secrets. A repository with witnesses should accept that, or run its
-witnesses somewhere else.
+A witness runs code from the pull request inside this job: its script runs in
+a copy of the change, so the server, client, build or check that it starts is
+the change's own code. That code runs on the same machine as the gate. On a
+GitHub-hosted runner it can read the job's token (read access to the contents
+and pull requests of this repository) from the runner, and it can reach the
+network. It can also write to the Actions cache of `main`, which matters as
+soon as any workflow restores a cache. The workflow has no secrets. A
+repository with witnesses should accept that, or run its witnesses somewhere
+else.
 
 The job judges nothing unless the branch rules for `main` make it count. Set
 these rules:
@@ -996,10 +1001,9 @@ tool catches, are exit 3 for every command.
 - Witnesses do not run on Windows. There a `gate` with witnesses is an error
   (E4) that says to run `gate` in a Linux CI job. `gate` without witnesses,
   `check` and `plan` work on Windows. `fix --write` is not tested on Windows.
-- No release is made yet. After the first release, release archives exist
-  for Linux on x86-64, macOS on Apple silicon and Windows on x86-64 only. There
-  is no archive for macOS on Intel, for Linux on ARM, or for musl Linux.
-  Build from source on those, as the [quick start](#quick-start) says.
+- No release is made yet. After the first release, there will be no archive
+  for musl Linux or for Windows on ARM. Build from source on those, as the
+  [quick start](#quick-start) says.
 - `pcap` reads a capture of one direction only badly when it has more than
   about 4 000 connections. It keeps up to 64 KiB for each open direction,
   and a direction that never answers stays open to the end of the file. Past
