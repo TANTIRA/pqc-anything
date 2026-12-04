@@ -106,6 +106,33 @@ enum Cmd {
         #[arg(long, value_name = "FILE")]
         cbom: Option<PathBuf>,
     },
+    /// Judge a head commit against a base commit: allow (exit 0), deny (1), ask (2) or error (3).
+    Gate {
+        /// The base commit (default: the merge base with the default branch).
+        #[arg(long, value_name = "REV")]
+        base: Option<String>,
+        /// The head commit (default: HEAD, which needs a clean working tree).
+        #[arg(long, value_name = "REV")]
+        head: Option<String>,
+        /// The date the verdict is for, YYYY-MM-DD (default: today, UTC).
+        #[arg(long, value_name = "DATE")]
+        as_of: Option<String>,
+        /// An approval by a name in the base config.yaml, of the last commit of the change.
+        #[arg(long, value_name = "NAME@COMMIT")]
+        approved_by: Vec<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The state of one finding in the working tree against the merge base. Partial: no witness runs.
+    Check {
+        /// The finding id, as `scan` prints it.
+        #[arg(value_name = "ID")]
+        id: String,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Serve the scan and probe tools over MCP on stdin and stdout.
     Mcp {
         /// The repository the tool scans (default: the directory the server starts in).
@@ -191,6 +218,44 @@ fn run(cli: Cli) -> Result<ExitCode> {
         pqc_anything::mcp::serve(root, std::io::stdin().lock(), std::io::stdout().lock())?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Cmd::Gate {
+        base,
+        head,
+        as_of,
+        approved_by,
+        json: as_json,
+    } = cli.command
+    {
+        if let Some(bad) = approved_by.iter().find(|a| !a.contains('@')) {
+            bail!("--approved-by {}: expected NAME@COMMIT", text::escape(bad));
+        }
+        let o = pqc_anything::gate::Options {
+            repo: PathBuf::from("."),
+            base,
+            head,
+            as_of: as_of_or_today(as_of)?,
+            approvals: approved_by,
+            witnesses: true,
+        };
+        let r = pqc_anything::gate::gate(&o);
+        let out = if as_json {
+            json::render_gate_json(&r)
+        } else {
+            text::render_gate(&r)
+        };
+        emit(&mut std::io::stdout(), &out)?;
+        return Ok(ExitCode::from(r.exit));
+    }
+    if let Cmd::Check { id, json: as_json } = &cli.command {
+        let c = pqc_anything::gate::check(Path::new("."), id, &today())?;
+        let out = if *as_json {
+            json::render_check_json(&c)
+        } else {
+            text::render_check(&c)
+        };
+        emit(&mut std::io::stdout(), &out)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Cmd::Pcap { file, json, cbom } = &cli.command {
         return run_pcap(file, *json, cbom.as_deref());
     }
@@ -260,7 +325,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         list_rules,
     } = cli.command
     else {
-        unreachable!("`mcp`, `pcap` and `probe` returned above")
+        unreachable!("`gate`, `check`, `mcp`, `pcap` and `probe` returned above")
     };
     let as_of = as_of_or_today(as_of)?;
     let tree = match &commit {

@@ -86,6 +86,56 @@ pub fn changed_files(repo: &Path, base: &str, head: &str) -> Result<Vec<ChangedF
             &head,
         ],
     )?;
+    parse_raw(&out)
+}
+
+/// `git diff` against the working tree, on a private copy of the index: `git diff` refreshes the
+/// index it reads and writes it back, and `check` writes nothing in `.git`.
+fn git_diff_private(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let index = git(repo, &["rev-parse", "--git-path", "index"])?;
+    let index = repo.join(String::from_utf8_lossy(&index).trim());
+    let tmp = tempfile::tempdir().context("no temporary directory")?;
+    let copy = tmp.path().join("index");
+    if index.exists() {
+        std::fs::copy(&index, &copy).context("cannot copy the index")?;
+    }
+    let out = crate::tree::git_command(repo, args)
+        .env("GIT_INDEX_FILE", &copy)
+        .output()
+        .context("cannot run git")?;
+    if !out.status.success() {
+        bail!(
+            "git diff failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out.stdout)
+}
+
+/// What `check` compares with the merge base: the working tree. Tracked paths come from
+/// `git diff <base>`, untracked ones (ignored files not) count as added. Read only.
+pub fn changed_files_worktree(repo: &Path, base: &str) -> Result<Vec<ChangedFile>> {
+    let base = sha_of(repo, base)?;
+    let rename = format!("-M{RENAME_THRESHOLD}%");
+    let out = git_diff_private(
+        repo,
+        &["diff", "--raw", "-z", "--no-ext-diff", &rename, &base],
+    )?;
+    let mut files = parse_raw(&out)?;
+    let others = git(repo, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+    for p in others.split(|&b| b == 0).filter(|f| !f.is_empty()) {
+        files.push(ChangedFile {
+            path: String::from_utf8_lossy(p).into_owned(),
+            old_path: None,
+            status: Status::Added,
+            old_mode: None,
+            new_mode: Some("100644".to_string()),
+        });
+    }
+    Ok(files)
+}
+
+fn parse_raw(out: &[u8]) -> Result<Vec<ChangedFile>> {
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     let mode = |m: &str| (m != "000000").then(|| m.to_string());
     let mut fields = out.split(|&b| b == 0).filter(|f| !f.is_empty());
@@ -145,9 +195,38 @@ pub fn changed_lines(repo: &Path, base: &str, head: &str, path: &str) -> Result<
         path,
     ];
     args.extend(old.as_deref());
-    let out = git(repo, &args)?;
+    parse_hunks(&git(repo, &args)?)
+}
+
+/// `changed_lines` of the working tree against `base`, for `check`.
+pub fn changed_lines_worktree(
+    repo: &Path,
+    base: &str,
+    old: Option<&str>,
+    path: &str,
+) -> Result<Vec<(u32, u32)>> {
+    let base = sha_of(repo, base)?;
+    let rename = format!("-M{RENAME_THRESHOLD}%");
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "-U0",
+        "--text",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        &rename,
+        &base,
+        "--",
+        path,
+    ];
+    args.extend(old);
+    parse_hunks(&git_diff_private(repo, &args)?)
+}
+
+fn parse_hunks(out: &[u8]) -> Result<Vec<(u32, u32)>> {
     let mut ranges = vec![];
-    for line in String::from_utf8_lossy(&out).lines() {
+    for line in String::from_utf8_lossy(out).lines() {
         // "@@ -3,2 +3,2 @@": a content line always starts with +, - or a backslash.
         let Some(rest) = line.strip_prefix("@@ -") else {
             continue;

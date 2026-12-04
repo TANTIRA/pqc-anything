@@ -57,6 +57,8 @@ pub struct Report {
     pub notes: Vec<String>,
     pub debt_by_tier: BTreeMap<u8, usize>,
     pub witnesses: Vec<WitnessResult>,
+    /// The expectation each reading was compared with: `classical` when none is recorded.
+    pub expected: BTreeMap<String, BTreeMap<Dimension, Posture>>,
     pub waivers_applied: Vec<String>,
     pub screened_only_changed: Vec<String>,
     pub not_assessed: Vec<NotAssessed>,
@@ -122,6 +124,7 @@ fn error(o: &Options, base: &str, head: &str, reasons: Vec<Reason>) -> Report {
         notes: vec![],
         debt_by_tier: BTreeMap::new(),
         witnesses: vec![],
+        expected: BTreeMap::new(),
         waivers_applied: vec![],
         screened_only_changed: vec![],
         not_assessed: vec![],
@@ -499,6 +502,26 @@ fn control_edits(
     out
 }
 
+/// The names of the functions in a file on one side. `None` for a file with no function list
+/// (decision 2), which also filters languages, and for a file that parsed only in part.
+fn function_lister<'a>(
+    base: &'a dyn Tree,
+    head: &'a dyn Tree,
+) -> impl Fn(Side, &str) -> Option<BTreeSet<String>> + 'a {
+    move |side, path| {
+        crate::lang::functions(path, b"")?;
+        let t = match side {
+            Side::Base => base,
+            Side::Head => head,
+        };
+        if !t.entries().iter().any(|e| e.path == path) {
+            return Some(BTreeSet::new());
+        }
+        let facts = crate::lang::extract(crate::lang::lang_of(path)?, &t.read(path).ok()?);
+        (!facts.partial).then_some(facts.functions)
+    }
+}
+
 fn assemble(o: &Options, run: &Runner) -> Report {
     let repo = o.repo.as_path();
     let e1 = |base: &str, head: &str, text: String| {
@@ -682,19 +705,7 @@ fn assemble(o: &Options, run: &Runner) -> Report {
     }
 
     let renames = change::renames(&changed);
-    let functions = |side: Side, path: &str| -> Option<BTreeSet<String>> {
-        // `None` for a file with no function list (decision 2); this also filters languages.
-        crate::lang::functions(path, b"")?;
-        let t: &dyn Tree = match side {
-            Side::Base => &*base_tree,
-            Side::Head => &*head_tree,
-        };
-        if !t.entries().iter().any(|e| e.path == path) {
-            return Some(BTreeSet::new());
-        }
-        let facts = crate::lang::extract(crate::lang::lang_of(path)?, &t.read(path).ok()?);
-        (!facts.partial).then_some(facts.functions)
-    };
+    let functions = function_lister(&*base_tree, &*head_tree);
     let pair = |b: &ScanResult, h: &ScanResult| {
         if same_commit {
             vec![] // nothing changed: no pairs
@@ -797,6 +808,21 @@ fn assemble(o: &Options, run: &Runner) -> Report {
         .map(|c| c.path.clone())
         .collect();
 
+    let compared = witnesses
+        .iter()
+        .filter_map(|w| match w {
+            WitnessResult::Read {
+                asset, readings, ..
+            } => {
+                let want = |d: &Dimension| {
+                    let w = expected.get(asset).and_then(|m| m.get(d));
+                    (d.clone(), w.cloned().unwrap_or(Posture::Classical))
+                };
+                Some((asset.clone(), readings.keys().map(want).collect()))
+            }
+            _ => None,
+        })
+        .collect();
     Report {
         verdict: d.verdict,
         exit: d.verdict.exit(),
@@ -812,10 +838,108 @@ fn assemble(o: &Options, run: &Runner) -> Report {
         notes: d.notes,
         debt_by_tier,
         witnesses,
+        expected: compared,
         waivers_applied: waivers_applied.into_iter().collect(),
         screened_only_changed,
         not_assessed: head_scan.not_assessed,
         under_base_config,
         pairs,
     }
+}
+
+/// The label `check` puts on every answer.
+pub const PARTIAL: &str = "partial: no witness ran; only gate gives a verdict";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CheckReport {
+    pub id: String,
+    pub state: &'static str,
+    pub base: String,
+    pub reasons: Vec<Reason>,
+    pub partial: &'static str,
+}
+
+/// `check`: the state of one finding in the working tree against the merge base with the default
+/// branch, judged under the base control, with no witness. Writes nothing. A finding whose id is
+/// in neither scan is an error. A rename of a file git has not yet seen (untracked) reads as
+/// `gone` and `new`.
+pub fn check(repo: &Path, id: &str, as_of: &str) -> anyhow::Result<CheckReport> {
+    let head = change::resolve(repo, "HEAD").map_err(anyhow::Error::msg)?;
+    let base = default_base(repo, &head).map_err(anyhow::Error::msg)?;
+    let (base_tree, work_tree) = (tree::open_commit(repo, &base)?, tree::open_dir(repo)?);
+    let control = load_checked_control(&*base_tree, None)?;
+    let (base_scan, work_scan) = (
+        scan(&*base_tree, &control, as_of),
+        scan(&*work_tree, &control, as_of),
+    );
+    let changed = change::changed_files_worktree(repo, &base)?;
+    let pairs = match_findings(
+        &base_scan.findings,
+        &work_scan.findings,
+        &change::renames(&changed),
+        &function_lister(&*base_tree, &*work_tree),
+    );
+    let has = |p: &Pair, head_side: bool| {
+        let f = if head_side { &p.head } else { &p.base };
+        f.as_ref().is_some_and(|f| f.id == id)
+    };
+    let mine: Vec<Pair> = pairs
+        .into_iter()
+        .filter(|p| has(p, true) || has(p, false))
+        .collect();
+    let Some(first) = mine.iter().find(|p| has(p, true)).or(mine.first()) else {
+        anyhow::bail!(
+            "no finding with id {} in the working tree or at the merge base {}",
+            crate::report::text::escape(id),
+            base.chars().take(12).collect::<String>()
+        );
+    };
+    let state = if first.reclassified && first.state == matching::State::Same {
+        "reclassified"
+    } else {
+        matching::word(first)
+    };
+    // Only the files of this finding count, and only its screened hit can sit on a changed line.
+    let paths: BTreeSet<&str> = mine
+        .iter()
+        .flat_map(|p| p.base.iter().chain(&p.head))
+        .map(|f| f.path.as_str())
+        .collect();
+    let changed: Vec<ChangedFile> = changed
+        .into_iter()
+        .filter(|c| paths.contains(c.path.as_str()))
+        .collect();
+    let mut changed_lines = BTreeMap::new();
+    for h in mine.iter().filter_map(|p| p.head.as_ref()) {
+        if h.evidence == Evidence::Screened {
+            let old = changed
+                .iter()
+                .find(|c| c.path == h.path)
+                .and_then(|c| c.old_path.as_deref());
+            let l = change::changed_lines_worktree(repo, &base, old, &h.path)?;
+            changed_lines.insert(h.path.clone(), l);
+        }
+    }
+    let rules = crate::rules::load_rules(&control.user_rules_yaml, &control.ontology)?;
+    let d = decide(&Facts {
+        errors: vec![],
+        pairs: &mine,
+        changed: &changed,
+        changed_lines: &changed_lines,
+        head_scan: &work_scan,
+        head_tree: &*work_tree,
+        witnesses: &[],
+        expected: &expectations(&control),
+        same_commit: false,
+        edits: vec![],
+        control: &control,
+        rules: &rules,
+    });
+    Ok(CheckReport {
+        id: id.to_string(),
+        state,
+        base,
+        reasons: d.reasons,
+        partial: PARTIAL,
+    })
 }

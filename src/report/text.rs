@@ -378,6 +378,145 @@ pub fn render_pcap(file: &str, a: &Analysis) -> String {
     lines.iter().map(|l| escape(l) + "\n").collect()
 }
 
+fn sha12(sha: &str) -> String {
+    if sha.is_empty() {
+        "-".to_string()
+    } else {
+        sha.chars().take(12).collect()
+    }
+}
+
+/// `  <code> <text>` for each reason, then its paths. Everything from the tree is escaped.
+fn reason_lines(s: &mut String, reasons: &[crate::gate::rules::Reason]) {
+    for r in reasons {
+        let _ = writeln!(s, "  {} {}", word(&r.code), escape(&r.text));
+        for p in &r.paths {
+            let _ = writeln!(s, "    {}", escape(p));
+        }
+    }
+}
+
+fn section(s: &mut String, heading: &str, lines: Vec<String>) {
+    if !lines.is_empty() {
+        let _ = writeln!(s, "{heading}");
+        for l in lines {
+            let _ = writeln!(s, "{l}");
+        }
+    }
+}
+
+/// The `gate` report: the verdict line, then each section that has something to say, in the
+/// order of the design. Every string that comes from the tree passes through `escape`.
+pub fn render_gate(r: &crate::gate::Report) -> String {
+    use crate::witness::WitnessResult;
+    let mut s = format!(
+        "gate: {} (exit {})  base {}  head {}  as of {}\n",
+        word(&r.verdict),
+        r.exit,
+        sha12(&r.base),
+        sha12(&r.head),
+        escape(&r.as_of)
+    );
+    if r.bootstrap {
+        s += "bootstrap  first adoption of the control files; this run is advisory\n";
+    }
+    let mut reasons = String::new();
+    reason_lines(&mut reasons, &r.reasons);
+    s += &format!(
+        "{}{}",
+        if reasons.is_empty() { "" } else { "reasons\n" },
+        reasons
+    );
+    if let Some(d) = &r.under_base_config {
+        s += "under the base configuration\n";
+        let _ = writeln!(s, "  verdict {}", word(&d.verdict));
+        reason_lines(&mut s, &d.reasons);
+        for n in &d.notices {
+            let _ = writeln!(s, "  notice {}", escape(n));
+        }
+    }
+    let lines = |v: &[String]| v.iter().map(|x| format!("  {}", escape(x))).collect();
+    section(&mut s, "notices", lines(&r.notices));
+    let approved = r
+        .approved_by
+        .iter()
+        .map(|a| format!("  {}@{}", escape(&a.name), sha12(&a.commit)))
+        .collect();
+    section(&mut s, "approved by", approved);
+    let ignored = r
+        .approvals_ignored
+        .iter()
+        .map(|(given, why)| format!("  {}: {}", escape(given), escape(why)))
+        .collect();
+    section(&mut s, "approvals ignored", ignored);
+    let mut witnesses = vec![];
+    for w in &r.witnesses {
+        match w {
+            WitnessResult::Read {
+                asset,
+                kind,
+                readings,
+                notes,
+            } => {
+                witnesses.push(format!("  {}  {}", escape(asset), word(kind)));
+                for (dim, got) in readings {
+                    let want = r.expected.get(asset).and_then(|m| m.get(dim));
+                    witnesses.push(format!(
+                        "    {}  read {} expected {}",
+                        word(dim),
+                        word(got),
+                        want.map_or("classical".to_string(), word)
+                    ));
+                }
+                witnesses.extend(notes.iter().map(|n| format!("    note {}", escape(n))));
+            }
+            WitnessResult::Failed { asset, why } => {
+                witnesses.push(format!("  {}  failed: {}", escape(asset), escape(why)))
+            }
+            WitnessResult::NotRun { asset, why } => {
+                witnesses.push(format!("  {}  not run: {}", escape(asset), escape(why)))
+            }
+        }
+    }
+    section(&mut s, "witnesses", witnesses);
+    let debt = r
+        .debt_by_tier
+        .iter()
+        .map(|(t, n)| format!("  tier {t}  {n}"))
+        .collect();
+    section(&mut s, "debt by tier", debt);
+    section(&mut s, "waivers applied", lines(&r.waivers_applied));
+    section(
+        &mut s,
+        "changed files only screened",
+        lines(&r.screened_only_changed),
+    );
+    let mut na = vec![];
+    for n in &r.not_assessed {
+        na.push(format!("  {}", escape(&n.what)));
+        na.extend(n.paths.iter().map(|p| format!("    {}", escape(p))));
+        na.push(format!("    closes with: {}", escape(&n.closes_with)));
+    }
+    section(&mut s, "not assessed", na);
+    section(&mut s, "notes", lines(&r.notes));
+    s
+}
+
+/// The `check` answer: the state, the reasons, and the label that says it is partial.
+pub fn render_check(c: &crate::gate::CheckReport) -> String {
+    let mut s = format!(
+        "check: {}  {}  base {}\n",
+        c.state,
+        escape(&c.id),
+        sha12(&c.base)
+    );
+    if !c.reasons.is_empty() {
+        s += "reasons\n";
+        reason_lines(&mut s, &c.reasons);
+    }
+    s + c.partial + "\n"
+}
+
 #[cfg(test)]
 mod tests {
     use super::escape;
