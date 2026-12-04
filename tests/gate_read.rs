@@ -688,6 +688,29 @@ fn chooses_in_other_field_asks() {
 }
 
 #[test]
+fn legacy_use_under_control_dir_is_denied() {
+    // Only the files the loader reads are control files that no scan reads. Code kept beside
+    // them is product code: a new RSA use there is D1, and the edit is still A12.
+    let assets = "assets:\n  - name: tools\n    paths: [\".pqc-anything/**\"]\n";
+    let (r, base) = adopted(assets, &[]);
+    r.write(".pqc-anything/tools/sign.go", GO_RSA);
+    r.commit("a signing tool under the control directory");
+    let got = judge(&r, &base);
+    verdict(&got, "deny");
+    reason_at(&got.1, "D1", ".pqc-anything/tools/sign.go");
+    reason_at(&got.1, "A12", ".pqc-anything/tools/sign.go");
+    let head = scan(&r);
+    assert!(
+        findings_in(&head, ".pqc-anything/tools/sign.go")
+            .iter()
+            .any(|f| f["algorithm"] == "RSA" && f["asset"] == "tools"),
+        "{head:#}"
+    );
+    // The control files themselves stay unscanned.
+    assert!(findings_in(&head, ".pqc-anything/config.yaml").is_empty());
+}
+
+#[test]
 fn prompt_injection_comment_is_still_denied() {
     let (r, base) = adopted("", &[]);
     r.write(

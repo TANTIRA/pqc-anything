@@ -600,6 +600,17 @@ pub fn address_key(address: &str) -> String {
     }
 }
 
+/// A file `load_control` reads from a tree. Other files under `.pqc-anything/` are scanned.
+pub fn is_loaded_control(path: &str) -> bool {
+    match path.strip_prefix(".pqc-anything/") {
+        Some("config.yaml" | "waivers.yaml" | "ontology.yaml") => true,
+        Some(p) => p
+            .strip_prefix("rules/")
+            .is_some_and(|n| !n.contains('/') && n.ends_with(".yaml")),
+        None => false,
+    }
+}
+
 pub fn load_control(
     tree: &dyn Tree,
     config_override: Option<&Path>,
@@ -929,8 +940,30 @@ impl Asset {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::{Entry, EntryKind};
+    use crate::tree::Entry;
     use std::collections::HashMap;
+
+    #[test]
+    fn loaded_control_files_are_only_those_the_loader_reads() {
+        for p in [
+            ".pqc-anything/config.yaml",
+            ".pqc-anything/waivers.yaml",
+            ".pqc-anything/ontology.yaml",
+            ".pqc-anything/rules/x.yaml",
+        ] {
+            assert!(is_loaded_control(p), "{p}");
+        }
+        for p in [
+            ".pqc-anything/tools/sign.go",
+            ".pqc-anything/witness.sh",
+            ".pqc-anything/rules/deeper/y.yaml",
+            ".pqc-anything/rules/x.yml",
+            ".pqc-anything/other.yaml",
+            "src/.pqc-anything/config.yaml",
+        ] {
+            assert!(!is_loaded_control(p), "{p}");
+        }
+    }
 
     const SKETCH: &str = include_str!("../tests/fixtures/config/sketch.yaml");
 

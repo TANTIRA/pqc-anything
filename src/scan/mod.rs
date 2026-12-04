@@ -109,7 +109,6 @@ fn csharp_global_usings(tree: &dyn Tree) -> Vec<String> {
     for e in tree.entries() {
         let p = e.path.as_str();
         if !(p.ends_with(".cs") || p.ends_with(".csproj"))
-            || p.starts_with(".pqc-anything/")
             || e.size > SIZE_CAP
             || !matches!(e.kind, EntryKind::File | EntryKind::LinkInside)
         {
@@ -265,7 +264,7 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
     let cs_globals = csharp_global_usings(tree);
     for e in tree.entries() {
         let p = e.path.as_str();
-        if p.starts_with(".pqc-anything/") {
+        if crate::config::is_loaded_control(p) {
             continue; // control files: `load_control` reads them, nothing scans them
         }
         match e.kind {
