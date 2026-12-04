@@ -264,10 +264,10 @@ impl OutputFile {
     #[cfg(not(unix))]
     fn is_at(&self, p: &Path, follow: bool) -> bool {
         let _ = follow;
-        let lower = |p: PathBuf| p.to_string_lossy().to_lowercase();
+        let lower = |p: &Path| p.to_string_lossy().to_lowercase();
         matches!(
             (std::fs::canonicalize(&self.path), std::fs::canonicalize(p)),
-            (Ok(a), Ok(b)) if lower(a) == lower(b)
+            (Ok(a), Ok(b)) if lower(&a) == lower(&b)
         )
     }
 }
@@ -342,8 +342,9 @@ fn target_path(file: &Path, flag: &str) -> anyhow::Result<PathBuf> {
     Ok(parent.join(name))
 }
 
-/// Opens `target` for writing without truncating it: a new file, or the existing one. A final
-/// symbolic link is never followed. The open file must be a regular file with one name.
+/// Opens `target` for writing without truncating it: a new file, or the existing one. On unix a
+/// final symbolic link is never followed and the open file must have one name. The open file
+/// must be a regular file.
 fn open_output(target: PathBuf, file: &Path, flag: &str) -> anyhow::Result<OutputFile> {
     let shown = shown_path(file);
     let (mut new, mut old) = (std::fs::OpenOptions::new(), std::fs::OpenOptions::new());
@@ -355,6 +356,12 @@ fn open_output(target: PathBuf, file: &Path, flag: &str) -> anyhow::Result<Outpu
         // A FIFO with no reader fails at once instead of blocking the open.
         new.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         old.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    // shortcut: off unix the link check is by name before the open, so a link put there between
+    // the two is followed (README "Limits"); upgrade to an open that refuses a reparse point.
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_symlink()) {
+        bail!("{flag} {shown}: is a symbolic link; write to a regular file");
     }
     let (opened, created) = match new.open(&target) {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (old.open(&target), false),

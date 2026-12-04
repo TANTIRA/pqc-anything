@@ -1011,7 +1011,9 @@ tool catches, are exit 3 for every command.
 - The tool opens a `--cbom`, `--sarif` or `fix --out` file once and does not
   follow a link at its name. It does not guard against a change to the
   directories above that file while it runs. Do not write a report into a
-  directory that other users can change, or below one.
+  directory that other users can change, or below one. On Windows the check
+  for a link is made by name just before the file is opened, and a second
+  name for the same file (a hard link) is not found.
 - No release is made yet. After the first release, there will be no archive
   for musl Linux or for Windows on ARM. Build from source on those, as the
   [quick start](#quick-start) says.
