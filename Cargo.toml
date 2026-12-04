@@ -39,11 +39,11 @@ serde_json = { version = "1", features = ["preserve_order"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
 pqc-anything = { path = ".", features = ["test-peer"] }
-tempfile = "3"
 jsonschema = { version = "0.64.1", default-features = false }
