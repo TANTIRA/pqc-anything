@@ -56,8 +56,9 @@ jobs:
         working-directory: repo
         run: |
           set -o pipefail
-          set -f # no glob expansion of the approval words
+          # One array of words, split on spaces and new lines; empty when no one approved.
+          read -d '' -ra approvals < ../approvals || true
           status=0
-          ../tool/target/release/pqc-anything gate --base "$BASE" --head HEAD $(cat ../approvals) | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          ../tool/target/release/pqc-anything gate --base "$BASE" --head HEAD "${approvals[@]}" | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           echo "gate exit code: $status"
           [ "$status" -le 2 ]

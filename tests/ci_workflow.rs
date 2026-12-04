@@ -289,12 +289,16 @@ fn pr_steps_until_gate<'a>(s: &[&'a Value]) -> &'a str {
     assert!(gate.get("if").is_none(), "{gate:?}");
     let g = gate["run"].as_str().unwrap();
     assert!(g.contains("set -o pipefail"), "{g}");
-    assert!(g.contains("set -f"), "{g}");
+    assert!(
+        g.contains("read -d '' -ra approvals < ../approvals || true"),
+        "{g}"
+    );
     assert!(
         g.contains("../tool/target/release/pqc-anything gate --base \"$BASE\" --head HEAD"),
         "{g}"
     );
-    assert!(g.contains("$(cat ../approvals)"), "{g}");
+    assert!(g.contains(r#"--head HEAD "${approvals[@]}""#), "{g}");
+    assert!(!g.contains("$(cat"), "{g}");
     assert!(g.contains("| tee -a \"$GITHUB_STEP_SUMMARY\""), "{g}");
     g
 }
@@ -367,6 +371,43 @@ fn preview_is_advisory_and_fails_only_on_an_error() {
     let main = load("pqc-gate.yml");
     let m = job_steps(&main, "gate");
     assert_eq!(s[..s.len() - 1], m[..m.len() - 1]);
+}
+
+/// The gate step's `read` line turns the approvals file into one word per argument, and an
+/// empty file into no argument.
+#[cfg(unix)]
+#[test]
+fn gate_step_reads_the_approvals_into_words() {
+    let w = load("pqc-gate.yml");
+    let g = job_steps(&w, "gate").last().unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let line = g
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("read -d '' -ra approvals"))
+        .expect("a read line")
+        .to_string();
+    let td = tempfile::tempdir().unwrap();
+    let repo = td.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let words = |file: &str| {
+        std::fs::write(td.path().join("approvals"), file).unwrap();
+        let o = std::process::Command::new("bash")
+            .args(["-eo", "pipefail", "-c"])
+            .arg(format!("{line}\nprintf '[%s]' \"${{approvals[@]}}\""))
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+        String::from_utf8(o.stdout).unwrap()
+    };
+    assert_eq!(
+        words("--approved-by bob@a1\n--approved-by *@b2\n"),
+        "[--approved-by][bob@a1][--approved-by][*@b2]"
+    );
+    assert_eq!(words(""), "[]");
 }
 
 #[test]
@@ -533,7 +574,7 @@ fn ci_cancels_an_older_run_of_the_same_pull_request_only() {
     assert_eq!(keys(c), ["cancel-in-progress", "group"]);
     assert_eq!(
         c["group"],
-        "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+        "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
     );
     assert_eq!(
         c["cancel-in-progress"],
@@ -610,6 +651,7 @@ fn demo_job_installs_runs_the_quick_start_and_one_fix_loop() {
         at("git init"),
         at("git commit"),
         at("pqc-anything scan --json"),
+        at("test \"$(printf '%s\\n' \"$id\" | wc -l)\" -eq 1"),
         at("pqc-anything fix \"$id\" --write"),
         at("git commit -qam"),
         at("pqc-anything gate --base HEAD~1"),
@@ -642,6 +684,9 @@ fn dependabot_updates_cargo_and_actions_weekly_in_groups() {
         assert_eq!(groups.len(), 1, "{x:?}");
         let (_, g) = groups.iter().next().unwrap();
         assert_eq!(g["patterns"][0], "*", "{x:?}");
+        // A major update gets its own pull request, so it blocks no other update.
+        assert_eq!(g["update-types"][0], "minor", "{x:?}");
+        assert_eq!(g["update-types"][1], "patch", "{x:?}");
     }
 }
 
@@ -744,6 +789,28 @@ fn check_secrets_fails_on_a_key_or_a_token_and_honours_a_reasoned_allowlist() {
     );
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("no reason"), "{err}");
+
+    let (code, err) = check_secrets(
+        repo_with(&[
+            ("tests/k.pem", &key),
+            (
+                "scripts/check-secrets.allow",
+                "./tests/k.pem  a stale path\n",
+            ),
+        ])
+        .path(),
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("./tests/k.pem is not a tracked file;"),
+        "{err}"
+    );
+
+    // Outside a repository nothing can be checked: that is an error, not a pass.
+    let plain = tempfile::tempdir().unwrap();
+    let (code, err) = check_secrets(plain.path());
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("not inside a git working tree"), "{err}");
 
     let (code, err) = check_secrets(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
     assert_eq!(code, Some(0), "this repository: {err}");

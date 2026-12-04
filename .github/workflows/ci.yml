@@ -9,9 +9,10 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older run; runs on main always finish.
+# A new push to a pull request cancels its older run. Every other run has a group of its own
+# (its run id), so no run on main waits for or is cancelled by another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -94,7 +95,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: rustup toolchain install stable --profile minimal
       - run: cargo install --locked --path .
       - name: quick start
         run: |
@@ -102,6 +103,7 @@ jobs:
           pqc-anything --version
           pqc-anything setup cursor --dry-run
           pqc-anything scan .
+          # Needs the network: an unreachable host fails this step with exit 3, not the tests.
           pqc-anything probe github.com:443
       - name: fix loop
         run: |
@@ -117,6 +119,7 @@ jobs:
           git commit -qm before
           id=$(pqc-anything scan --json | jq -r '.findings[] | select(.rule == "tls-groups" and .matched == "ssl_ecdh_curve") | .id')
           test -n "$id"
+          test "$(printf '%s\n' "$id" | wc -l)" -eq 1
           pqc-anything fix "$id" --write
           git commit -qam "fix $id"
           # Exit 0 only on allow.

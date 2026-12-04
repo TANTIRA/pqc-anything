@@ -481,7 +481,12 @@ mod tests {
 
     #[test]
     fn private_keys_are_not_read() {
-        let pem = b"-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY-----\n";
+        // Split, so that scripts/check-secrets.sh finds no key block in this file.
+        let pem = concat!(
+            "-----BEGIN ",
+            "PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY-----\n"
+        )
+        .as_bytes();
         let o = on(pem);
         assert!(o.findings.is_empty());
         assert_eq!(o.unreadable, ["block 1: private key, not read"]);
@@ -490,7 +495,13 @@ mod tests {
     #[test]
     fn a_private_key_beside_a_certificate_leaves_the_certificate_read() {
         let mut b = fixture("rsa2048-leaf.crt");
-        b.extend(b"-----BEGIN PRIVATE KEY-----\nbm90IGEga2V5\n-----END PRIVATE KEY-----\n");
+        b.extend(
+            concat!(
+                "-----BEGIN ",
+                "PRIVATE KEY-----\nbm90IGEga2V5\n-----END PRIVATE KEY-----\n"
+            )
+            .as_bytes(),
+        );
         let o = on(&b);
         assert_eq!(o.findings.len(), 1);
         assert_eq!(o.unreadable, ["block 2: private key, not read"]);

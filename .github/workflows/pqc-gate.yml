@@ -61,8 +61,9 @@ jobs:
         working-directory: repo
         run: |
           set -o pipefail
-          set -f # no glob expansion of the approval words
-          ../tool/target/release/pqc-anything gate --base "$BASE" --head HEAD $(cat ../approvals) | tee -a "$GITHUB_STEP_SUMMARY"
+          # One array of words, split on spaces and new lines; empty when no one approved.
+          read -d '' -ra approvals < ../approvals || true
+          ../tool/target/release/pqc-anything gate --base "$BASE" --head HEAD "${approvals[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   nightly:
     name: pqc-gate (nightly)
