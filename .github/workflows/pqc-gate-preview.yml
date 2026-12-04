@@ -39,10 +39,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # As GitHub counts them: each reviewer's latest review that is not a comment, and only
+          # an approval of the last commit. The API lists reviews oldest first; group_by is stable.
+          FILTER: >-
+            [.[][] | select(.state != "COMMENTED" and .state != "PENDING")]
+            | group_by(.user.login) | map(last) | .[]
+            | select(.state == "APPROVED" and .commit_id == env.HEAD_SHA)
+            | "--approved-by \(.user.login)@\(.commit_id)"
+        # `--jq` would filter each page on its own, so all pages go to one `jq -s`.
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" \
-            --jq '.[] | select(.state == "APPROVED" and .commit_id == env.HEAD_SHA) | "--approved-by \(.user.login)@\(.commit_id)"' \
-            > approvals
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" | jq -rs "$FILTER" > approvals
       # Exit 1 (deny) and 2 (ask) leave the job green; 3 (error) and any crash (101, 127, 137) fail it.
       - name: gate
         working-directory: repo

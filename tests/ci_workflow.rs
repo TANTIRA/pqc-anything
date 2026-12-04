@@ -141,7 +141,16 @@ fn assert_boundary(w: &Value, text: &str) {
             job.get("permissions").is_none(),
             "job-level permissions in {name:?}"
         );
+        assert!(
+            job.get("continue-on-error").is_none(),
+            "job-level continue-on-error in {name:?}"
+        );
         for s in job["steps"].as_sequence().unwrap() {
+            assert_ne!(
+                s["continue-on-error"].as_bool(),
+                Some(true),
+                "a step of {name:?} ignores its failure: {s:?}"
+            );
             if let Some(u) = s["uses"].as_str() {
                 let (_, r) = u.split_once('@').unwrap_or_else(|| panic!("{u}"));
                 assert!(
@@ -175,6 +184,14 @@ const PR_STEPS: [&str; 6] = [
     "reviews",
     "gate",
 ];
+
+/// The jq filter of the reviews step, kept in its `env` so that a test can run it.
+fn approval_filter<'a>(s: &[&'a Value]) -> &'a str {
+    s.iter()
+        .find(|x| x["name"] == "reviews")
+        .and_then(|x| x["env"]["FILTER"].as_str())
+        .expect("the reviews step keeps its jq filter in env FILTER")
+}
 
 /// Checks the steps of a pull request job up to the gate step, and returns the gate step's script.
 fn pr_steps_until_gate<'a>(s: &[&'a Value]) -> &'a str {
@@ -247,9 +264,14 @@ fn pr_steps_until_gate<'a>(s: &[&'a Value]) -> &'a str {
     let r = reviews["run"].as_str().unwrap();
     assert!(r.contains("gh api --paginate"), "{r}");
     assert!(r.contains("pulls/$PR/reviews"), "{r}");
-    assert!(r.contains(r#".state == "APPROVED""#), "{r}");
-    assert!(r.contains(".commit_id == env.HEAD_SHA"), "{r}");
-    assert!(r.contains("--approved-by"), "{r}");
+    // `--jq` would filter each page on its own: all pages go to one `jq -s`.
+    assert!(!r.contains("--jq"), "{r}");
+    assert!(r.contains(r#"| jq -rs "$FILTER" > approvals"#), "{r}");
+    let f = approval_filter(s);
+    assert!(f.contains(r#".state == "APPROVED""#), "{f}");
+    assert!(f.contains(".commit_id == env.HEAD_SHA"), "{f}");
+    assert!(f.contains("group_by(.user.login)"), "{f}");
+    assert!(f.contains("--approved-by"), "{f}");
     assert_eq!(
         reviews["env"]["HEAD_SHA"],
         "${{ github.event.pull_request.head.sha }}"
@@ -257,6 +279,9 @@ fn pr_steps_until_gate<'a>(s: &[&'a Value]) -> &'a str {
 
     let gate = s.last().unwrap();
     assert_eq!(gate["working-directory"], "repo");
+    // Nothing may turn the gate step's failure into a pass, or skip it.
+    assert!(gate.get("continue-on-error").is_none(), "{gate:?}");
+    assert!(gate.get("if").is_none(), "{gate:?}");
     let g = gate["run"].as_str().unwrap();
     assert!(g.contains("set -o pipefail"), "{g}");
     assert!(g.contains("set -f"), "{g}");
@@ -337,4 +362,53 @@ fn preview_is_advisory_and_fails_only_on_an_error() {
     let main = load("pqc-gate.yml");
     let m = job_steps(&main, "gate");
     assert_eq!(s[..s.len() - 1], m[..m.len() - 1]);
+}
+
+#[test]
+fn approval_filter_counts_each_reviewers_latest_review() {
+    if std::process::Command::new("jq")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!(
+            "SKIPPED approval_filter_counts_each_reviewers_latest_review: jq is not installed"
+        );
+        return;
+    }
+    let w = load("pqc-gate.yml");
+    let filter = approval_filter(&job_steps(&w, "gate")).to_string();
+    let head = "a".repeat(40);
+    let older = "b".repeat(40);
+    let review = |login: &str, state: &str, commit: &str| {
+        format!(r#"{{"user":{{"login":"{login}"}},"state":"{state}","commit_id":"{commit}"}}"#)
+    };
+    // Two pages, as `gh api --paginate` prints them. alice approves the head on page 1 and asks
+    // for changes on page 2; bob approves the head, then only comments; carol approved an older
+    // commit; dave's review is pending; erin's approval was dismissed.
+    let pages = format!(
+        "[{},{}]\n[{},{},{},{},{},{}]\n",
+        review("alice", "APPROVED", &head),
+        review("carol", "APPROVED", &older),
+        review("bob", "APPROVED", &head),
+        review("bob", "COMMENTED", &head),
+        review("alice", "CHANGES_REQUESTED", &head),
+        review("dave", "PENDING", &head),
+        review("erin", "APPROVED", &head),
+        review("erin", "DISMISSED", &head),
+    );
+    let mut child = std::process::Command::new("jq")
+        .args(["-rs", &filter])
+        .env("HEAD_SHA", &head)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), pages.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("--approved-by bob@{head}\n")
+    );
 }

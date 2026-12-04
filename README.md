@@ -307,9 +307,13 @@ follows:
 - It reads the approving reviews with `gh api --paginate
   repos/<repo>/pulls/<n>/reviews`. Only this step has the token in its
   environment. The checkout steps also receive it, through the default
-  `token` input of `actions/checkout`. It keeps
-  each review with state `APPROVED` whose `commit_id` is the head commit of
-  the pull request, and turns it into `--approved-by <login>@<commit_id>`.
+  `token` input of `actions/checkout`. It reads all pages with one
+  `jq -s`. For each reviewer it keeps only the latest review that is not a
+  comment, as GitHub does, so an approval that the same reviewer later
+  replaced with "changes requested" or that was dismissed does not count.
+  It keeps that review if its state is `APPROVED` and its `commit_id` is the
+  head commit of the pull request, and turns it into
+  `--approved-by <login>@<commit_id>`.
 - Last, in `repo/`, it runs `gate --base "$BASE" --head HEAD` with those
   approvals, piped through `tee -a "$GITHUB_STEP_SUMMARY"` so the report
   goes to the job summary. The step sets `set -o pipefail`, so the exit
