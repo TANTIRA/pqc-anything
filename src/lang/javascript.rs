@@ -32,6 +32,7 @@ pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
     let mut ex = Ex {
         src: source,
         imports: HashMap::new(),
+        consts: HashMap::new(),
         cls: None,
         too_deep: Cell::new(false),
         facts: SourceFacts {
@@ -40,6 +41,7 @@ pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
         },
     };
     ex.collect_imports(root, 0);
+    ex.collect_consts(root);
     ex.walk(root, &None, None, 0);
     ex.facts.too_deep = ex.too_deep.get();
     ex.facts.partial |= ex.facts.too_deep;
@@ -50,6 +52,10 @@ struct Ex<'a> {
     src: &'a [u8],
     /// Local name to the full dotted path it stands for.
     imports: HashMap<String, String>,
+    /// Top-level `const NAME = '<literal>'` of the file: name to the literal.
+    // shortcut: a parameter or local of the same name still reads as the literal (a false finding,
+    // never a missed one); track scopes if that shows up.
+    consts: HashMap<String, String>,
     /// The class whose body is being walked, until a method takes it.
     cls: Option<String>,
     too_deep: Cell<bool>,
@@ -233,6 +239,40 @@ impl<'a> Ex<'a> {
         Some(s)
     }
 
+    fn collect_consts(&mut self, root: Node) {
+        for top in named(root) {
+            let decl = match top.kind() {
+                "export_statement" => top.child_by_field_name("declaration"),
+                _ => Some(top),
+            };
+            let Some(decl) = decl.filter(|x| x.kind() == "lexical_declaration") else {
+                continue;
+            };
+            if decl
+                .child_by_field_name("kind")
+                .map(|k| self.text(k))
+                .as_deref()
+                != Some("const")
+            {
+                continue;
+            }
+            for v in named(decl)
+                .into_iter()
+                .filter(|v| v.kind() == "variable_declarator")
+            {
+                if let (Some(name), Some(value)) = (
+                    v.child_by_field_name("name")
+                        .filter(|x| x.kind() == "identifier"),
+                    v.child_by_field_name("value")
+                        .map(unwrap)
+                        .filter(|x| is_plain_string(*x)),
+                ) {
+                    self.consts.insert(self.text(name), self.str_value(value));
+                }
+            }
+        }
+    }
+
     fn arg(&self, n: Node, d: u32) -> Arg {
         if d > MAX_DEPTH {
             self.too_deep.set(true);
@@ -257,7 +297,13 @@ impl<'a> Ex<'a> {
                     _ => Arg::Other,
                 }
             }
-            "identifier" | "member_expression" => self.resolve(n).map_or(Arg::Other, Arg::Name),
+            "identifier" | "member_expression" => match self.resolve(n) {
+                Some(s) => Arg::Name(s),
+                None => self
+                    .consts
+                    .get(&self.text(n))
+                    .map_or(Arg::Other, |v| Arg::Str(v.clone())),
+            },
             "array" => Arg::List(named(n).into_iter().map(|e| self.arg(e, d + 1)).collect()),
             "object" => Arg::Obj(
                 named(n)
@@ -425,6 +471,10 @@ impl<'a> Ex<'a> {
             .collect();
         if let Some(i) = idx {
             self.facts.uses[i].args = args.iter().map(|a| self.arg(*a, d + 1)).collect();
+            // In a chain over several lines the call is on the line of its name, `.createHash(`.
+            if let Some(p) = f.and_then(|f| f.child_by_field_name("property")) {
+                self.facts.uses[i].line = line(p);
+            }
         }
         // A resolved callee has nothing else to read; an unknown object may hold calls; other callees are walked.
         match (f, idx) {
@@ -599,6 +649,37 @@ const e = crypto.createSign(process.env.ALG);
     fn function_expression_takes_the_variable_name() {
         let f = extract(Lang::JavaScript, b"const g = function () { h.k(1); };\n");
         assert_eq!(call(&f, "?.k").function.as_deref(), Some("g"));
+    }
+
+    /// A top-level `const` string is read as its literal, in JavaScript and TypeScript alike.
+    #[test]
+    fn file_constants_are_read_as_literals() {
+        for (lang, src) in [
+            (
+                Lang::JavaScript,
+                "const crypto = require('crypto');\nconst T = 'ec';\nlet U = 'rsa';\nfunction f() { crypto.generateKeyPair(T, {}); crypto.generateKeyPair(U, {}); }\n",
+            ),
+            (
+                Lang::TypeScript,
+                "import * as crypto from 'crypto';\nexport const T = 'ec' as const;\nlet U = 'rsa';\nfunction f() { crypto.generateKeyPair(T, {}); crypto.generateKeyPair(U, {}); }\n",
+            ),
+        ] {
+            let f = extract(lang, src.as_bytes());
+            let args: Vec<_> = calls(&f, "crypto.generateKeyPair")
+                .into_iter()
+                .map(|u| u.args[0].clone())
+                .collect();
+            assert_eq!(args, [Arg::Str("ec".into()), Arg::Other], "{src}");
+        }
+    }
+
+    #[test]
+    fn a_chained_call_is_on_the_line_of_its_name() {
+        let f = extract(
+            Lang::JavaScript,
+            b"import * as c from 'crypto';\nconst h = c\n  .createHash(\n    'sha1',\n  );\n",
+        );
+        assert_eq!(call(&f, "crypto.createHash").line, 3);
     }
 
     fn one(src: &str, lang: Lang, sym: &str) -> Use {
