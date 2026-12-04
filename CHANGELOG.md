@@ -21,8 +21,22 @@ released yet.
   It connects to nothing.
 - `--cbom FILE` on `scan` and `probe` writes a CycloneDX 1.7 cryptographic bill
   of materials.
+- `--sarif FILE` on `scan` writes a SARIF 2.1.0 log for GitHub code scanning.
 - `--json` on `scan`, `probe` and `pcap` prints JSON instead of text.
+- `gate` judges a head commit against a base commit and gives the verdict
+  allow (exit 0), deny (exit 1), ask (exit 2) or error (exit 3).
+- Witnesses let `gate` observe what the build of the head really does. There
+  are four kinds: `handshake`, `client`, `file` and `command`.
+- `check ID` shows the state of one finding in the working tree against the
+  merge base. It runs no witness, so its answer is partial.
+- `plan ID` says whether an agent should change one finding, and how. It reads
+  only.
+- `fix ID` applies one additive codemod to one finding. It prints a patch by
+  default, and `--write` edits the file. There are five codemods: `nginx-groups`,
+  `nginx-protocols`, `sshd-kex`, `go-curve-preferences` and `node-ecdh-curve`.
 - `mcp` serves the `scan` and `probe` tools to an agent over MCP.
+- The MCP tools `plan`, `check`, `gate` and `fix`. The `fix` tool returns the
+  patch and never writes.
 - An agent skill that teaches the migration flow.
 
 ### Fixed
@@ -30,3 +44,4 @@ released yet.
 - A bug that the tool did not expect no longer prints a Rust backtrace. It
   prints one `error: internal error: ...` line that says how to report it, and
   exits with code 3.
+- A DER certificate that holds a PEM marker in its bytes is read as DER.

@@ -114,3 +114,64 @@ fn the_readme_and_contributing_point_to_the_documents() {
         assert!(Path::new(&root().join(rel)).exists(), "{rel} is missing");
     }
 }
+
+/// The targets of the `](target)` links in a Markdown text that point into the repository.
+fn relative_links(text: &str) -> Vec<&str> {
+    text.split("](")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(')').map(|(t, _)| t))
+        .map(|t| t.split('#').next().unwrap_or(t))
+        .filter(|t| !t.is_empty() && !t.contains("://") && !t.starts_with("mailto:"))
+        .collect()
+}
+
+#[test]
+fn every_relative_link_in_the_public_documents_is_a_tracked_file() {
+    let out = std::process::Command::new("git")
+        .args(["ls-files"])
+        .current_dir(root())
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git ls-files failed");
+    let tracked: std::collections::HashSet<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let mut docs = vec![
+        "README.md".to_string(),
+        "SECURITY.md".into(),
+        "CHANGELOG.md".into(),
+    ];
+    docs.extend(
+        tracked
+            .iter()
+            .filter(|p| p.starts_with("docs/review/") && p.ends_with(".md"))
+            .cloned(),
+    );
+    for doc in docs {
+        let dir = Path::new(&doc).parent().unwrap_or(Path::new(""));
+        for target in relative_links(&read(&doc)) {
+            let mut parts: Vec<&str> = dir.iter().filter_map(|c| c.to_str()).collect();
+            for part in target.split('/') {
+                match part {
+                    "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    p => parts.push(p),
+                }
+            }
+            let resolved = parts.join("/");
+            assert!(
+                tracked.contains(&resolved),
+                "{doc} links {target}, which is not a tracked file ({resolved})"
+            );
+        }
+    }
+}
+
+#[test]
+fn links_are_read_without_their_anchor_and_without_web_addresses() {
+    let text = "[a](docs/x.md#top) [b](https://example.com/y) [c](#here) [d](mailto:a@b.c)";
+    assert_eq!(relative_links(text), ["docs/x.md"]);
+}

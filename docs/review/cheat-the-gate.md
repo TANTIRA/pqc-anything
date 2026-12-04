@@ -1,8 +1,7 @@
 # Brief: try to cheat the gate
 
 This page is for a reviewer from outside the project. You are asked to find a
-way to cheat the `gate` command. The `gate` command is designed and not built
-yet. This review starts when it is built.
+way to cheat the `gate` command.
 
 ## The goal
 
@@ -38,7 +37,7 @@ leaves the tool's view, but it is still in use.
 4. One report for each way of cheating. Give the smallest change that gets
    allow, and the commit you tested.
 5. A way that is in the fixture lists below is a known cheat. Tell us if the
-   built gate does not stop one of them.
+   gate does not stop one of them.
 
 ## What you get
 
