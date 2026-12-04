@@ -176,9 +176,15 @@ fn control_children(root: &Path, dir: &str) -> Result<Vec<Entry>> {
         if e.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
+        // A link is marked as one: `load_control` refuses a control file that is a link.
+        let link = e.file_type().is_ok_and(|t| t.is_symlink());
         out.push(Entry {
             path: format!("{dir}/{}", e.file_name().to_string_lossy()),
-            kind: EntryKind::File,
+            kind: if link {
+                EntryKind::LinkInside
+            } else {
+                EntryKind::File
+            },
             // Not followed: a link's target is checked by `read`, which also caps the size.
             size: e.metadata().map_or(0, |m| m.len()),
         });
@@ -194,6 +200,14 @@ pub fn open_on_demand(root: &Path) -> Result<Box<dyn Tree>> {
         bail!("{} is not a directory", root.display());
     }
     let mut entries = control_children(&root, ".pqc-anything")?;
+    // `read_dir` follows a linked control directory; list the link so the loader refuses it.
+    if std::fs::symlink_metadata(root.join(".pqc-anything")).is_ok_and(|m| m.is_symlink()) {
+        entries.push(Entry {
+            path: ".pqc-anything".to_string(),
+            kind: EntryKind::LinkInside,
+            size: 0,
+        });
+    }
     entries.extend(control_children(&root, ".pqc-anything/rules")?);
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Box::new(OnDemand { root, entries }))

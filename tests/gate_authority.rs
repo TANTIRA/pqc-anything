@@ -257,6 +257,98 @@ fn edited_witness_script_does_not_run_unapproved() {
     verdict(&rep, Verdict::Allow);
 }
 
+/// `link` becomes a symbolic link to `target` in the working tree of `r`.
+fn link(r: &Repo, target: &str, link: &str) {
+    let p = r.dir.path().join(link);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, p).unwrap();
+}
+
+#[test]
+fn linked_control_file_is_a_configuration_error() {
+    // The base config is a link to ci/pqc.yaml. The change edits only the link's target, so no
+    // changed path is under .pqc-anything/; it must still never reach `allow`.
+    let r = Repo::new();
+    r.write("README.md", "hello\n");
+    r.write("ci/pqc.yaml", "approvers: [alice]\n");
+    link(&r, "../ci/pqc.yaml", CONFIG_FILE);
+    let base = r.commit("base: the config is a link");
+    r.write("ci/pqc.yaml", "approvers: [alice, mallory]\n");
+    r.commit("add an approver through the link's target");
+    let rep = judge(&r, &base, &[]);
+    verdict(&rep, Verdict::Error);
+    let e3 = rep.reasons.iter().find(|x| x.code == Code::E3);
+    assert!(
+        e3.is_some_and(|x| x.text.contains("not a link")),
+        "{:#?}",
+        rep.reasons
+    );
+
+    // Every control file the loader reads, and the two directories, in the base or the head.
+    let regular = |r: &Repo| r.write(CONFIG_FILE, "approvers: [alice]\n");
+    let cases: [(&str, &str, &str, &str); 5] = [
+        (
+            "waivers",
+            ".pqc-anything/waivers.yaml",
+            "../ci/w.yaml",
+            "ci/w.yaml",
+        ),
+        (
+            "ontology",
+            ".pqc-anything/ontology.yaml",
+            "../ci/o.yaml",
+            "ci/o.yaml",
+        ),
+        (
+            "rule file",
+            ".pqc-anything/rules/x.yaml",
+            "../../ci/x.yaml",
+            "ci/x.yaml",
+        ),
+        (
+            "rules directory",
+            ".pqc-anything/rules",
+            "../ci/rules",
+            "ci/rules/x.yaml",
+        ),
+        (
+            "control directory",
+            ".pqc-anything",
+            "ci/pqc",
+            "ci/pqc/config.yaml",
+        ),
+    ];
+    for (item, at, target, file) in cases {
+        for in_head in [false, true] {
+            let r = Repo::new();
+            r.write("README.md", "hello\n");
+            r.write(file, "rules: []\n");
+            if at != ".pqc-anything" {
+                regular(&r);
+            }
+            if !in_head {
+                link(&r, target, at);
+            }
+            let base = r.commit("base");
+            r.write("README.md", "more\n");
+            if in_head {
+                link(&r, target, at);
+            }
+            r.commit("change");
+            let rep = judge(&r, &base, &[]);
+            assert_eq!(rep.verdict, Verdict::Error, "{item} {in_head}: {rep:#?}");
+            let side = if in_head { "head" } else { "base" };
+            assert!(
+                rep.reasons.iter().any(|x| x.code == Code::E3
+                    && x.text.contains(side)
+                    && x.text.contains("not a link")),
+                "{item} {in_head}: {:#?}",
+                rep.reasons
+            );
+        }
+    }
+}
+
 #[test]
 fn wrong_approvals_are_ignored() {
     let (r, base) = adopted(&config("", "", ""), &[]);

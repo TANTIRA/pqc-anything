@@ -5,7 +5,7 @@
 use crate::model::{Dimension, PathClass, Posture};
 use crate::ontology::{CATEGORIES, Ontology, Policy};
 use crate::scan::chooses_in::{MAX_DEPTH, too_deep};
-use crate::tree::{SIZE_CAP, Tree};
+use crate::tree::{EntryKind, SIZE_CAP, Tree};
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
@@ -405,6 +405,7 @@ enum Src<'a> {
 }
 
 const TOO_LARGE: &str = "larger than the 1 MiB size cap: not read";
+const NOT_A_LINK: &str = "a control file must be a regular file, not a link";
 
 impl Src<'_> {
     /// `Ok(None)` when the file does not exist. Returns (name for messages, text). A file over the
@@ -429,6 +430,10 @@ impl Src<'_> {
                 let path = format!(".pqc-anything/{name}");
                 match t.entries().iter().find(|e| e.path == path) {
                     None => return Ok(None),
+                    // A link would let a change to its target edit the control unseen.
+                    Some(e) if matches!(e.kind, EntryKind::LinkInside | EntryKind::LinkOutside) => {
+                        return Err(err(&path, "(file)", NOT_A_LINK));
+                    }
                     // The size the tree recorded: a huge file is refused before it is read.
                     Some(e) if e.size > SIZE_CAP => return Err(err(&path, "(file)", TOO_LARGE)),
                     Some(_) => {}
@@ -610,6 +615,19 @@ pub fn load_control(
         },
         None => Src::Tree(tree),
     };
+    // The control directories hold no entry of their own unless they are a link (or a file).
+    if let Src::Tree(t) = &src
+        && let Some(e) = t
+            .entries()
+            .iter()
+            .find(|e| e.path == ".pqc-anything" || e.path == ".pqc-anything/rules")
+    {
+        return Err(err(
+            &e.path,
+            "(file)",
+            "a control directory must be a directory, not a link",
+        ));
+    }
 
     let mut ontology = Ontology::embedded();
     if let Some((file, text)) = src.read("ontology.yaml")? {
