@@ -222,3 +222,66 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     files
 }
+
+/// A script that runs the client with `flags`, and adds `--reject-chains` on the classical-only
+/// runs (2 for key exchange, 5 for signature). It counts its runs in a file outside the witness.
+fn abort_classical(count: &std::path::Path, flags: &str) -> String {
+    format!(
+        "n=$(cat '{c}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{c}'\n\
+         x=; [ $n -eq 2 ] || [ $n -eq 5 ] && x=--reject-chains\n{}",
+        connect(&format!("{flags} $x")),
+        c = count.display(),
+    )
+}
+
+#[test]
+fn a_hello_that_offered_the_classical_kind_and_then_aborted_is_not_a_refusal() {
+    // The classical-only server got a hello that offered X25519 (and ECDSA), sent its
+    // ServerHello and chain, and the client aborted. Offering the classical kind is accepting it,
+    // so the run is a failure, not a refusal: `pq-preferred` with a note, never `pq-required`.
+    let out = outside();
+    let r = Fixture::new(&abort_classical(
+        &out.path().join("count"),
+        "--groups X25519MLKEM768,X25519 --schemes mldsa65,ecdsa_secp256r1_sha256",
+    ))
+    .run();
+    assert_eq!(reading(&r, Dimension::KeyExchange), Posture::PqPreferred);
+    assert_eq!(reading(&r, Dimension::Signature), Posture::PqPreferred);
+    let WitnessResult::Read { notes, .. } = &r else {
+        unreachable!()
+    };
+    for dim in ["key_exchange", "signature"] {
+        let note = format!("{dim}: the classical offer failed below TLS");
+        assert!(notes.contains(&note), "{notes:?}");
+    }
+}
+
+#[test]
+fn a_hello_that_offered_only_pqc_and_then_aborted_is_a_refusal() {
+    // The same script, but the hello offers nothing the classical-only server serves.
+    let out = outside();
+    let r = Fixture::new(&abort_classical(
+        &out.path().join("count"),
+        "--groups X25519MLKEM768 --schemes mldsa65",
+    ))
+    .run();
+    assert_eq!(reading(&r, Dimension::KeyExchange), Posture::PqRequired);
+    assert_eq!(reading(&r, Dimension::Signature), Posture::PqRequired);
+}
+
+#[test]
+fn cleanup_follows_no_link_at_the_run_directory() {
+    // The script swaps `client-run` (the parent of its $TMPDIR) for a link to another directory.
+    let out = outside();
+    let victim = out.path().join("victim");
+    std::fs::create_dir(&victim).unwrap();
+    std::fs::write(victim.join("marker"), "keep").unwrap();
+    let f = Fixture::new(&format!(
+        "cd \"$TMPDIR/..\" && cd .. && mv client-run moved && ln -s '{}' client-run\n{}",
+        victim.display(),
+        connect("--groups X25519MLKEM768"),
+    ));
+    let r = f.run();
+    assert!(victim.join("marker").exists(), "{r:?}");
+    assert!(failed(&r).contains("symbolic link"), "{r:?}");
+}

@@ -19,7 +19,7 @@ use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{Acceptor, ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
-use rustls::{ServerConfig, SignatureScheme};
+use rustls::{NamedGroup, ServerConfig, SignatureScheme};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -57,6 +57,16 @@ struct Shared {
     first: Mutex<Option<Completed>>,
     /// A whole ClientHello arrived on some connection.
     hello: AtomicBool,
+    /// Some whole ClientHello offered a group (or scheme) that this mode serves for the dimension
+    /// under test.
+    offered: AtomicBool,
+    served: Served,
+}
+
+/// What the mode serves for the dimension under test.
+enum Served {
+    Groups(Vec<NamedGroup>),
+    Schemes(Vec<SignatureScheme>),
 }
 
 /// One CA and its leaf for `localhost` and `127.0.0.1`.
@@ -136,6 +146,12 @@ pub fn start(
         idle: AtomicU64::new(0),
         first: Mutex::new(None),
         hello: AtomicBool::new(false),
+        offered: AtomicBool::new(false),
+        served: if kx {
+            Served::Groups(group_list.iter().map(|g| g.kx.name()).collect())
+        } else {
+            Served::Schemes(offered.iter().map(|c| c.scheme).collect())
+        },
     });
     let s = shared.clone();
     let thread = std::thread::Builder::new()
@@ -178,6 +194,12 @@ impl TestServer {
     /// refusal.
     pub fn saw_hello(&self) -> bool {
         self.shared.hello.load(Ordering::SeqCst)
+    }
+
+    /// Whether some ClientHello offered what this mode serves for the dimension under test. An
+    /// offer of a kind is accepting it, so such a hello without a handshake is not a refusal.
+    pub fn offered_what_it_serves(&self) -> bool {
+        self.shared.offered.load(Ordering::SeqCst)
     }
 }
 
@@ -300,6 +322,16 @@ fn handshake(
         }
     };
     shared.hello.store(true, Ordering::SeqCst);
+    let hello = accepted.client_hello();
+    let offers = match &shared.served {
+        Served::Groups(g) => hello
+            .named_groups()
+            .is_some_and(|n| n.iter().any(|n| g.contains(n))),
+        Served::Schemes(s) => hello.signature_schemes().iter().any(|x| s.contains(x)),
+    };
+    if offers {
+        shared.offered.store(true, Ordering::SeqCst);
+    }
     let mut conn = match accepted.into_connection(config.clone()) {
         Ok(conn) => conn,
         Err((_, mut alert)) => {
@@ -376,5 +408,25 @@ mod tests {
         drop(sock);
         assert_eq!(s.first_completed(), None);
         assert!(s.saw_hello());
+    }
+
+    #[test]
+    fn a_truncated_client_hello_is_no_client_hello() {
+        let s = server();
+        let config =
+            rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth();
+        let name = "127.0.0.1".try_into().unwrap();
+        let mut conn = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut hello = Vec::new();
+        conn.write_tls(&mut hello).unwrap();
+        let mut t = TcpStream::connect(s.addr).unwrap();
+        t.write_all(&hello[..hello.len() / 2]).unwrap();
+        drop(t);
+        assert_eq!(s.first_completed(), None);
+        assert!(!s.saw_hello());
     }
 }

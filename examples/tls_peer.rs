@@ -6,7 +6,9 @@
 //!
 //! `tls_peer connect [--groups <a,b>] [--schemes <a,b>]` reads `PQC_ANYTHING_WITNESS_ADDRESS`
 //! (host:port) and `PQC_ANYTHING_WITNESS_CA` (a path to a PEM file), completes one handshake
-//! and exits 0. It refuses a chain with a signature scheme that is not in `--schemes`.
+//! and exits 0. It refuses a chain with a signature scheme that is not in `--schemes`, and every
+//! chain with `--reject-chains` (it still offers its groups and schemes, then aborts after the
+//! ServerHello).
 //!
 //! Group and scheme names are the spellings of `probe::offer`: the TLS name or the ontology name.
 
@@ -53,6 +55,8 @@ enum Cmd {
         groups: Vec<String>,
         #[arg(long, value_delimiter = ',')]
         schemes: Vec<String>,
+        #[arg(long)]
+        reject_chains: bool,
     },
 }
 
@@ -65,7 +69,11 @@ fn main() {
             groups,
             client_order,
         } => serve(&listen, &cert, &key, &groups, client_order),
-        Cmd::Connect { groups, schemes } => connect(&groups, &schemes),
+        Cmd::Connect {
+            groups,
+            schemes,
+            reject_chains,
+        } => connect(&groups, &schemes, reject_chains),
     };
     if let Err(e) = result {
         eprintln!("tls_peer: {e}");
@@ -209,6 +217,7 @@ struct SchemeVerifier {
     inner: Arc<WebPkiServerVerifier>,
     /// TLS names of the allowed schemes.
     allowed: Vec<&'static str>,
+    reject: bool,
 }
 
 /// The TLS names of the schemes a certificate signature algorithm OID can stand for.
@@ -242,6 +251,9 @@ impl ServerCertVerifier for SchemeVerifier {
         ocsp: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
+        if self.reject {
+            return Err(Error::General("every chain is rejected".to_string()));
+        }
         for der in std::iter::once(end_entity).chain(intermediates) {
             let (_, cert) = x509_parser::parse_x509_certificate(der)
                 .map_err(|e| Error::General(format!("unreadable certificate: {e}")))?;
@@ -286,7 +298,7 @@ impl ServerCertVerifier for SchemeVerifier {
     }
 }
 
-fn connect(group_names: &[String], scheme_names: &[String]) -> Result<(), String> {
+fn connect(group_names: &[String], scheme_names: &[String], reject: bool) -> Result<(), String> {
     let var = |n: &str| std::env::var(n).map_err(|_| format!("{n} is not set"));
     let address = var("PQC_ANYTHING_WITNESS_ADDRESS")?;
     let ca = var("PQC_ANYTHING_WITNESS_CA")?;
@@ -310,7 +322,11 @@ fn connect(group_names: &[String], scheme_names: &[String]) -> Result<(), String
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| e.to_string())?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(SchemeVerifier { inner, allowed }))
+        .with_custom_certificate_verifier(Arc::new(SchemeVerifier {
+            inner,
+            allowed,
+            reject,
+        }))
         .with_no_client_auth();
     let host = address
         .rsplit_once(':')

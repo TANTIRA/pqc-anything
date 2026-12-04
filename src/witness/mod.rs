@@ -173,9 +173,10 @@ fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result
                         Seen::Classical
                     }
                 }
-                // A ClientHello and no handshake is a refusal. No ClientHello at all is a failure
-                // below TLS, which never gives the higher posture (as in `probe`).
-                None if srv.saw_hello() => Seen::Refused,
+                // A refusal is a ClientHello that offered nothing this mode serves. No ClientHello,
+                // or one that offered what the mode serves and then did not finish, is a failure,
+                // which never gives the higher posture (as in `probe`).
+                None if srv.saw_hello() && !srv.offered_what_it_serves() => Seen::Refused,
                 None => Seen::Failed,
             };
         }
@@ -207,6 +208,14 @@ fn fresh_run(env: &Env, run: &Path) -> Result<Env, String> {
 /// Removes everything in `run` but `ca.pem`: the run's home, its scratch and anything else.
 fn keep_only_ca(run: &Path) -> Result<(), String> {
     let cannot = |e: std::io::Error| format!("cannot clean {}: {e}", run.display());
+    // The script can replace `run` itself; never read or empty a directory through a link.
+    if !std::fs::symlink_metadata(run).map_err(cannot)?.is_dir() {
+        std::fs::remove_file(run).map_err(cannot)?;
+        return Err(format!(
+            "{} was replaced by a symbolic link or a file during the run",
+            run.display()
+        ));
+    }
     for e in std::fs::read_dir(run).map_err(cannot)? {
         let e = e.map_err(cannot)?;
         if e.file_name() == "ca.pem" {
