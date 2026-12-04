@@ -243,20 +243,11 @@ fn collision(rel: &Path, other: &Path) -> anyhow::Error {
 /// each with `symlink_metadata`. A component that exists and is a link or not a directory is a
 /// name that folds to another entry: nothing is ever written through it.
 fn make_parents(into: &Path, rel: &Path, dir: bool) -> Result<()> {
-    let parts: Vec<_> = rel.components().collect();
-    let n = if dir { parts.len() } else { parts.len() - 1 };
-    let mut at = into.to_path_buf();
-    for (i, part) in parts[..n].iter().enumerate() {
-        at.push(part);
-        let shown: std::path::PathBuf = parts[..=i].iter().collect();
-        match std::fs::symlink_metadata(&at) {
-            Ok(m) if m.file_type().is_dir() => {}
-            Ok(_) => return Err(collision(rel, &shown)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&at)?,
-            Err(e) => return Err(e.into()),
-        }
+    let n = rel.components().count().saturating_sub(usize::from(!dir));
+    match crate::tree::first_non_dir(into, rel, n, |at: &Path| std::fs::create_dir(at))? {
+        Some((shown, _)) => Err(collision(rel, &shown)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The name already on disk that `rel` folded into, for the error text.

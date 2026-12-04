@@ -34,24 +34,36 @@ pub fn command(env: &Env, start: &str, vars: &[(&str, String)]) -> Command {
     cmd
 }
 
-/// `rel` under the tree, when it is a plain relative path that cannot leave it.
+/// `rel` under the tree, when it is a plain relative path to a regular file that no symbolic link
+/// leads to: a protected path must not reach an unprotected file or leave the repository.
 pub fn inside(env: &Env, rel: &str) -> Result<PathBuf, String> {
     let p = Path::new(rel);
-    if !rel.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_))) {
-        Ok(env.tree.join(p))
-    } else {
-        Err(format!("{rel} is not a path inside the repository"))
+    if rel.is_empty() || !p.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(format!("{rel} is not a path inside the repository"));
+    }
+    let not_found = |_: &Path| Err(std::io::ErrorKind::NotFound.into());
+    let n = p.components().count();
+    let cannot = |e: std::io::Error| format!("cannot read {rel}: {e}");
+    match crate::tree::first_non_dir(&env.tree, p, n, not_found).map_err(cannot)? {
+        Some((at, t)) if t.is_symlink() => Err(format!(
+            "{rel}: {} is a symbolic link; a witness path must not go through one",
+            at.display()
+        )),
+        Some((at, t)) if t.is_file() && at == p => Ok(env.tree.join(p)),
+        Some((at, _)) => Err(format!("{rel}: {} is not a regular file", at.display())),
+        None => Err(format!("{rel} is not a regular file")),
     }
 }
 
 /// The E4 causes that need no start: a missing file, no executable bit, CRLF line ends.
 pub fn check_script(env: &Env, start: &str) -> Result<(), String> {
     let path = inside(env, start)?;
-    let meta = std::fs::metadata(&path).map_err(|e| format!("could not start {start}: {e}"))?;
+    let meta =
+        std::fs::symlink_metadata(&path).map_err(|e| format!("could not start {start}: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+        if meta.permissions().mode() & 0o111 == 0 {
             return Err(format!(
                 "{start} is not executable: run `git update-index --chmod=+x {start}`"
             ));

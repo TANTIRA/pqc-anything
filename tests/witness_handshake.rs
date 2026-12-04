@@ -5,6 +5,7 @@ mod support;
 
 use pqc_anything::config::{Asset, Control, Witness, WitnessKind};
 use pqc_anything::model::{Dimension, Posture};
+use pqc_anything::ontology::HybridSetting;
 use pqc_anything::witness::process::Env;
 use pqc_anything::witness::{WitnessResult, run_witness};
 use rcgen::{
@@ -273,4 +274,78 @@ fn a_path_out_of_the_tree_is_refused() {
         failed(&r).contains("is not a path inside the repository"),
         "{r:?}"
     );
+}
+
+/// A script that would leave a marker in the scratch dir, then serve.
+fn marking_script(f: &Fixture) -> String {
+    format!("touch \"$TMPDIR/ran\"\n{}", f.serve("X25519"))
+}
+
+fn link(repo: &Repo, path: &str, target: &str) {
+    let p = repo.dir.path().join(path);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, p).unwrap();
+}
+
+#[test]
+fn a_start_that_is_a_symbolic_link_is_refused_and_never_runs() {
+    let f = Fixture::new(false);
+    f.repo.script("src/run.sh", &marking_script(&f));
+    link(&f.repo, SCRIPT, "../../src/run.sh");
+    let r = f.run(1);
+    let why = failed(&r);
+    assert!(
+        why.contains(SCRIPT) && why.contains("symbolic link"),
+        "{why}"
+    );
+    assert!(!f.scratch.path().join("ran").exists());
+}
+
+#[test]
+fn a_start_under_a_linked_directory_is_refused_and_never_runs() {
+    let f = Fixture::new(false);
+    f.repo.script("tools/server.sh", &marking_script(&f));
+    link(&f.repo, "scripts/pqc", "../tools");
+    let r = f.run(1);
+    let why = failed(&r);
+    assert!(
+        why.contains("scripts/pqc") && why.contains("symbolic link"),
+        "{why}"
+    );
+    assert!(!f.scratch.path().join("ran").exists());
+}
+
+#[test]
+fn a_ca_that_links_out_of_the_tree_is_refused_and_the_script_never_runs() {
+    let f = Fixture::new(false);
+    let outside = f.keys.path().join("outside-ca.pem");
+    std::fs::rename(f.repo.dir.path().join(CA), &outside).unwrap();
+    link(&f.repo, CA, outside.to_str().unwrap());
+    f.repo.script(SCRIPT, &marking_script(&f));
+    let r = f.run(1);
+    let why = failed(&r);
+    assert!(why.contains(CA) && why.contains("symbolic link"), "{why}");
+    assert!(!f.scratch.path().join("ran").exists());
+}
+
+#[test]
+fn a_start_that_is_a_directory_is_refused() {
+    let f = Fixture::new(false);
+    std::fs::create_dir_all(f.repo.dir.path().join(SCRIPT)).unwrap();
+    let r = f.run(1);
+    assert!(failed(&r).contains("not a regular file"), "{r:?}");
+}
+
+#[test]
+fn a_covered_dimension_the_probe_could_not_read_fails() {
+    let f = Fixture::new(false);
+    f.repo.script(SCRIPT, &f.serve("X25519"));
+    // Only ML-DSA is allowed: signatures are read, but no group counts as PQC, so key exchange is not.
+    let mut control = Control::defaults();
+    control.policy.allowed = ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
+        .map(String::from)
+        .to_vec();
+    control.policy.hybrid = HybridSetting::Deny;
+    let r = run_witness(&Asset::new("api"), &f.witness(30), &control, &f.env());
+    assert!(failed(&r).contains("key_exchange"), "{r:?}");
 }

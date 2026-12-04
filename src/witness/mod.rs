@@ -99,22 +99,24 @@ fn handshake(
             None => format!("{address}: {e}"),
         }
     })?;
-    let (mut readings, mut notes) = (BTreeMap::new(), Vec::new());
-    for (dim, d) in [
-        (Dimension::KeyExchange, &r.key_exchange),
-        (Dimension::Signature, &r.signature),
+    // A covered dimension with no reading would skip D2 in `decide`, so it is an E4 instead.
+    let mut readings = BTreeMap::new();
+    for (dim, name, d) in [
+        (Dimension::KeyExchange, "key_exchange", &r.key_exchange),
+        (Dimension::Signature, "signature", &r.signature),
     ] {
         if !witness_covers(w, dim.clone()) {
             continue;
         }
-        match &d.posture {
-            Some(p) => {
-                readings.insert(dim, p.clone());
-            }
-            None => notes.extend(d.notes.iter().map(|n| format!("{dim:?} not read: {n}"))),
-        }
+        let Some(p) = &d.posture else {
+            return Err(format!(
+                "{address}: {name} could not be read: {}",
+                d.notes.join("; ")
+            ));
+        };
+        readings.insert(dim, p.clone());
     }
-    Ok((readings, notes))
+    Ok((readings, Vec::new()))
 }
 
 /// Polls every 100 ms until `address` accepts a TCP connection or `limit` passes.

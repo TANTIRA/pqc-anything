@@ -7,6 +7,30 @@ use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Looks at the first `n` components of `rel` under `root` one at a time with `symlink_metadata`,
+/// so no link is ever followed. Returns the first that exists and is not a real directory (a link,
+/// a file), as the part of `rel` up to it with its type. `missing` handles a component that does
+/// not exist: create it, or return an error.
+pub(crate) fn first_non_dir(
+    root: &Path,
+    rel: &Path,
+    n: usize,
+    mut missing: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<Option<(PathBuf, std::fs::FileType)>> {
+    let parts: Vec<_> = rel.components().take(n).collect();
+    let mut at = root.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_dir() => {}
+            Ok(m) => return Ok(Some((parts[..=i].iter().collect(), m.file_type()))),
+            Err(e) if e.kind() == ErrorKind::NotFound => missing(&at)?,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
 pub const SIZE_CAP: u64 = 1_048_576;
 /// A link target is a path; a longer link blob in a commit is not read.
 const LINK_CAP: u64 = 4096;
