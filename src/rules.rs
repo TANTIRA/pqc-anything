@@ -350,6 +350,10 @@ pub fn list(set: &RuleSet) -> Vec<RuleRow> {
 }
 
 /// The rows as text, one line each with the fields separated by two spaces, or as a JSON array.
+#[expect(
+    clippy::expect_used,
+    reason = "a rule row holds strings only; serializing it cannot fail"
+)]
 pub fn render_list(rows: &[RuleRow], json: bool) -> String {
     if json {
         return serde_json::to_string_pretty(rows).expect("rows serialize") + "\n";

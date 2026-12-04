@@ -80,6 +80,10 @@ pub fn render_plan_json(r: &crate::plan::Report) -> String {
     pretty(r)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a report holds strings, numbers and lists only; serializing it cannot fail"
+)]
 fn pretty<T: Serialize>(x: &T) -> String {
     serde_json::to_string_pretty(x).expect("a report serializes") + "\n"
 }

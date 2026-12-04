@@ -11,6 +11,7 @@ use crate::record::today;
 use crate::scan::{load_checked_control, scan};
 use crate::tree::{Entry, Tree, default_branch, merge_base, open_commit, open_dir, repo_root};
 use anyhow::{Context, bail};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -250,7 +251,7 @@ fn run_scan(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
                 scan(&part, &control, &today())
             }
         };
-        let report = serde_json::to_value(report).expect("a scan serializes");
+        let report = to_json(report);
         Ok(json!({"untrusted": true, "note": NOTE, "base": base, "scan": report}))
     };
     std::panic::catch_unwind(run).unwrap_or_else(|_| Err(PANICKED.into()))
@@ -324,7 +325,7 @@ to list the ids.",
             ));
         };
         let advice = crate::plan::plan(f, &control, &set);
-        let advice = serde_json::to_value(advice).expect("advice serializes");
+        let advice = to_json(advice);
         Ok(
             json!({"untrusted": true, "note": PLAN_NOTE, "as_of": as_of, "base": base, "plan": advice}),
         )
@@ -359,7 +360,7 @@ shell for the details.",
                 shown(&id)
             )
         })?;
-        let c = serde_json::to_value(c).expect("a check serializes");
+        let c = to_json(c);
         Ok(json!({"untrusted": true, "note": CHECK_NOTE, "check": c}))
     };
     std::panic::catch_unwind(run)
@@ -398,8 +399,16 @@ fn run_gate(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
         approvals: vec![],
         witnesses: true,
     };
-    let r = serde_json::to_value(crate::gate::gate(&o)).expect("a gate report serializes");
+    let r = to_json(crate::gate::gate(&o));
     Ok(json!({"untrusted": true, "note": GATE_NOTE, "gate": r}))
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "a report holds strings, numbers and lists only; serializing it cannot fail"
+)]
+fn to_json(report: impl Serialize) -> Value {
+    serde_json::to_value(report).expect("a report serializes")
 }
 
 fn fix_tool() -> Value {
@@ -426,7 +435,7 @@ fn run_fix(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
         // A refusal's message can name a path or directive from the tree, so it is marked too.
         match crate::fix::fix(root, tree.as_ref(), &control, &id, &today(), &Target::Patch) {
             Ok(r) => {
-                let r = serde_json::to_value(r).expect("a fix report serializes");
+                let r = to_json(r);
                 Ok(json!({"untrusted": true, "note": FIX_NOTE, "base": base, "fix": r}))
             }
             Err(e) => Ok(
@@ -486,11 +495,7 @@ fn run_probe(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
         let as_of = today();
         let mut rows = crate::probe::run(&list, &control, &opts);
         add_checks(&mut rows, &control, &as_of);
-        #[expect(
-            clippy::expect_used,
-            reason = "a probe row holds strings, numbers and lists only; serializing it cannot fail"
-        )]
-        let endpoints = serde_json::to_value(rows).expect("probe rows serialize");
+        let endpoints = to_json(rows);
         Ok(json!({
             "untrusted": true,
             "note": PROBE_NOTE,

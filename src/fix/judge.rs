@@ -72,7 +72,10 @@ pub fn accept(e: &Expected, pairs: &[Pair], d: &Decision) -> Result<(), Vec<Stri
         out.push(format!("verdict {:?}", d.verdict).to_lowercase());
     }
     let mut seen = false;
-    for p in pairs {
+    for (p, f) in pairs
+        .iter()
+        .filter_map(|p| Some((p, p.head.as_ref().or(p.base.as_ref())?)))
+    {
         let ok = if is_target(p) {
             seen = true;
             p.state == e.state
@@ -80,11 +83,6 @@ pub fn accept(e: &Expected, pairs: &[Pair], d: &Decision) -> Result<(), Vec<Stri
             p.state == State::Same || added_by_fix(p)
         };
         if !ok {
-            let f = p
-                .head
-                .as_ref()
-                .or(p.base.as_ref())
-                .expect("a pair has a side");
             out.push(format!(
                 "{} {} {}:{} ({}): not part of this fix",
                 word(p),

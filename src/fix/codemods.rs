@@ -155,7 +155,7 @@ fn pick(
 /// written is `source`: its words and their spans. Exactly one must match.
 fn nginx_place(f: &Finding, text: &str, source: &str) -> Result<(usize, Directive), String> {
     let k = f.matched.split(' ').count();
-    let (directives, _, _) = nginx_directives_in_file(text.as_bytes()).expect("a str is UTF-8");
+    let (directives, _, _) = nginx_directives_in_file(text);
     let mut hits: Vec<_> = directives
         .into_iter()
         .filter(|d| {
@@ -221,6 +221,10 @@ fn nginx_groups(
 
 fn nginx_protocols(f: &Finding, text: &str, source: &str) -> Result<Option<Edit>, String> {
     let (_, Directive { spans, .. }) = nginx_place(f, text, source)?;
+    #[expect(
+        clippy::expect_used,
+        reason = "`nginx_place` returns a directive that matched a finding's name, so it has a word"
+    )]
     let end = spans.last().expect("a directive has a name").end;
     Ok(Some(Edit {
         at: end,
@@ -239,8 +243,7 @@ fn sshd_kex(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Optio
     if already_offers_pqc(f)? {
         return Ok(None);
     }
-    let hits: Vec<_> = sshd_entries_in_file(text.as_bytes())
-        .expect("a str is UTF-8")
+    let hits: Vec<_> = sshd_entries_in_file(text)
         .into_iter()
         .filter(|e| {
             e.line == f.line && e.key.eq_ignore_ascii_case("KexAlgorithms") && e.value == source
@@ -354,9 +357,9 @@ fn go_curves(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Opti
         _ => return Err("the first element is not written as `package.Name`".to_string()),
     };
     let gap = &text[open..first];
-    let insert = if gap.contains('\n') {
+    let insert = if let Some(nl) = gap.rfind('\n') {
         let eol = if gap.contains("\r\n") { "\r\n" } else { "\n" };
-        let indent = &gap[gap.rfind('\n').expect("a newline") + 1..];
+        let indent = &gap[nl + 1..];
         format!("{pkg}.{written},{eol}{indent}")
     } else {
         format!("{pkg}.{written}, ")
