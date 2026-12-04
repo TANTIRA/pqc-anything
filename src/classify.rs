@@ -4,8 +4,15 @@
 use crate::config::Control;
 use crate::model::{Dimension, Finding, Kind, Label, Observer, Primitive};
 
-/// What a Release 1 build can observe: a TLS listener and a TLS probe.
-pub const RELEASE_OBSERVERS: &[Observer] = &[Observer::Handshake, Observer::TlsProbe];
+/// What this build can observe: the four witnesses and the TLS and SSH probes (decision 16).
+pub const RELEASE_OBSERVERS: &[Observer] = &[
+    Observer::Handshake,
+    Observer::Client,
+    Observer::File,
+    Observer::Command,
+    Observer::TlsProbe,
+    Observer::SshProbe,
+];
 
 fn add(f: &mut Finding, l: Label) {
     if !f.labels.contains(&l) {

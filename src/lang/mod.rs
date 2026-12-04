@@ -112,6 +112,8 @@ pub struct SourceFacts {
     pub fields: Vec<Field>,
     pub strings: Vec<StrLit>,
     pub directives: Vec<(String, u32)>,
+    /// Every function name an extractor could put in `Use::function`, spelled the same way.
+    pub functions: std::collections::BTreeSet<String>,
     /// Some of the file is not read: syntax the parser does not read, or nesting past `MAX_DEPTH`.
     pub partial: bool,
     /// The walk stopped at `MAX_DEPTH` somewhere; `partial` without it means a syntax the parser
@@ -134,6 +136,17 @@ pub fn lang_of(path: &str) -> Option<Lang> {
     })
 }
 
+/// The function names of a source file, or `None` when the file is not a language we read.
+pub fn functions(path: &str, source: &[u8]) -> Option<std::collections::BTreeSet<String>> {
+    let lang = lang_of(path)?;
+    // shortcut: the Java, C, C++ and C# extractors do not list functions, so nothing in them is
+    // read as moved; fill `functions` in those extractors to upgrade.
+    if matches!(lang, Lang::Java | Lang::C | Lang::Cpp | Lang::CSharp) {
+        return None;
+    }
+    Some(extract(lang, source).functions)
+}
+
 pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
     match lang {
         Lang::Go => go::extract(source),
@@ -143,5 +156,15 @@ pub fn extract(lang: Lang, source: &[u8]) -> SourceFacts {
         Lang::Java => java::extract(source),
         Lang::C | Lang::Cpp => c::extract(lang, source),
         Lang::CSharp => csharp::extract(source),
+    }
+}
+
+#[cfg(test)]
+mod functions_tests {
+    #[test]
+    fn a_language_that_lists_no_functions_gives_none() {
+        for path in ["A.java", "a.c", "a.cpp", "A.cs"] {
+            assert_eq!(super::functions(path, b"void f() {}"), None, "{path}");
+        }
     }
 }

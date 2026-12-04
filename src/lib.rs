@@ -1,10 +1,12 @@
 pub mod classify;
 pub mod config;
+pub mod gate;
 pub mod lang;
 pub mod mcp;
 pub mod model;
 pub mod ontology;
 pub mod pcap;
+pub mod plan;
 pub mod probe;
 pub mod record;
 pub mod report;
@@ -12,3 +14,4 @@ pub mod rules;
 pub mod scan;
 pub mod targets;
 pub mod tree;
+pub mod witness;

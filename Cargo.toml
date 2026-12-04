@@ -2,7 +2,18 @@
 name = "pqc-anything"
 version = "0.1.0"
 edition = "2024"
+autoexamples = false
 license = "Apache-2.0"
+
+[features]
+# Builds the TLS peer that the gate tests run. The dev-dependency below turns it on for
+# `cargo test` only, so `cargo build` and `cargo install` never see the binary.
+test-peer = []
+
+[[bin]]
+name = "tls_peer"
+path = "examples/tls_peer.rs"
+required-features = ["test-peer"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -27,8 +38,12 @@ toml = { version = "1", features = ["preserve_order"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
-tempfile = "3"
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+pqc-anything = { path = ".", features = ["test-peer"] }
 jsonschema = { version = "0.64.1", default-features = false }

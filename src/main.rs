@@ -106,7 +106,55 @@ enum Cmd {
         #[arg(long, value_name = "FILE")]
         cbom: Option<PathBuf>,
     },
-    /// Serve the scan and probe tools over MCP on stdin and stdout.
+    /// Judge a head commit against a base commit: allow (exit 0), deny (1), ask (2) or error (3).
+    Gate {
+        /// The base commit (default: the merge base with the default branch).
+        #[arg(long, value_name = "REV")]
+        base: Option<String>,
+        /// The head commit (default: HEAD, which needs a clean working tree).
+        #[arg(long, value_name = "REV")]
+        head: Option<String>,
+        /// The date the verdict is for, YYYY-MM-DD (default: today, UTC).
+        #[arg(long, value_name = "DATE")]
+        as_of: Option<String>,
+        /// An approval by a name in the base config.yaml, of the last commit of the change.
+        #[arg(long, value_name = "NAME@COMMIT")]
+        approved_by: Vec<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The state of one finding in the working tree against the merge base. Partial: no witness runs.
+    Check {
+        /// The finding id, as `scan` prints it.
+        #[arg(value_name = "ID")]
+        id: String,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Advice for one finding: whether an agent should touch it, and how. Reads only.
+    Plan {
+        /// The finding id, as `scan` prints it.
+        #[arg(value_name = "ID")]
+        id: String,
+        /// The tree to scan: a git working tree or any directory.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// A config.yaml kept outside the tree.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+        /// The date the scan is for, YYYY-MM-DD (default: today, UTC).
+        #[arg(long, value_name = "DATE")]
+        as_of: Option<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+        /// Row 3 only: probe the asset's endpoints listed in config.yaml for a PQC group.
+        #[arg(long)]
+        probe: bool,
+    },
+    /// Serve the scan, probe, plan, check and gate tools over MCP on stdin and stdout.
     Mcp {
         /// The repository the tool scans (default: the directory the server starts in).
         #[arg(long, value_name = "DIR", default_value = ".")]
@@ -186,10 +234,135 @@ fn as_of_or_today(as_of: Option<String>) -> Result<String> {
     }
 }
 
+/// `plan`: scans PATH as `scan` does and advises on one finding. Writes nothing. `--probe`
+/// contacts only the endpoints config.yaml lists for the finding's own asset, on row 3 only.
+fn run_plan(
+    id: &str,
+    path: &Path,
+    config: Option<&Path>,
+    as_of: Option<String>,
+    as_json: bool,
+    with_probe: bool,
+) -> Result<ExitCode> {
+    use pqc_anything::plan::{self, PROBE_NO_ENDPOINTS, PROBE_NOT_ROW_3, probe_line};
+    let as_of = as_of_or_today(as_of)?;
+    let tree = open_dir(path)?;
+    let control = load_checked_control(tree.as_ref(), config)?;
+    let set = rules::load_rules(&control.user_rules_yaml, &control.ontology)?;
+    let r = scan(tree.as_ref(), &control, &as_of);
+    let Some(f) = r.findings.iter().find(|f| f.id == id) else {
+        bail!(
+            "no finding with id {} in {}; run `pqc-anything scan` to list the ids",
+            text::escape(id),
+            text::escape(&path.display().to_string())
+        );
+    };
+    let advice = plan::plan(f, &control, &set);
+    let (mut probe_rows, mut probe_note) = (None, None);
+    if with_probe && advice.row != 3 {
+        probe_note = Some(PROBE_NOT_ROW_3.to_string());
+    } else if with_probe {
+        let listed: Vec<String> = control
+            .assets
+            .iter()
+            .filter(|a| f.asset.as_deref() == Some(a.name.as_str()))
+            .flat_map(|a| a.endpoints.iter().map(|e| e.address.clone()))
+            .collect();
+        // An empty list would make `endpoints` take every asset's endpoints: never call it so.
+        if listed.is_empty() {
+            probe_rows = Some(Vec::new());
+            probe_note = Some(PROBE_NO_ENDPOINTS.to_string());
+        } else {
+            let input = ListInput {
+                typed: &listed,
+                targets: None,
+                ssh: false,
+                ca: None,
+            };
+            let eps = endpoints(&input, &control, tree.as_ref())?;
+            let opts = probe::Options {
+                jobs: probe::DEFAULT_JOBS,
+                timeout: Duration::from_millis(probe::DEFAULT_TIMEOUT_MS),
+            };
+            probe_rows = Some(
+                probe::run(&eps, &control, &opts)
+                    .iter()
+                    .map(probe_line)
+                    .collect(),
+            );
+        }
+    }
+    let report = plan::Report {
+        advice,
+        probe: probe_rows,
+        probe_note,
+    };
+    let out = if as_json {
+        json::render_plan_json(&report)
+    } else {
+        text::render_plan(&report)
+    };
+    emit(&mut std::io::stdout(), &out)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     if let Cmd::Mcp { root } = &cli.command {
         pqc_anything::mcp::serve(root, std::io::stdin().lock(), std::io::stdout().lock())?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Cmd::Gate {
+        base,
+        head,
+        as_of,
+        approved_by,
+        json: as_json,
+    } = cli.command
+    {
+        if let Some(bad) = approved_by.iter().find(|a| !a.contains('@')) {
+            bail!("--approved-by {}: expected NAME@COMMIT", text::escape(bad));
+        }
+        let o = pqc_anything::gate::Options {
+            repo: pqc_anything::tree::repo_root(Path::new("."))?,
+            base,
+            head,
+            as_of: as_of_or_today(as_of)?,
+            approvals: approved_by,
+            witnesses: true,
+        };
+        let r = pqc_anything::gate::gate(&o);
+        let out = if as_json {
+            json::render_gate_json(&r)
+        } else {
+            text::render_gate(&r)
+        };
+        emit(&mut std::io::stdout(), &out)?;
+        return Ok(ExitCode::from(r.exit));
+    }
+    if let Cmd::Check { id, json: as_json } = &cli.command {
+        let c = pqc_anything::gate::check(
+            &pqc_anything::tree::repo_root(Path::new("."))?,
+            id,
+            &today(),
+        )?;
+        let out = if *as_json {
+            json::render_check_json(&c)
+        } else {
+            text::render_check(&c)
+        };
+        emit(&mut std::io::stdout(), &out)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Cmd::Plan {
+        id,
+        path,
+        config,
+        as_of,
+        json: as_json,
+        probe: with_probe,
+    } = cli.command
+    {
+        return run_plan(&id, &path, config.as_deref(), as_of, as_json, with_probe);
     }
     if let Cmd::Pcap { file, json, cbom } = &cli.command {
         return run_pcap(file, *json, cbom.as_deref());
@@ -260,7 +433,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         list_rules,
     } = cli.command
     else {
-        unreachable!("`mcp`, `pcap` and `probe` returned above")
+        unreachable!("`gate`, `check`, `mcp`, `pcap`, `plan` and `probe` returned above")
     };
     let as_of = as_of_or_today(as_of)?;
     let tree = match &commit {

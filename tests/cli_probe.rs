@@ -350,7 +350,7 @@ fn a_config_linked_outside_the_directory_is_refused() {
     std::os::unix::fs::symlink("../../config.yaml", d.join(".pqc-anything/config.yaml")).unwrap();
     let o = run(&d, &["h.test:443"]);
     assert_eq!(code(&o), 3, "{}{}", stdout(&o), stderr(&o));
-    assert!(stderr(&o).contains("leaves the root"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("not a link"), "{}", stderr(&o));
 }
 
 #[test]
@@ -581,7 +581,7 @@ fn an_ontology_linked_outside_the_directory_is_refused() {
         assert!(!stderr(&o).contains("OUTSIDE-SECRET"), "{}", stderr(&o));
         // Refused while the control files load: nothing was probed.
         assert!(o.stdout.is_empty(), "{with_config}: {}", stdout(&o));
-        assert!(stderr(&o).contains("leaves the root"), "{}", stderr(&o));
+        assert!(stderr(&o).contains("not a link"), "{}", stderr(&o));
     }
 }
 

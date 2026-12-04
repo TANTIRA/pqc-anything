@@ -326,6 +326,9 @@ impl<'a> Ex<'a> {
                     Some(nm) if is_fn => Some(self.text(nm)),
                     _ => func.clone(),
                 };
+                if let (Some(nm), true) = (name, is_fn) {
+                    self.facts.functions.insert(self.text(nm));
+                }
                 for c in named(n) {
                     self.walk(c, &f, None, d + 1);
                 }
@@ -333,6 +336,7 @@ impl<'a> Ex<'a> {
             }
             "function_declaration" | "generator_function_declaration" => {
                 let f = n.child_by_field_name("name").map(|x| self.text(x));
+                self.facts.functions.extend(f.clone());
                 for c in named(n) {
                     self.walk(c, &f, None, d + 1);
                 }
@@ -354,6 +358,9 @@ impl<'a> Ex<'a> {
                     (Some(nm), None) => Some(self.text(nm)),
                     (None, _) => func.clone(),
                 };
+                if n.child_by_field_name("name").is_some() {
+                    self.facts.functions.extend(f.clone());
+                }
                 for k in named(n) {
                     self.walk(k, &f, None, d + 1);
                 }
@@ -649,5 +656,19 @@ const e = crypto.createSign(process.env.ALG);
     fn deep_nesting_stops_and_is_partial() {
         let src = format!("x = {}1{}", "(".repeat(100_000), ")".repeat(100_000));
         assert!(extract(Lang::JavaScript, src.as_bytes()).partial);
+    }
+
+    #[test]
+    fn functions_use_the_spelling_of_use_function() {
+        let src = "function a() {}\nclass K { m() {} }\nconst g = () => 1;\nconst h = function () {};\n[1].map(() => 2);\n";
+        let f = extract(Lang::JavaScript, src.as_bytes());
+        let want: std::collections::BTreeSet<String> = ["a", "K.m", "g", "h"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(f.functions, want);
+        assert!(extract(Lang::JavaScript, b"").functions.is_empty());
+        assert_eq!(crate::lang::functions("a.txt", src.as_bytes()), None);
+        assert_eq!(crate::lang::functions("a.js", src.as_bytes()), Some(want));
     }
 }

@@ -306,6 +306,11 @@ the user writes and commits under `.pqc-anything/`:
 - `waivers.yaml`: accepted exceptions.
 - `rules/*.yaml`, `ontology.yaml`: additions to the embedded data.
 
+Each control file must be a regular file, not a link, and `.pqc-anything/`
+and `rules/` must be directories, not links. Other files under
+`.pqc-anything/` are scanned like any other file, and a change to one is
+still A12.
+
 A sketch of `config.yaml` (exact field names are left to the builder):
 
 ```yaml
@@ -693,7 +698,7 @@ server: both read `classical`. That is why every result lists the groups
 that were offered. An asset that relies on such a group uses a `command`
 witness until the client supports it.
 
-Release 1 probes TLS only. SSH is added in Release 3.
+`probe` reads TLS and SSH endpoints.
 
 ### plan
 
@@ -703,6 +708,7 @@ first row that fits applies:
 
 | # | Situation | Eligibility | What `plan` returns |
 |---|---|---|---|
+| 0 | the finding is a PQC use that already meets the policy and the minimum category | `no-change` | that nothing needs to change |
 | 1 | the finding is `unclassified` | `needs-classification` | the rule's hint and the questions a human must answer |
 | 2 | a capability finding | `agent` | the upgrade or the setting that raises it, and the settings to remove |
 | 3 | key exchange in an asset that is not `persisted` | `agent`, side by side only | how to offer the PQC group beside the classical one. A peer that does not support it keeps negotiating the old group. `plan --probe` shows which listed endpoints would use it today |
@@ -796,7 +802,9 @@ stays as it was.
   document is E3.
 - E4. A witness command, after one retry, could not start, timed out,
   completed no handshake, or presented a certificate that its `ca` does
-  not trust.
+  not trust. A `file` witness whose build exits non-zero, whose output is a
+  link, not a regular file or over 1 MiB, or whose `ca` cannot be read, is
+  also E4.
 
 **Deny** if any of these holds:
 
@@ -912,9 +920,9 @@ Approval never overrides `deny` or `error`. The MCP tool has no such
 argument. On a developer's machine, `ask` means: stop and ask the human.
 
 - **First adoption.** When the base has no control files and the change
-  touches only control files and protected paths, the approver list is read
+  touches only control files, the approver list is read
   from the head, and the verdict is labelled `bootstrap`. The label changes
-  no exit code. That run is advisory: the CI job that makes the gate authoritative does not exist on
+  no exit code. No witness runs at first adoption; the verdict carries a note. That run is advisory: the CI job that makes the gate authoritative does not exist on
   the default branch yet. The first authoritative run is the next change.
   An adoption change that also carries other files stays `ask`.
 - **No control files at all.** There is no approver list, so `ask` stays
@@ -942,7 +950,7 @@ argument. On a developer's machine, `ask` means: stop and ask the human.
   witness definition or a protected path, witnesses do not run at all until
   it is approved. Once approved, the edited witnesses run in that same
   `gate` and must meet the edited expectations; approval does not replace
-  the observation.
+  the observation, except at first adoption, where no witness runs.
 - The command of a witness must be a path to a file in a protected path.
   Anything else is a configuration error. So a change that edits that
   script always needs approval first. The tool cannot follow what the
@@ -1006,7 +1014,7 @@ the owner's script does, and the tool reads only its exit code.
 |---|---|---|---|---|
 | `handshake` | 1 | key exchange and certificate chain of a TLS listener in this repository | `gate` starts the service with the configured command, waits until it answers, and probes it on the loopback address, exactly as `probe` does | `pq-required` |
 | `client` | 2 | key exchange and chain checking of a TLS client in this repository | `gate` runs the configured client command against the tool's own test server three times: as a PQC-only server, as a classical-only server, and as a server that accepts both and follows the client's order | `pq-required` |
-| `file` | 2 | the signature on a certificate, request or signed file the build produces | the file is parsed for its algorithm identifiers and its signature is verified with the built-in library. A valid PQC signature at or above the minimum category reads `pq-preferred`; anything else reads `classical` | `pq-preferred`, because a file shows what was produced, not what a verifier refuses |
+| `file` | 2 | the signature on a certificate, request or signed file the build produces | the file is parsed for its algorithm identifiers and its signature is verified with the built-in library. A valid PQC signature at or above the minimum category reads `pq-preferred`; any other signature, or no output file, reads `classical`. A failed build or an output that cannot be read is E4 | `pq-preferred`, because a file shows what was produced, not what a verifier refuses |
 | `command` | 2 | one dimension, named in its configuration (tokens, custom protocols, stored data, signature verifiers outside TLS, LMS or XMSS) | the owner's script. Exit zero reads `pq-preferred`; any other exit reads `classical`. The owner vouches for what the script tests | `pq-preferred`, because the tool did not do the observing |
 
 A witness shows what the build can do under the test command, for the
@@ -1134,11 +1142,9 @@ policy, a configuration file, an endpoint, an approver, or a path outside
 the repository. Where a tool needs the configuration, it uses the one at
 the merge base with the default branch.
 
-In Release 1 the server offers `scan` only. It scans the directory given at
-start by `--root`, which the client's configuration sets to the project
-directory; a tool caller cannot change it. Until `gate` is built, `scan`
-over MCP reads the control files in the working tree, and its result says
-that it is advice and not authority.
+The server works in the directory given at start by `--root`, which the
+client's configuration sets to the project directory; a tool caller cannot
+change it. All five tools read the control files at the merge base.
 
 `skills/pqc-anything/SKILL.md` teaches the four-stage flow and names the
 three targets. Inside each stage the loop is the same: scan → for each

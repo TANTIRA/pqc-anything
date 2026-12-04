@@ -1,0 +1,63 @@
+name: pqc-gate-preview
+
+# The same steps as the gate job in pqc-gate.yml, on pull_request, so they run before that file is on main.
+# Advisory: a pull request can edit this file, so its result is never the authority.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  preview:
+    name: pqc-gate (advisory)
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout change
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 0
+          persist-credentials: false
+          path: repo
+      - name: base
+        working-directory: repo
+        run: echo "BASE=$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
+      - name: checkout base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+          path: tool
+      - name: build
+        working-directory: tool
+        run: cargo build --release --locked
+      - name: reviews
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # As GitHub counts them: each reviewer's latest review that is not a comment, and only
+          # an approval of the last commit. The API lists reviews oldest first; group_by is stable.
+          FILTER: >-
+            [.[][] | select(.state != "COMMENTED" and .state != "PENDING")]
+            | group_by(.user.login) | map(last) | .[]
+            | select(.state == "APPROVED" and .commit_id == env.HEAD_SHA)
+            | "--approved-by \(.user.login)@\(.commit_id)"
+        # `--jq` would filter each page on its own, so all pages go to one `jq -s`.
+        # Without pipefail a failed `gh` would leave `jq` judging the pages it got.
+        run: |
+          set -o pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" | jq -rs "$FILTER" > approvals
+      # Exit 1 (deny) and 2 (ask) leave the job green; 3 (error) and any crash (101, 127, 137) fail it.
+      - name: gate
+        working-directory: repo
+        run: |
+          set -o pipefail
+          set -f # no glob expansion of the approval words
+          status=0
+          ../tool/target/release/pqc-anything gate --base "$BASE" --head HEAD $(cat ../approvals) | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo "gate exit code: $status"
+          [ "$status" -le 2 ]

@@ -811,6 +811,8 @@ dependencies = [
  "clap",
  "globset",
  "jsonschema",
+ "libc",
+ "pqc-anything",
  "rcgen",
  "rustls",
  "serde",

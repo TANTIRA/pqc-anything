@@ -318,6 +318,9 @@ impl<'a> Ex<'a> {
                         None => nm,
                     })
                     .or_else(|| func.clone());
+                if let (Some(nm), Some(_)) = (&f, name) {
+                    self.facts.functions.insert(nm.clone());
+                }
                 for c in named(n) {
                     if Some(c.id()) != name.map(|x| x.id()) {
                         self.walk(c, &f, None, d + 1);
@@ -565,5 +568,19 @@ fn t() { m::f(-1, 2048usize, 2048_u32, 1_000, 0x10, -x, "s", r#"raw"#, !1); prin
             ")".repeat(100_000)
         );
         assert!(extract(Lang::Rust, src.as_bytes()).partial);
+    }
+
+    #[test]
+    fn functions_use_the_spelling_of_use_function() {
+        let src = "fn a() { fn inner() {} }\nstruct S;\nimpl S { fn m() {} }\n";
+        let f = extract(Lang::Rust, src.as_bytes());
+        let want: std::collections::BTreeSet<String> = ["a", "inner", "S::m"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(f.functions, want);
+        assert!(extract(Lang::Rust, b"").functions.is_empty());
+        assert_eq!(crate::lang::functions("a.txt", src.as_bytes()), None);
+        assert_eq!(crate::lang::functions("a.rs", src.as_bytes()), Some(want));
     }
 }
