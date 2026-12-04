@@ -64,6 +64,7 @@ gate    compare a change with its base commit: allow / ask / deny
 
 `scan` reads Go, Python, JavaScript and TypeScript, Rust, Java, C and C++, and C# source, plus
 configuration, certificates and manifests; `scan --list-rules` prints every rule it applies.
+On the labelled corpus it finds 99.6% of the uses of cryptography (257 of 258): see [docs/recall.md](docs/recall.md).
 
 One Rust binary, usable as a CLI, as an MCP server, and through an agent
 skill that teaches the loop.
