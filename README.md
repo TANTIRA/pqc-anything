@@ -14,7 +14,7 @@ what the change actually did and returns a verdict: **allow**, **ask** a
 human, or **deny**. When it cannot judge at all, it returns an **error**,
 never a silent pass.
 
-> **Status: 0.1.2.** The CLI commands
+> **Status: 0.1.3.** The CLI commands
 > `scan`, `probe`, `pcap`, `plan`, `check`, `fix`, `gate`, `mcp` and `setup`
 > are built. `scan`, `probe`, `plan`, `check`, `gate` and `fix` are also MCP
 > tools.

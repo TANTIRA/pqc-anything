@@ -1,7 +1,9 @@
 name: mcp-registry
 
 # Publishes server.json of a release tag to the MCP Registry. The release workflow calls it after
-# the npm packages are out. A manual run publishes a tag that is already released.
+# the npm packages are out. A manual run publishes a tag that is already released; run it from
+# that tag (gh workflow run mcp-registry.yml --ref v1.2.3 -f tag=v1.2.3), because the `release`
+# environment accepts tags v* only.
 # The registry gives the namespace io.github.TANTIRA only to a GitHub Actions OIDC token of this
 # repository; a browser login cannot read the owner's organisation role.
 on:
