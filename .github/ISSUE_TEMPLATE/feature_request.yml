@@ -1,0 +1,28 @@
+name: Feature request
+description: A new rule, language, codemod or command option. Open this before you write a large change.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste a private key, a token, private code or private configuration. Issues are public.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What do you want to do that you can't do now?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: How should the tool behave? For a rule or an ontology entry, give the page that documents the algorithm or the API.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you tried instead
+    validations:
+      required: false

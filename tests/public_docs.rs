@@ -205,3 +205,187 @@ fn links_are_read_without_their_anchor_and_without_web_addresses() {
     let text = "[a](docs/x.md#top) [b](https://example.com/y) [c](#here) [d](mailto:a@b.c)";
     assert_eq!(relative_links(text), ["docs/x.md"]);
 }
+
+/// The labels of TANTIRA/pqc-anything: GitHub's defaults and the ones created on 2026-12-04.
+const LABELS: [&str; 18] = [
+    "bug",
+    "documentation",
+    "duplicate",
+    "enhancement",
+    "good first issue",
+    "help wanted",
+    "invalid",
+    "question",
+    "wontfix",
+    "scan-rule",
+    "codemod",
+    "ontology",
+    "gate",
+    "mcp",
+    "security",
+    "tests",
+    "performance",
+    "ci",
+];
+
+fn yaml(rel: &str) -> serde_yaml_ng::Value {
+    serde_yaml_ng::from_str(&read(rel)).unwrap_or_else(|e| panic!("{rel} is not YAML: {e}"))
+}
+
+#[test]
+fn the_pull_request_template_asks_what_was_verified() {
+    let t = read(".github/pull_request_template.md");
+    for h in [
+        "## What and why",
+        "## Verified",
+        "## Not verified",
+        "## Checklist",
+    ] {
+        assert!(t.lines().any(|l| l == h), "no heading {h}");
+    }
+    let checklist = t.split("## Checklist").nth(1).unwrap();
+    for item in [
+        "cargo fmt --check",
+        "cargo clippy --all-targets -- -D warnings",
+        "cargo test",
+        "fails without",
+        "CHANGELOG.md",
+        "Unreleased",
+    ] {
+        assert!(
+            checklist
+                .lines()
+                .any(|l| l.starts_with("- [ ] ") && l.contains(item)),
+            "no checklist item for {item}"
+        );
+    }
+}
+
+/// The body item of an issue form with this `id`.
+fn form_item<'a>(form: &'a serde_yaml_ng::Value, id: &str) -> &'a serde_yaml_ng::Value {
+    form["body"]
+        .as_sequence()
+        .expect("a body list")
+        .iter()
+        .find(|i| i["id"].as_str() == Some(id))
+        .unwrap_or_else(|| panic!("no item {id}"))
+}
+
+#[test]
+fn the_bug_form_requires_a_reproduction_and_warns_about_secrets() {
+    let f = yaml(".github/ISSUE_TEMPLATE/bug_report.yml");
+    assert!(f["name"].as_str().is_some() && f["description"].as_str().is_some());
+    assert_eq!(f["labels"][0].as_str(), Some("bug"));
+    for id in ["what-happened", "reproduce", "version", "command"] {
+        assert_eq!(
+            form_item(&f, id)["validations"]["required"].as_bool(),
+            Some(true),
+            "{id} is not required"
+        );
+    }
+    assert!(
+        form_item(&f, "version")["attributes"]["label"]
+            .as_str()
+            .unwrap()
+            .contains("pqc-anything --version")
+    );
+    let text = read(".github/ISSUE_TEMPLATE/bug_report.yml");
+    for w in ["private key", "token", "private code", "SECURITY.md"] {
+        assert!(text.contains(w), "the warning does not name {w}");
+    }
+}
+
+#[test]
+fn the_feature_form_and_the_chooser_parse() {
+    let f = yaml(".github/ISSUE_TEMPLATE/feature_request.yml");
+    assert!(f["name"].as_str().is_some() && f["description"].as_str().is_some());
+    assert!(!f["body"].as_sequence().unwrap().is_empty());
+    for l in f["labels"].as_sequence().unwrap() {
+        assert!(LABELS.contains(&l.as_str().unwrap()));
+    }
+    let c = yaml(".github/ISSUE_TEMPLATE/config.yml");
+    let urls: Vec<&str> = c["contact_links"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["url"].as_str())
+        .collect();
+    assert!(
+        urls.contains(&"https://github.com/TANTIRA/pqc-anything/security/advisories/new"),
+        "{urls:?}"
+    );
+}
+
+/// The text of `## `/`### ` section `heading` of a Markdown document, up to the next heading.
+fn section<'a>(doc: &'a str, heading: &str) -> &'a str {
+    let start = doc
+        .find(&format!("\n{heading}\n"))
+        .unwrap_or_else(|| panic!("no heading {heading}"));
+    let body = &doc[start + heading.len() + 2..];
+    let end = body.find("\n#").unwrap_or(body.len());
+    &body[..end]
+}
+
+/// The labels a text names, written as "label `name`".
+fn labels_named(text: &str) -> Vec<&str> {
+    text.split("label `")
+        .skip(1)
+        .filter_map(|r| r.split_once('`').map(|(l, _)| l))
+        .collect()
+}
+
+#[test]
+fn contributing_has_a_section_for_each_small_change() {
+    let c = read("CONTRIBUTING.md");
+    for (h, label) in [
+        ("### Add a scan rule", "scan-rule"),
+        ("### Add an ontology entry", "ontology"),
+        ("### Add a codemod", "codemod"),
+        ("### Add a language", "scan-rule"),
+        ("### Report a wrong finding", "bug"),
+    ] {
+        let s = section(&c, h);
+        assert_eq!(labels_named(s).first(), Some(&label), "{h}: its label");
+        // Each section names the file its test goes in, and the file exists.
+        let files: Vec<&str> = s
+            .split('`')
+            .filter(|w| w.ends_with(".rs") && !w.contains('<') && !w.contains(' '))
+            .collect();
+        assert!(!files.is_empty(), "{h}: names no test file");
+        for f in files {
+            assert!(root().join(f).exists(), "{h}: {f} does not exist");
+        }
+    }
+    assert!(section(&c, "### Add an ontology entry").contains("source"));
+    let all = labels_named(&c);
+    assert!(all.len() >= 7, "{all:?}");
+    for l in all {
+        assert!(
+            LABELS.contains(&l),
+            "CONTRIBUTING.md names a label the repository lacks: {l}"
+        );
+    }
+}
+
+#[test]
+fn contributing_says_how_a_release_is_made() {
+    let c = read("CONTRIBUTING.md");
+    let r = section(&c, "## Releases");
+    for fact in [
+        "`v*` tag",
+        "organization admin",
+        "Re-run failed jobs",
+        "Re-run all jobs",
+        "crates.io",
+        "git checkout",
+    ] {
+        assert!(r.contains(fact), "Releases does not say {fact}");
+    }
+}
+
+#[test]
+fn a_section_ends_at_the_next_heading() {
+    let doc = "# T\n\n## A\none\n### B\ntwo label `x` and label `y`\n## C\n";
+    assert_eq!(section(doc, "## A"), "one");
+    assert_eq!(labels_named(section(doc, "### B")), ["x", "y"]);
+}
