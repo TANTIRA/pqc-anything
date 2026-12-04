@@ -298,7 +298,8 @@ fn a_link_between_the_root_and_the_file_is_refused() {
     std::fs::remove_dir_all(td.path().join("deploy")).unwrap();
     std::os::unix::fs::symlink(elsewhere.path().join("deploy"), td.path().join("deploy")).unwrap();
     let before = files(elsewhere.path());
-    assert!(fix(td.path(), &*tree, &ctl, &id, AS_OF, &Target::WorkingTree).is_err());
+    let e = fix(td.path(), &*tree, &ctl, &id, AS_OF, &Target::WorkingTree).unwrap_err();
+    assert!(format!("{e:#}").starts_with("unknown id "), "{e:#}");
     assert_eq!(files(elsewhere.path()), before);
     let e = check_path(td.path(), NGINX).unwrap_err();
     assert!(format!("{e:#}").contains("symbolic link"), "{e:#}");
@@ -426,4 +427,98 @@ fn a_protocols_edit_that_hides_the_directive_is_rejected() {
             assert_eq!(files(td.path()), old, "{which} {target:?}");
         }
     }
+}
+
+/// An edit that inserts `insert` after `after` and claims to add `adds`.
+fn claims(
+    after: &'static str,
+    insert: &'static str,
+    adds: &'static str,
+) -> impl Fn(Codemod, &Finding, &str, &Context) -> Result<Option<Edit>, String> {
+    move |_, _, text, _| {
+        Ok(Some(Edit {
+            at: text.find(after).expect("anchor") + after.len(),
+            insert: insert.to_string(),
+            adds: Some(adds.to_string()),
+        }))
+    }
+}
+
+/// `edit` on a copy of `fixture` is rejected with a line that starts with `line`, and nothing is
+/// written, with each target.
+fn rejected_everywhere(fixture: &str, rule: &str, edit: EditFn, line: &str) {
+    let outside = tempfile::tempdir().unwrap();
+    for target in targets(outside.path()) {
+        let td = copy(fixture);
+        let id = id_of(td.path(), rule);
+        let old = files(td.path());
+        let r = run_with(td.path(), &id, &target, edit).unwrap();
+        assert_eq!(r.state, FixState::Rejected, "{fixture} {target:?}");
+        assert_eq!(r.exit(), 1);
+        assert!(r.patch.is_empty());
+        assert_eq!(r.written, None);
+        assert!(
+            r.reasons.iter().any(|l| l.starts_with(line)),
+            "{fixture}: {:?}",
+            r.reasons
+        );
+        assert!(!outside.path().join("p.diff").exists());
+        assert_eq!(files(td.path()), old, "{fixture} {target:?}");
+    }
+}
+
+/// An edit is exactly the insertion its codemod makes: extra words, a `;` that starts another
+/// directive, or a `#` that hides the rest of the line are rejected.
+#[test]
+fn an_edit_with_more_than_its_codemods_insertion_is_rejected() {
+    let shape = "the edit inserts ";
+    let max = hostile(
+        "ssl_protocols TLSv1.2",
+        " TLSv1.3; ssl_conf_command MaxProtocol TLSv1.2",
+    );
+    rejected_everywhere("nginx-protocols", "tls-protocols", &max, shape);
+    let broken = hostile("ssl_protocols TLSv1.2", " TLSv1.3 SSLv3 TLSv1");
+    rejected_everywhere("nginx-protocols", "tls-protocols", &broken, shape);
+    let hidden = claims(
+        "ssl_ecdh_curve \"",
+        "X25519MLKEM768:X25519:prime256v1\"; ssl_conf_command MaxProtocol TLSv1.2; #",
+        "X25519MLKEM768",
+    );
+    rejected_everywhere("nginx-groups", "tls-groups", &hidden, shape);
+}
+
+#[test]
+fn an_edit_offset_outside_the_file_or_inside_a_character_is_an_error() {
+    let td = copy("nginx-groups");
+    let p = td.path().join(NGINX);
+    let mut bytes = b"\xef\xbb\xbf".to_vec();
+    bytes.extend(std::fs::read(&p).unwrap());
+    std::fs::write(&p, &bytes).unwrap();
+    let id = id_of(td.path(), "tls-groups");
+    let old = files(td.path());
+    for at in [1, bytes.len() + 5] {
+        let edit = move |_: Codemod, _: &Finding, _: &str, _: &Context| {
+            Ok(Some(Edit {
+                at,
+                insert: "X25519MLKEM768:".to_string(),
+                adds: Some("X25519MLKEM768".to_string()),
+            }))
+        };
+        let e = run_with(td.path(), &id, &Target::WorkingTree, &edit).unwrap_err();
+        assert!(format!("{e:#}").contains("offset"), "{e:#}");
+        assert_eq!(files(td.path()), old);
+    }
+}
+
+/// The exact insertion in the wrong place: ` TLSv1.3` inside the directive's name makes the
+/// finding disappear, so the directive itself must stay with every word it listed and TLSv1.3.
+#[test]
+fn the_right_insertion_inside_the_directive_name_is_rejected() {
+    let inside = hostile("ssl_proto", " TLSv1.3");
+    rejected_everywhere(
+        "nginx-protocols",
+        "tls-protocols",
+        &inside,
+        "removed tls-protocols deploy/nginx.conf:3",
+    );
 }

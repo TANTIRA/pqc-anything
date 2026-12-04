@@ -17,7 +17,7 @@ use crate::scan::config_packs::{Directive, nginx_directives_in_file};
 use crate::scan::scan;
 use crate::tree::{Tree, overlay};
 use anyhow::{Context as _, anyhow, bail};
-use codemods::{Codemod, Context, Edit, apply, codemod_for, warning};
+use codemods::{Codemod, Context, Edit, apply, codemod_for, group_for, warning};
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -167,6 +167,12 @@ pub fn fix_with(
         report.reasons.push(already_offers(f, control));
         return Ok(report);
     };
+    if !text.is_char_boundary(e.at) {
+        bail!(
+            "{p}: the edit's offset {} is outside the file or inside a character",
+            e.at
+        );
+    }
     let after = apply(text, &e);
     let head = overlay(tree, &f.path, after.clone().into_bytes());
     let (pairs, decision) = check_trees(tree, &head, control, as_of)?;
@@ -181,10 +187,15 @@ pub fn fix_with(
         adds: e.adds.as_deref(),
     };
     report.adds = e.adds.clone();
-    let mut lines = judge::accept(&expected, &pairs, &decision)
-        .err()
-        .unwrap_or_default();
-    // A finding also disappears when its directive is commented out or rewritten.
+    let mut lines: Vec<String> = exact_insertion(c, &e, &cx).into_iter().collect();
+    lines.extend(
+        judge::accept(&expected, &pairs, &decision)
+            .err()
+            .into_iter()
+            .flatten(),
+    );
+    // The right words in the wrong place, such as inside the directive's name, also make the
+    // finding disappear.
     if expected.state == State::Gone {
         lines.extend(protocols_kept(f, text, &after));
     }
@@ -215,6 +226,49 @@ pub fn fix_with(
         _ => {}
     }
     Ok(report)
+}
+
+/// `None` when the edit inserts exactly what codemod `c` makes: the group the policy picks (or
+/// `TLSv1.3`) with that codemod's own separators. Otherwise the rejection line.
+fn exact_insertion(c: Codemod, e: &Edit, cx: &Context) -> Option<String> {
+    let ok = match (c, group_for(c, cx.ont, cx.min_category)) {
+        (Codemod::NginxProtocols, _) => e.adds.is_none() && e.insert == " TLSv1.3",
+        (_, None) => false,
+        (_, Some((w, name))) => {
+            e.adds.as_deref() == Some(name)
+                && match c {
+                    Codemod::NginxGroups | Codemod::NodeEcdhCurve => e.insert == format!("{w}:"),
+                    Codemod::SshdKex => e.insert == format!("{w},"),
+                    _ => go_element(&e.insert, w),
+                }
+        }
+    };
+    (!ok).then(|| {
+        format!(
+            "the edit inserts {:?}, not the insertion {} makes",
+            e.insert,
+            codemods::name(c)
+        )
+    })
+}
+
+/// `<pkg>.<w>, ` or `<pkg>.<w>,` then a line end and the indentation of the next line.
+fn go_element(insert: &str, w: &str) -> bool {
+    let Some((pkg, rest)) = insert.split_once('.') else {
+        return false;
+    };
+    let ident = pkg.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && pkg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let Some(rest) = rest.strip_prefix(w).and_then(|r| r.strip_prefix(',')) else {
+        return false;
+    };
+    let indent = |s: &str| s.chars().all(|c| c == ' ' || c == '\t');
+    ident
+        && (rest == " "
+            || rest
+                .strip_prefix("\r\n")
+                .or(rest.strip_prefix('\n'))
+                .is_some_and(indent))
 }
 
 /// `None` when the edited file shows what an `nginx-protocols` fix adds: on the finding's line,

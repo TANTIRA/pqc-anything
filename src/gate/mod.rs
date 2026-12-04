@@ -990,9 +990,9 @@ pub fn check_trees(
         // A path a tree does not list is empty on that side; a listed file that fails to read is
         // an error, never an empty file.
         let read = |t: &dyn Tree| match t.entries().iter().any(|e| e.path == path) {
-            true => t
-                .read(path)
-                .map_err(|e| anyhow::anyhow!("cannot read {path}: {e}")),
+            true => t.read(path).map_err(|e| {
+                anyhow::anyhow!("cannot read {}: {e}", crate::report::text::escape(path))
+            }),
             false => Ok(vec![]),
         };
         Ok(lines_changed(&read(base)?, &read(head)?))
