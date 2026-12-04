@@ -6,8 +6,8 @@ is a security problem.
 
 ## Supported versions
 
-Only the latest release gets security fixes. No version is released yet.
-Until the first release, fixes go to the latest commit on the `main` branch.
+Only the latest release gets security fixes. A fix goes to the `main` branch
+first, then into the next release.
 
 ## Report a vulnerability
 

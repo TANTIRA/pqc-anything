@@ -14,7 +14,7 @@ what the change actually did and returns a verdict: **allow**, **ask** a
 human, or **deny**. When it cannot judge at all, it returns an **error**,
 never a silent pass.
 
-> **Status: early development. No release is made yet.** The CLI commands
+> **Status: 0.1.0, the first release.** The CLI commands
 > `scan`, `probe`, `pcap`, `plan`, `check`, `fix`, `gate`, `mcp` and `setup`
 > are built. `scan`, `probe`, `plan`, `check`, `gate` and `fix` are also MCP
 > tools.
@@ -181,10 +181,7 @@ pqc-anything setup cursor --dry-run
 
 ## Download a release
 
-No release is made yet. The owner of the repository makes the first release.
-Until then, install from source as the [quick start](#quick-start) says.
-
-After the first release, the
+The
 [releases page](https://github.com/TANTIRA/pqc-anything/releases) has one
 archive for each of these platforms:
 
@@ -210,8 +207,8 @@ it:
   not matter.
 
 Then unpack it and put the `pqc-anything` binary on your `PATH`. The
-release workflow also publishes the package to crates.io and npm. After the
-first release, `cargo install --locked pqc-anything` and
+release workflow also publishes the package to crates.io and npm. Once the
+package is there, `cargo install --locked pqc-anything` and
 `npm install -g pqc-anything` install it too, and `npx pqc-anything mcp`
 runs the MCP server with no install.
 
@@ -1014,8 +1011,7 @@ tool catches, are exit 3 for every command.
   directory that other users can change, or below one. On Windows the check
   for a link is made by name just before the file is opened, and a second
   name for the same file (a hard link) is not found.
-- No release is made yet. After the first release, there will be no archive
-  for musl Linux or for Windows on ARM. Build from source on those, as the
+- There is no release archive for musl Linux or for Windows on ARM. Build from source on those, as the
   [quick start](#quick-start) says.
 - `pcap` reads a capture of one direction only badly when it has more than
   about 4 000 connections. It keeps up to 64 KiB for each open direction,
