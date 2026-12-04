@@ -319,6 +319,24 @@ follows:
 A reviewer approves the last commit of the change. A new commit needs a new
 approval.
 
+The job judges nothing unless the branch rules for `main` make it count. Set
+these rules:
+
+- Require the status check `pqc-gate` to pass before merging.
+- Require branches to be up to date before merging. The job judges the merge
+  of the pull request with `main` as it was when the job ran. If `main`
+  moves, the pull request must be updated and judged again.
+- Require an approving review from someone other than the author, and list
+  that person in `approvers` in `.pqc-anything/config.yaml`.
+
+The workflow has no `merge_group` trigger, so it does not work with a merge
+queue: the queue waits for a `pqc-gate` result on its own merge commit, and
+this workflow never reports one there. Use the up-to-date rule instead.
+
+GitHub does not let the author approve their own pull request. A team of one
+can only use the gate as a checklist: it shows each `ask`, but no approval
+can turn it into `allow`.
+
 ### Code scanning
 
 This workflow scans the repository on every push to `main` and on every pull

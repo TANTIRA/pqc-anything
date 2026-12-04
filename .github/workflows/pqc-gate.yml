@@ -1,0 +1,71 @@
+name: pqc-gate
+
+# pull_request_target runs this file as it is on main, so a pull request cannot edit the job that judges it.
+on:
+  pull_request_target:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  gate:
+    name: pqc-gate
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    steps:
+      # The change: GitHub's merge of the pull request into main. No code from it runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 0
+          persist-credentials: false
+          path: repo
+      - name: base
+        working-directory: repo
+        run: echo "BASE=$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
+      # The tool: built from the base commit, never from the change.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+          path: tool
+      # The runner image has rustup and a current stable toolchain (edition 2024 needs 1.85 or newer).
+      - name: build
+        working-directory: tool
+        run: cargo build --release --locked
+      # Only approvals of the last commit of the change count. The file stays outside repo/, so the tree is clean.
+      - name: reviews
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" \
+            --jq '.[] | select(.state == "APPROVED" and .commit_id == env.HEAD_SHA) | "--approved-by \(.user.login)@\(.commit_id)"' \
+            > approvals
+      - name: gate
+        working-directory: repo
+        run: |
+          set -o pipefail
+          set -f # no glob expansion of the approval words
+          ../tool/target/release/pqc-anything gate --base "$BASE" --head HEAD $(cat ../approvals) | tee -a "$GITHUB_STEP_SUMMARY"
+
+  nightly:
+    name: pqc-gate (nightly)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - run: cargo build --release --locked
+      # Base and head are the same commit, so every witness runs and checks the recorded postures.
+      - run: |
+          set -o pipefail
+          target/release/pqc-anything gate --base HEAD | tee -a "$GITHUB_STEP_SUMMARY"
