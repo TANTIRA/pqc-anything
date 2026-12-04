@@ -1,3 +1,25 @@
 policy: nist
 approvers: [rade-nugroho]
 protected: [".github/workflows/**"]
+paths:
+  # data/ holds the embedded ontology, stack tables, and rule catalog; docs/ holds
+  # schemas and reference documentation (non-cryptographic data, disclosed in not_assessed).
+  # Setting paths.doc replaces the defaults, so they are repeated here.
+  doc:
+    - "**/*.md"
+    - "**/*.rst"
+    - "**/*.adoc"
+    - "data/ontology.yaml"
+    - "data/stacks.yaml"
+    - "data/rules/*.yaml"
+    - "docs/**"
+  # examples/ holds the test/demo TLS peer used by docs and tests, not production code.
+  # Setting paths.test replaces the defaults, so they are repeated here.
+  test:
+    - "**/test/**"
+    - "**/tests/**"
+    - "**/testdata/**"
+    - "**/*_test.*"
+    - "**/*.test.*"
+    - "**/*.spec.*"
+    - "examples/**"

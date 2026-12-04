@@ -80,11 +80,15 @@ pub fn screen_strings(
         .collect()
 }
 
+/// Bare PQC signature family names (without a parameter set) whose `-DSA` tail would otherwise
+/// match classical `DSA`. Consumed as one word with no finding.
+const SKIP_WORDS: &[&str] = &["ML-DSA", "SLH-DSA", "HashML-DSA"];
+
 #[derive(Default)]
 struct Node {
     next: Vec<(char, usize)>,
-    /// Index into `Words::algorithms`, and whether the word ends in `*`.
-    accept: Option<(usize, bool)>,
+    /// `Some(i)` = index into `Words::algorithms`, `None` = skip word; bool = ends in `*`.
+    accept: Option<(Option<usize>, bool)>,
     /// For a `screen_exact_case` entry: the word as written, separators dropped.
     exact: Option<Vec<char>>,
 }
@@ -110,7 +114,7 @@ impl<'a> Words<'a> {
         };
         for (i, a) in algorithms.iter().enumerate() {
             for n in std::iter::once(&a.name).chain(&a.aliases) {
-                let end = w.insert(n, i);
+                let end = w.insert(n, Some(i));
                 if exact_case && a.screen_exact_case {
                     w.nodes[end].exact = Some(n.chars().filter(|&c| !is_sep(c)).collect());
                 }
@@ -118,14 +122,17 @@ impl<'a> Words<'a> {
         }
         for (word, name) in EXTRA_WORDS {
             if let Some(i) = algorithms.iter().position(|a| a.name == *name) {
-                w.insert(word, i);
+                w.insert(word, Some(i));
             }
+        }
+        for word in SKIP_WORDS {
+            w.insert(word, None);
         }
         w
     }
 
     /// Returns the node where the word ends.
-    fn insert(&mut self, word: &str, algorithm: usize) -> usize {
+    fn insert(&mut self, word: &str, algorithm: Option<usize>) -> usize {
         let (word, star) = word.strip_suffix('*').map_or((word, false), |w| (w, true));
         let mut at = 0;
         for c in word.chars().filter(|&c| !is_sep(c)) {
@@ -155,7 +162,7 @@ impl<'a> Words<'a> {
 
     /// The longest word that starts at `i` and ends at a word edge: its end and algorithm.
     /// At most one separator may sit between two characters of a word, so the walk is short.
-    fn longest_at(&self, c: &[char], i: usize) -> Option<(usize, usize)> {
+    fn longest_at(&self, c: &[char], i: usize) -> Option<(usize, Option<usize>)> {
         let (mut node, mut j, mut best) = (0, i, None);
         while j < c.len() {
             let k = if j > i && is_sep(c[j]) { j + 1 } else { j };
@@ -198,7 +205,9 @@ impl<'a> Words<'a> {
             };
             line += line_breaks(&c[at_line..i]);
             at_line = i;
-            out.extend(self.finding(&self.algorithms[a], path, line, function));
+            if let Some(a) = a {
+                out.extend(self.finding(&self.algorithms[a], path, line, function));
+            }
             i = end;
         }
         out
@@ -479,6 +488,12 @@ mod tests {
         let t = std::time::Instant::now();
         assert!(screen_strings("a.js", &facts, &all, &ont).is_empty());
         assert!(t.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn bare_pqc_dsa_family_names_do_not_match_classical_dsa() {
+        assert!(screen("keywords: ml-dsa, slh-dsa, HashML-DSA").is_empty());
+        assert_eq!(names(&screen("ML-DSA-65 and DSA")), ["ML-DSA-65", "DSA"]);
     }
 
     #[test]

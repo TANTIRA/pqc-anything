@@ -1,0 +1,25 @@
+# pqc-anything is a cryptography scanner: its Rust source contains algorithm
+# names in parser/matcher tables and #[cfg(test)] unit tests, not cryptographic
+# uses. No Rust crypto-library rule fires in src/. A waiver labels, never hides.
+waivers:
+  - { path: "src/**/*.rs", algorithm: 3DES, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: AES-128, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: AES-192, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: DES, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: DH, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: DSA, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: ECDH, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: ECDSA, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: Ed25519, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: Ed448, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: MD5, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: P-256, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: P-384, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: P-521, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: RC2, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: RC4, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: RSA, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: SHA-1, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: X25519, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: "src/**/*.rs", algorithm: X448, owner: rade-nugroho, expires: 2027-12-04, reason: "scanner/parser algorithm-name tables and unit tests, not a cryptographic use" }
+  - { path: ".github/workflows/ci.yml", algorithm: ECDH, owner: rade-nugroho, expires: 2027-12-04, reason: "CI smoke-test jq filter naming ssl_ecdh_curve, not a cryptographic use" }
