@@ -246,5 +246,6 @@ jobs:
               echo "::notice::$name $VERSION is already on npm; skipping it"
               continue
             fi
-            npm publish --provenance --access public "$dir"
+            # "./" makes it a folder: npm reads a bare "a/b" as the GitHub repository a/b.
+            npm publish --provenance --access public "./$dir"
           done

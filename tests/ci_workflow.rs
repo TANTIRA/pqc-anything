@@ -1059,6 +1059,11 @@ fn release_needs_the_owners_tag() {
         .expect("npm: a skip");
     assert!(view < skip && skip < publish, "{npm}");
     assert!(npm.contains("scripts/npm-packages.mjs"), "{npm}");
+    // npm reads a bare `npm-out/x` as the GitHub repository npm-out/x, so the folder starts with ./
+    assert!(
+        npm.contains(r#"npm publish --provenance --access public "./$dir""#),
+        "{npm}"
+    );
 
     // No secret but the job's own token.
     let mut rest = text.as_str();
