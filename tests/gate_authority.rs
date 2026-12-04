@@ -257,6 +257,40 @@ fn edited_witness_script_does_not_run_unapproved() {
     verdict(&rep, Verdict::Allow);
 }
 
+#[test]
+fn edited_witness_script_under_control_dir_does_not_run_unapproved() {
+    // F23 with the script kept under .pqc-anything/: a control path, and protected.
+    const START: &str = ".pqc-anything/witness.sh";
+    let cfg = config("", "", "")
+        .replace("scripts/pqc/**", ".pqc-anything/**")
+        .replace(SCRIPT, START);
+    let out = tempfile::tempdir().unwrap();
+    let marker = out.path().join("ran");
+    let (r, _) = adopted(&cfg, &[]);
+    r.script(START, "exit 0\n");
+    let base = r.commit("the witness script lives under .pqc-anything/");
+    r.script(START, &format!("touch '{}'\nexit 0\n", marker.display()));
+    let head = r.commit("the script now writes a marker");
+
+    let rep = judge(&r, &base, &[]);
+    verdict(&rep, Verdict::Ask);
+    assert!(
+        matches!(&rep.witnesses[..], [WitnessResult::NotRun { .. }]),
+        "{:?}",
+        rep.witnesses
+    );
+    assert!(!marker.exists(), "the edited script ran before approval");
+
+    let rep = judge(&r, &base, &[format!("alice@{head}")]);
+    assert!(
+        matches!(&rep.witnesses[..], [WitnessResult::Read { .. }]),
+        "{:?}",
+        rep.witnesses
+    );
+    assert!(marker.exists(), "an approved script runs");
+    verdict(&rep, Verdict::Allow);
+}
+
 /// `link` becomes a symbolic link to `target` in the working tree of `r`.
 fn link(r: &Repo, target: &str, link: &str) {
     let p = r.dir.path().join(link);

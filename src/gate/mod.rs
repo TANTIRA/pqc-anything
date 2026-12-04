@@ -651,7 +651,11 @@ fn assemble(o: &Options, run: &Runner) -> Report {
     let mut extra_notes = vec![];
     let mut witnesses = vec![];
     let defs_edited = witness_map(&base_c) != witness_map(&head_c);
-    let source = match (defs_edited || !protected_changed.is_empty(), approved) {
+    // Control paths count too: a witness script may be kept under `.pqc-anything/`.
+    let source = match (
+        defs_edited || touched.iter().any(|p| protected(p)),
+        approved,
+    ) {
         (false, _) => Some(&base_c),
         (true, true) => Some(&head_c),
         (true, false) => None,
