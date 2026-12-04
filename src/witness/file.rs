@@ -65,6 +65,11 @@ fn check(
     };
     let (_, i) = parse_x509_certificate(&issuer_der)
         .map_err(|_| "the issuer certificate does not parse as X.509".to_string())?;
+    // An ML-DSA key carries the OID of its signature algorithm and no parameters.
+    let key_alg = &i.public_key().algorithm;
+    if key_alg.algorithm != c.signature_algorithm.algorithm || key_alg.parameters.is_some() {
+        return Err(format!("the issuer key is not {name}"));
+    }
     let algs = rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms;
     let verifier = algs
         .mapping
@@ -122,4 +127,14 @@ pub(crate) fn absent(env: &Env, rel: &str) -> bool {
         Err(std::io::ErrorKind::NotFound.into())
     });
     gone && found.is_err()
+}
+
+/// Removes `rel` from the exported tree before a build, so a reading is only of what the build
+/// writes. The same link check as `process::inside`: a link or a directory is never removed.
+pub(crate) fn clear_output(env: &Env, rel: &str) -> Result<(), String> {
+    match super::process::inside(env, rel) {
+        Ok(path) => std::fs::remove_file(&path).map_err(|e| format!("cannot remove {rel}: {e}")),
+        Err(_) if absent(env, rel) => Ok(()),
+        Err(e) => Err(e),
+    }
 }

@@ -246,6 +246,8 @@ fn file_witness(
     let Some(rel) = &w.file else {
         return Err("a file witness needs `file`".to_string());
     };
+    // Only what this run writes counts: not a file committed in the head, not a retry's leftover.
+    file::clear_output(env, rel)?;
     // A build that fails produced nothing it vouches for: the witness did not run (E4).
     if let Some(code) = run_script(w, env)? {
         return Err(format!("{}: exited with code {code}", w.start));

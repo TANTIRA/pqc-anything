@@ -264,6 +264,65 @@ fn a_missing_file_reads_classical() {
 }
 
 #[test]
+fn a_committed_certificate_the_build_did_not_write_reads_classical() {
+    let f = Fixture::new("exit 0\n");
+    f.repo
+        .write_bytes("out/cert.pem", &self_signed(&PKCS_ML_DSA_65));
+    let (r, notes) = readings(&f.run(file_witness(None)));
+    assert_eq!(r, vec![(Dimension::Signature, Posture::Classical)]);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("the build did not produce out/cert.pem")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_build_that_overwrites_a_committed_certificate_is_read() {
+    let f = Fixture::new(COPY);
+    f.repo
+        .write_bytes("out/cert.pem", &self_signed(&PKCS_ECDSA_P256_SHA256));
+    f.stage("cert.pem", &self_signed(&PKCS_ML_DSA_65));
+    let (r, _) = readings(&f.run(file_witness(None)));
+    assert_eq!(r, vec![(Dimension::Signature, Posture::PqPreferred)]);
+}
+
+#[test]
+fn the_retry_does_not_read_what_a_failed_first_run_left() {
+    // The first run writes the certificate and fails; the retry writes nothing and passes.
+    let body = format!(
+        "if [ -f \"$TMPDIR/ran\" ]; then exit 0; fi\ntouch \"$TMPDIR/ran\"\n{COPY}exit 1\n"
+    );
+    let f = Fixture::new(&body);
+    f.stage("cert.pem", &self_signed(&PKCS_ML_DSA_65));
+    let (r, notes) = readings(&f.run(file_witness(None)));
+    assert!(f.scratch.path().join("ran").exists());
+    assert_eq!(r, vec![(Dimension::Signature, Posture::Classical)]);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("the build did not produce out/cert.pem")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn an_issuer_key_of_another_algorithm_reads_classical() {
+    let (_, leaf) = ca_and_leaf(&PKCS_ML_DSA_65, "test CA");
+    let ecdsa = self_signed(&PKCS_ECDSA_P256_SHA256);
+    classical_with(
+        read(leaf.as_bytes(), Some(&ecdsa), 3),
+        "the issuer key is not ML-DSA-65",
+    );
+    let (ca87, _) = ca_and_leaf(&rcgen::PKCS_ML_DSA_87, "other CA");
+    classical_with(
+        read(leaf.as_bytes(), Some(ca87.as_bytes()), 3),
+        "the issuer key is not ML-DSA-65",
+    );
+}
+
+#[test]
 fn a_file_through_a_symbolic_link_fails() {
     let f = Fixture::new("mkdir -p out && ln -sf \"$TMPDIR/cert.pem\" out/cert.pem\n");
     f.stage("cert.pem", &self_signed(&PKCS_ML_DSA_65));
