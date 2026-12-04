@@ -174,6 +174,7 @@ impl<'a> Ex<'a> {
                         line: line(n),
                         function: func.clone(),
                         in_use,
+                        span: n.byte_range(),
                     });
                 }
                 return;

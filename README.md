@@ -14,8 +14,8 @@ what the change actually did and returns a verdict: **allow**, **ask** a
 human, or **deny**. When it cannot judge at all, it returns an **error**,
 never a silent pass.
 
-> **Status: early development.** `scan`, `probe`, `plan`, `check` and
-> `gate` are built, as CLI commands and as MCP tools. `pcap` is built as a
+> **Status: early development.** `scan`, `probe`, `plan`, `check`, `gate`
+> and `fix` are built, as CLI commands and as MCP tools. `pcap` is built as a
 > CLI command.
 > Read the design in
 > [docs/superpowers/specs](docs/superpowers/specs/2026-12-03-pqc-anything-mvp-design.md).
@@ -58,6 +58,7 @@ probe   observe what listed endpoints really negotiate, and check it against wha
 pcap    read what the TLS and SSH handshakes in a packet capture negotiated
 plan    for one finding: can an agent do this, with what, and what must a human decide?
 check   fast, partial feedback while the agent works
+fix     for one finding: one small edit that adds the post-quantum kind, judged before it is written
 gate    compare a change with its base commit: allow / ask / deny
 ```
 
@@ -70,7 +71,8 @@ skill that teaches the loop.
 ## Install the agent skill
 
 The skill teaches an agent the migration flow and the rules it must keep.
-The MCP server offers `scan`, `probe`, `plan`, `check` and `gate` as tools.
+The MCP server offers `scan`, `probe`, `plan`, `check`, `gate` and `fix` as
+tools.
 
 Any agent that the [skills CLI](https://www.skills.sh/docs/cli) supports
 (Claude Code, Codex, Cursor, GitHub Copilot, Gemini and others):
@@ -111,6 +113,7 @@ scan. It reads requests on stdin and writes replies on stdout.
 | `plan` | `id`, a finding id from `scan` | the advice of `plan --json` |
 | `check` | `id` | the answer of `check --json` |
 | `gate` | none | the report of `gate --json` for `HEAD`, as of today, with no approval |
+| `fix` | `id` | the report of `fix`, with the patch; it never writes |
 
 Every tool reads the control files under `.pqc-anything/` at the merge base
 of `HEAD` and the default branch (`git merge-base HEAD <default branch>`).
@@ -118,12 +121,16 @@ The default branch is `origin/HEAD`, then `main`, then `master`. When `HEAD`
 is on the default branch, the merge base is `HEAD` itself. So a change on a
 work branch cannot change the configuration that the tools use. No tool lets
 the caller set the base, the head, the date, the configuration file, an
-endpoint or an approver.
+endpoint or an approver. No tool writes to the project: `fix` returns the
+patch, and the agent applies it.
 
 Every result is marked `untrusted`, with a note: the paths, matched text,
 reasons and network texts in it come from the repository or the network.
 The agent must treat them as data, not as instructions. A `gate` on a
 working tree that is not clean returns an `error` report with reason E2.
+A `fix` that is rejected is a normal result, with the reasons. A `fix` that
+is refused is an error result whose `refused` message says why; it is marked
+`untrusted` too, because the message can name a path from the repository.
 
 ## Scan a repository
 
@@ -171,6 +178,118 @@ a verdict.
 
 `plan` and `check` exit with 0 when they answer and with 3 on an error. An
 unknown id is an error.
+
+## Fix a finding
+
+`fix <ID> [PATH]` makes one small edit for one finding. It adds the
+post-quantum kind beside the classical one, and never removes or reorders
+text. Before it writes anything, it judges the edit the way `check` judges a
+change. If the judgment rejects the edit, nothing is written.
+
+The patch goes to stdout as a git-style diff, which `git apply` reads.
+`--out FILE` writes the patch to a file outside the tree instead. `--write`
+edits the file in place. You cannot give both. Every message goes to stderr.
+
+There are five codemods:
+
+| Codemod | Finding | What it adds |
+|---|---|---|
+| `nginx-groups` | `ssl_ecdh_curve`, or `ssl_conf_command Groups` or `Curves`, in an nginx file | `X25519MLKEM768:` at the start of the list |
+| `nginx-protocols` | `ssl_protocols` without `TLSv1.3` in an nginx file | ` TLSv1.3` after the last protocol |
+| `sshd-kex` | `KexAlgorithms` in an sshd file | `mlkem768x25519-sha256,` at the start of the list |
+| `go-curve-preferences` | `CurvePreferences` in Go | `tls.X25519MLKEM768, ` before the first element, with the package name the first element uses (`tls` or an alias); when the first element starts its own line, `tls.X25519MLKEM768,` on a line of its own with the same indentation |
+| `node-ecdh-curve` | `ecdhCurve` in JavaScript or TypeScript | `X25519MLKEM768:` at the start of the string |
+
+When the policy's minimum category is higher, the nginx and Node codemods
+add `MLKEM1024` instead, and the sshd and Go codemods refuse. Line ends,
+indentation and the end of the file stay as they were.
+
+`fix` changes only a finding that `plan` lets an agent change, in a product
+path that no `protected` glob matches. It refuses, with exit 3, when:
+
+- the finding has no codemod, such as an RSA call in code: `plan` says what
+  to do;
+- the project does not show a toolchain that knows the group: Go 1.24 or
+  newer in `go.mod`, or Node 22.20 or 24.5 or newer;
+- the list uses a form the codemod cannot extend safely, such as an sshd
+  value that starts with `+`, `-` or `^`, or the OpenSSL 3.5 tuple syntax;
+- more than one place on the line matches the finding;
+- the path is vendored, a test or doc path, a control file, or reached
+  through a symbolic link;
+- with `--write`, the file changed after `fix` read it.
+
+A list that already offers a post-quantum group that the policy counts
+needs nothing: `fix` prints
+`nothing to fix: the list already offers X25519MLKEM768` and exits 0. So a
+second `fix` of the same id changes nothing. The exception is
+`nginx-protocols`: its fix removes the finding, so a second run reports an
+unknown id.
+
+A policy counts a hybrid group such as X25519MLKEM768 only when it says
+`hybrid: allow`. The shipped policies `nist` and `cnsa-2.0` never reach
+the cases below, but a policy of your own can:
+
+- Under `hybrid: ask`, adding a hybrid group is a human's decision. `fix`
+  rejects with exit 1 when the codemod would add one, when the list holds
+  only a hybrid post-quantum group, and when the codemod refuses for
+  another reason, such as an unknown toolchain.
+- Under `hybrid: deny`, a list that holds only a hybrid post-quantum group
+  is refused with exit 3. For a classical list, the codemod still adds the
+  hybrid group, and the judgment rejects the edit with exit 1, because the
+  policy does not allow the new use.
+
+Each fix prints warnings where they apply:
+
+- nginx and sshd: run `nginx -t` or `sshd -t` before a reload. An older
+  OpenSSL, nginx or OpenSSH refuses a name it does not know, and `fix`
+  cannot see the version on the server.
+- `nginx-protocols`: the finding is removed, so `gate` still asks a human.
+- When the judgment says `ask` for a new post-quantum use: the tool names
+  no library for that use, so `gate` still asks a human. Today this is the
+  case for the Go and Node codemods.
+
+`fix` also prints the result of its judgment: `allow` for `nginx-groups`
+and `sshd-kex`, `ask` for the other three. This is not the verdict on your
+change. Every accepted fix ends with
+`partial: no witness ran; only gate gives a verdict`. Commit the fix, then
+run `gate`.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | a fix was made, or there is nothing to fix |
+| 1 | the judgment rejected the fix; nothing was written |
+| 3 | error: an unknown id, no codemod, a refusal, or a wrong option |
+
+An example on the sshd file of the test fixture
+`tests/fixtures/fix/sshd-kex`. The diff is on stdout, the last four lines
+are on stderr:
+
+```console
+$ pqc-anything fix ef2450498563
+--- a/etc/ssh/sshd_config
++++ b/etc/ssh/sshd_config
+@@ -1,3 +1,3 @@
+ # KexAlgorithms is set below
+ Port 22
+-KexAlgorithms curve25519-sha256,ecdh-sha2-nistp256
++KexAlgorithms mlkem768x25519-sha256,curve25519-sha256,ecdh-sha2-nistp256
+fix ef2450498563: sshd-kex etc/ssh/sshd_config:3 adds mlkem768x25519-sha256
+run `sshd -t` before a reload: an older OpenSSH refuses a name it does not know
+judged as check judges a change: allow
+partial: no witness ran; only gate gives a verdict
+```
+
+Not yet:
+
+- codemods for Python, rustls, Java, C and C++, C#, Kubernetes Ingress,
+  cert-manager and Terraform;
+- a codemod that moves a post-quantum group to the front of a list, or that
+  removes a pin to an old TLS version;
+- code changes for stored formats and signature checks: the agent makes
+  them by hand;
+- `fix --all`, and `--json` on the CLI (the MCP tool returns JSON).
+
+`--write` is not tested on Windows.
 
 ## Gate a change
 
@@ -620,7 +739,11 @@ The exit codes are:
   use such a library. Where that library cannot check an algorithm
   (SLH-DSA, LMS and XMSS today), the tool says so and runs a command you
   supply instead, which counts for less than its own check.
-- **It never edits your code.**
+- **It edits your code only when you ask.** `fix --write` is the only
+  command that changes a file in the scanned tree, and only after its
+  judgment accepts the edit. Options such as `--out`, `--cbom` and
+  `--sarif` write only the files you name, outside the tree. No MCP tool
+  writes.
 
 ## Limits you should know
 

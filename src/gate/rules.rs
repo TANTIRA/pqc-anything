@@ -614,14 +614,26 @@ fn a4(f: &Facts, ps: &Pairs) -> Vec<Reason> {
                 }
                 t
             }
-            (State::Gone, Some(b), _) => {
-                vec![format!("capability {} removed: {}", b.matched, at(b))]
-            }
+            (State::Gone, Some(b), _) => vec![capability_removed(b)],
             _ => continue,
         };
         out.push(reason_of_lines(Code::A4, text, vec![k.path.clone()]));
     }
     out
+}
+
+/// The A4 text of a capability finding that is `removed`; `fix` excuses it for its own target.
+pub fn capability_removed(b: &Finding) -> String {
+    format!("capability {} removed: {}", b.matched, at(b))
+}
+
+/// A13's text for a new PQC use whose library the tool does not identify.
+pub fn pqc_unidentified(h: &Finding) -> String {
+    format!(
+        "new PQC use {}: library not identified by the tool: {}",
+        alg(h),
+        at(h)
+    )
 }
 
 fn a5(f: &Facts, ps: &Pairs) -> Vec<Reason> {
@@ -865,11 +877,7 @@ fn a13(f: &Facts, ps: &Pairs) -> Vec<Reason> {
             .is_some_and(|a| a.hybrid)
             && f.control.policy.hybrid == HybridSetting::Ask;
         let text = if unidentified {
-            format!(
-                "new PQC use {}: library not identified by the tool: {}",
-                alg(h),
-                at(h)
-            )
+            pqc_unidentified(h)
         } else if hybrid {
             format!(
                 "new hybrid use {} under the policy's hybrid setting ask: {}",

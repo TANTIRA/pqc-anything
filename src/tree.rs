@@ -60,6 +60,44 @@ pub trait Tree {
     fn is_git(&self) -> bool;
 }
 
+/// A tree with one file's bytes replaced. Nothing touches the disk.
+pub struct Overlay<'a> {
+    inner: &'a dyn Tree,
+    path: String,
+    bytes: Vec<u8>,
+    entries: Vec<Entry>,
+}
+
+pub fn overlay<'a>(inner: &'a dyn Tree, path: &str, bytes: Vec<u8>) -> Overlay<'a> {
+    let mut entries = inner.entries().to_vec();
+    if let Some(e) = entries.iter_mut().find(|e| e.path == path) {
+        e.size = bytes.len() as u64;
+    }
+    Overlay {
+        inner,
+        path: path.to_string(),
+        bytes,
+        entries,
+    }
+}
+
+impl Tree for Overlay<'_> {
+    fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        if path == self.path {
+            return Ok(self.bytes.clone());
+        }
+        self.inner.read(path)
+    }
+
+    fn is_git(&self) -> bool {
+        self.inner.is_git()
+    }
+}
+
 /// A binary file has a NUL byte in its first 8,000 bytes.
 pub fn is_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8000).any(|&b| b == 0)
@@ -761,6 +799,26 @@ mod tests {
     fn commit_all(dir: &Path, msg: &str) {
         git_in(dir, &["add", "-A"]);
         git_in(dir, &["commit", "-m", msg]);
+    }
+
+    #[test]
+    fn overlay_replaces_one_file_and_nothing_on_disk() {
+        let td = tempfile::tempdir().unwrap();
+        fs::create_dir(td.path().join("d")).unwrap();
+        fs::write(td.path().join("d/a.conf"), "old").unwrap();
+        fs::write(td.path().join("b.txt"), "keep").unwrap();
+        let inner = open_dir(td.path()).unwrap();
+        let o = overlay(&*inner, "d/a.conf", b"new bytes".to_vec());
+        assert_eq!(o.read("d/a.conf").unwrap(), b"new bytes");
+        assert_eq!(o.read("b.txt").unwrap(), b"keep");
+        let size = |t: &dyn Tree, p: &str| t.entries().iter().find(|e| e.path == p).unwrap().size;
+        assert_eq!(size(&o, "d/a.conf"), 9);
+        assert_eq!(size(&o, "b.txt"), 4);
+        assert_eq!(size(&*inner, "d/a.conf"), 3);
+        assert_eq!(o.entries().len(), inner.entries().len());
+        assert_eq!(o.is_git(), inner.is_git());
+        assert!(o.read("missing").is_err());
+        assert_eq!(fs::read(td.path().join("d/a.conf")).unwrap(), b"old");
     }
 
     fn init() -> tempfile::TempDir {

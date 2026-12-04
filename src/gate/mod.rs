@@ -881,25 +881,19 @@ pub fn check(repo: &Path, id: &str, as_of: &str) -> anyhow::Result<CheckReport> 
     let base = default_base(repo, &head).map_err(anyhow::Error::msg)?;
     let (base_tree, work_tree) = (tree::open_commit(repo, &base)?, tree::open_dir(repo)?);
     let control = load_checked_control(&*base_tree, None)?;
-    let (base_scan, work_scan) = (
-        scan(&*base_tree, &control, as_of),
-        scan(&*work_tree, &control, as_of),
-    );
-    let changed = change::changed_files_worktree(repo, &base)?;
-    let pairs = match_findings(
-        &base_scan.findings,
-        &work_scan.findings,
-        &change::renames(&changed),
-        &function_lister(&*base_tree, &*work_tree),
-    );
     let has = |p: &Pair, head_side: bool| {
         let f = if head_side { &p.head } else { &p.base };
         f.as_ref().is_some_and(|f| f.id == id)
     };
-    let mine: Vec<Pair> = pairs
-        .into_iter()
-        .filter(|p| has(p, true) || has(p, false))
-        .collect();
+    let (mine, d) = check_steps(
+        &*base_tree,
+        &*work_tree,
+        &control,
+        as_of,
+        change::changed_files_worktree(repo, &base)?,
+        &|p| has(p, true) || has(p, false),
+        &|old, path| change::changed_lines_worktree(repo, &base, old, path),
+    )?;
     let Some(first) = mine.iter().find(|p| has(p, true)).or(mine.first()) else {
         anyhow::bail!(
             "no finding with id {} in the working tree or at the merge base {}",
@@ -912,42 +906,6 @@ pub fn check(repo: &Path, id: &str, as_of: &str) -> anyhow::Result<CheckReport> 
     } else {
         matching::word(first)
     };
-    // Only the files of this finding count, and only its screened hit can sit on a changed line.
-    let paths: BTreeSet<&str> = mine
-        .iter()
-        .flat_map(|p| p.base.iter().chain(&p.head))
-        .map(|f| f.path.as_str())
-        .collect();
-    let changed: Vec<ChangedFile> = changed
-        .into_iter()
-        .filter(|c| paths.contains(c.path.as_str()))
-        .collect();
-    let mut changed_lines = BTreeMap::new();
-    for h in mine.iter().filter_map(|p| p.head.as_ref()) {
-        if h.evidence == Evidence::Screened {
-            let old = changed
-                .iter()
-                .find(|c| c.path == h.path)
-                .and_then(|c| c.old_path.as_deref());
-            let l = change::changed_lines_worktree(repo, &base, old, &h.path)?;
-            changed_lines.insert(h.path.clone(), l);
-        }
-    }
-    let rules = crate::rules::load_rules(&control.user_rules_yaml, &control.ontology)?;
-    let d = decide(&Facts {
-        errors: vec![],
-        pairs: &mine,
-        changed: &changed,
-        changed_lines: &changed_lines,
-        head_scan: &work_scan,
-        head_tree: &*work_tree,
-        witnesses: &[],
-        expected: &expectations(&control),
-        same_commit: false,
-        edits: vec![],
-        control: &control,
-        rules: &rules,
-    });
     Ok(CheckReport {
         id: id.to_string(),
         state,
@@ -957,9 +915,166 @@ pub fn check(repo: &Path, id: &str, as_of: &str) -> anyhow::Result<CheckReport> 
     })
 }
 
+/// Changed lines of one file on the head side: (old path of a rename, path).
+type LinesOf<'a> = dyn Fn(Option<&str>, &str) -> anyhow::Result<Vec<(u32, u32)>> + 'a;
+
+/// The steps of `check` once the trees are loaded: both scans under `control`, the pairs, then
+/// the decision on the pairs `keep` keeps and on the changed files those pairs touch.
+fn check_steps(
+    base_tree: &dyn Tree,
+    head_tree: &dyn Tree,
+    control: &Control,
+    as_of: &str,
+    changed: Vec<ChangedFile>,
+    keep: &dyn Fn(&Pair) -> bool,
+    lines_of: &LinesOf,
+) -> anyhow::Result<(Vec<Pair>, Decision)> {
+    let (base_scan, head_scan) = (
+        scan(base_tree, control, as_of),
+        scan(head_tree, control, as_of),
+    );
+    let pairs = match_findings(
+        &base_scan.findings,
+        &head_scan.findings,
+        &change::renames(&changed),
+        &function_lister(base_tree, head_tree),
+    );
+    let kept: Vec<Pair> = pairs.into_iter().filter(|p| keep(p)).collect();
+    // Only the files of these pairs count, and only their screened hits can sit on a changed line.
+    let paths: BTreeSet<&str> = kept
+        .iter()
+        .flat_map(|p| p.base.iter().chain(&p.head))
+        .map(|f| f.path.as_str())
+        .collect();
+    let changed: Vec<ChangedFile> = changed
+        .into_iter()
+        .filter(|c| paths.contains(c.path.as_str()))
+        .collect();
+    let mut changed_lines = BTreeMap::new();
+    for h in kept.iter().filter_map(|p| p.head.as_ref()) {
+        if h.evidence == Evidence::Screened && !changed_lines.contains_key(&h.path) {
+            let old = changed
+                .iter()
+                .find(|c| c.path == h.path)
+                .and_then(|c| c.old_path.as_deref());
+            changed_lines.insert(h.path.clone(), lines_of(old, &h.path)?);
+        }
+    }
+    let rules = crate::rules::load_rules(&control.user_rules_yaml, &control.ontology)?;
+    let d = decide(&Facts {
+        errors: vec![],
+        pairs: &kept,
+        changed: &changed,
+        changed_lines: &changed_lines,
+        head_scan: &head_scan,
+        head_tree,
+        witnesses: &[],
+        expected: &expectations(control),
+        same_commit: false,
+        edits: vec![],
+        control,
+        rules: &rules,
+    });
+    Ok((kept, d))
+}
+
+/// `check` on two trees, for `fix` (Plan 7, decision 6): every pair and the decision on all of
+/// them, with no git, no witness and no renames. The trees are compared byte for byte.
+pub fn check_trees(
+    base: &dyn Tree,
+    head: &dyn Tree,
+    control: &Control,
+    as_of: &str,
+) -> anyhow::Result<(Vec<Pair>, Decision)> {
+    let lines_of = |_: Option<&str>, path: &str| {
+        // A path a tree does not list is empty on that side; a listed file that fails to read is
+        // an error, never an empty file.
+        let read = |t: &dyn Tree| match t.entries().iter().any(|e| e.path == path) {
+            true => t.read(path).map_err(|e| {
+                anyhow::anyhow!("cannot read {}: {e}", crate::report::text::escape(path))
+            }),
+            false => Ok(vec![]),
+        };
+        Ok(lines_changed(&read(base)?, &read(head)?))
+    };
+    let changed = tree_changes(base, head);
+    check_steps(base, head, control, as_of, changed, &|_| true, &lines_of)
+}
+
+/// The files that differ between two trees, with git's modes for the kinds a tree can tell.
+fn tree_changes(base: &dyn Tree, head: &dyn Tree) -> Vec<ChangedFile> {
+    use crate::tree::{Entry, EntryKind};
+    let mode = |e: &Entry| {
+        match e.kind {
+            EntryKind::Submodule => "160000",
+            EntryKind::LinkInside | EntryKind::LinkOutside => "120000",
+            _ => "100644",
+        }
+        .to_string()
+    };
+    let at = |t: &'_ dyn Tree, p: &str| t.entries().iter().find(|e| e.path == p).cloned();
+    let paths: BTreeSet<String> = base
+        .entries()
+        .iter()
+        .chain(head.entries())
+        .map(|e| e.path.clone())
+        .collect();
+    let mut out = vec![];
+    for p in paths {
+        let (b, h) = (at(base, &p), at(head, &p));
+        let status = match (&b, &h) {
+            (Some(_), None) => Status::Deleted,
+            (None, Some(_)) => Status::Added,
+            (Some(x), Some(y)) if mode(x) != mode(y) => Status::TypeChanged,
+            (Some(x), Some(y)) if x.size != y.size || base.read(&p).ok() != head.read(&p).ok() => {
+                Status::Modified
+            }
+            _ => continue,
+        };
+        out.push(ChangedFile {
+            path: p,
+            old_path: None,
+            status,
+            old_mode: b.as_ref().map(mode),
+            new_mode: h.as_ref().map(mode),
+        });
+    }
+    out
+}
+
+/// The head lines that differ from the base, as one inclusive range between the common first
+/// and last lines. shortcut: exact for one edited region (a codemod's one insertion); two regions
+/// far apart also mark the lines between them, upgrade to a real line diff if a caller needs that.
+fn lines_changed(before: &[u8], after: &[u8]) -> Vec<(u32, u32)> {
+    let (b, a): (Vec<&[u8]>, Vec<&[u8]>) = (
+        before.split_inclusive(|&c| c == b'\n').collect(),
+        after.split_inclusive(|&c| c == b'\n').collect(),
+    );
+    let first = b.iter().zip(&a).take_while(|(x, y)| x == y).count();
+    let last = b[first..]
+        .iter()
+        .rev()
+        .zip(a[first..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    if first + last >= a.len() {
+        return vec![];
+    }
+    vec![(first as u32 + 1, (a.len() - last) as u32)]
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_control;
+    use super::{is_control, lines_changed};
+
+    #[test]
+    fn changed_lines_of_an_insertion_a_deletion_and_a_new_file() {
+        assert_eq!(lines_changed(b"a\nb\nc\n", b"a\nx\nb\nc\n"), [(2, 2)]);
+        assert_eq!(lines_changed(b"a\nb\n", b"a X\nb\n"), [(1, 1)]);
+        assert_eq!(lines_changed(b"a\nb\nc", b"a\nc"), []);
+        assert_eq!(lines_changed(b"", b"a\nb"), [(1, 2)]);
+        assert_eq!(lines_changed(b"a\n", b"a\n"), []);
+    }
 
     #[test]
     fn a_dot_or_dot_dot_component_is_not_a_control_path() {

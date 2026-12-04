@@ -212,8 +212,8 @@ pub fn pcap_cbom(a: &Analysis, ont: &Ontology) -> Value {
     bom
 }
 
-/// The tool writes nothing into the directory it reads: refuse an output file (`flag` names it
-/// in the messages) that would land in it.
+/// An output file (`flag` names it in the messages) never lands in the directory being read:
+/// refuse one that would.
 /// Returns the canonical path of the file.
 pub fn check_output_target(
     root: &Path,
@@ -223,7 +223,7 @@ pub fn check_output_target(
     let target = check_target_file(file, flag)?;
     if target.starts_with(std::fs::canonicalize(root)?) {
         bail!(
-            "{flag} {}: is inside the directory being read, which the tool never writes to",
+            "{flag} {}: is inside the directory being read: write it outside",
             file.display()
         );
     }

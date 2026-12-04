@@ -585,6 +585,49 @@ pub fn render_plan(r: &crate::plan::Report) -> String {
     s
 }
 
+/// The `fix` messages for stderr; the patch itself goes to stdout. Every line through `escape`.
+pub fn render_fix(r: &crate::fix::FixReport) -> String {
+    use crate::fix::FixState;
+    use crate::gate::rules::Verdict;
+    let mut s = String::new();
+    let line = |s: &mut String, l: &str| {
+        s.push_str(&escape(l));
+        s.push('\n');
+    };
+    match r.state {
+        FixState::NothingToFix => r.reasons.iter().for_each(|l| line(&mut s, l)),
+        FixState::Rejected => {
+            s += "fix rejected: nothing written\n";
+            r.reasons.iter().for_each(|l| line(&mut s, l));
+        }
+        FixState::Changed => {
+            let adds = r
+                .adds
+                .as_ref()
+                .map_or(String::new(), |g| format!(" adds {g}"));
+            let head = format!(
+                "fix {}: {} {}:{}{adds}",
+                r.id,
+                serde_json::json!(r.codemod).as_str().unwrap_or_default(),
+                r.path,
+                r.line
+            );
+            line(&mut s, &head);
+            r.warnings.iter().for_each(|l| line(&mut s, l));
+            // A warning above already says why gate still asks a human.
+            s += match r.verdict {
+                Some(Verdict::Allow) => "judged as check judges a change: allow\n",
+                _ => "judged as check judges a change: ask\n",
+            };
+            line(&mut s, r.partial);
+            if let Some(w) = &r.written {
+                line(&mut s, &format!("written {w}"));
+            }
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::escape;

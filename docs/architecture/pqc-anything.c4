@@ -1,6 +1,6 @@
 // Architecture map of PQC Anything, in the LikeC4 language (https://likec4.dev).
 // Preview: npx likec4 start docs/architecture
-// The module edges follow the `crate::` imports in src/ as of Plan 5.
+// The module edges follow the `crate::` imports in src/ as of Plan 7.
 // Elements tagged #planned are designed in the roadmap and not built yet.
 
 specification {
@@ -55,11 +55,11 @@ model {
       technology 'Rust 2024'
 
       main = component 'CLI' {
-        description 'src/main.rs: scan, probe, pcap, plan, check, gate, mcp; exit codes 0, 1, 2 (gate ask), 3'
+        description 'src/main.rs: scan, probe, pcap, plan, check, gate, fix, mcp; exit codes 0, 1, 2 (gate ask), 3'
         technology 'clap'
       }
       mcp = component 'MCP server' {
-        description 'src/mcp.rs: JSON-RPC on stdin and stdout; tools scan, probe, plan, check, gate with the control files of the merge base'
+        description 'src/mcp.rs: JSON-RPC on stdin and stdout; tools scan, probe, plan, check, gate, fix with the control files of the merge base; no tool writes'
       }
 
       scan = component 'scan' {
@@ -114,8 +114,7 @@ model {
         description 'src/plan.rs: advice for one finding: eligibility, steps, what blocks it, the expectation to raise'
       }
       fix = component 'fix' {
-        #planned
-        description 'Plan 7: deterministic codemods; writes a patch, changes files only with --write'
+        description 'src/fix: five additive codemods for one finding, judged with gate::check_trees before any write; prints a patch, changes a file only with --write'
       }
     }
 
@@ -212,9 +211,17 @@ model {
   plan -> rules
   plan -> lang
   plan -> probe 'probe rows'
-
-  // Planned
   main -> fix 'fix'
+  mcp -> fix 'fix tool, patch only'
+  fix -> scan 'finds the finding'
+  fix -> plan 'eligibility'
+  fix -> gate 'check_trees judges the edit'
+  fix -> config
+  fix -> rules
+  fix -> ontology 'group names and categories'
+  fix -> tree
+  fix -> report 'escapes text, checks the --out path'
+  fix -> lang 'finds the Go field and the Node literal'
   fix -> repo 'writes only with --write'
 }
 
