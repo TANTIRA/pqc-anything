@@ -1,0 +1,288 @@
+//! The client witness's own TLS test server (decision 12). It binds `127.0.0.1:0`, makes its CA
+//! and leaf keys in memory, and records the first handshake a client completes. Its thread stops
+//! when the `TestServer` is dropped.
+
+use crate::config::Control;
+use crate::model::Dimension;
+use crate::probe::DEFAULT_TIMEOUT_MS;
+use crate::probe::offer::{Group, groups, offers, scheme_of};
+use anyhow::{Context, anyhow};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair,
+    PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_44, PKCS_ML_DSA_65, PKCS_ML_DSA_87,
+};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
+use rustls::{ServerConfig, ServerConnection, SignatureScheme};
+use std::io::ErrorKind;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// What the server accepts for the dimension under test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    PqcOnly,
+    ClassicalOnly,
+    ClientOrder,
+}
+
+/// A completed handshake: the group and the scheme, by ontology name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completed {
+    pub group: String,
+    pub scheme: String,
+}
+
+pub struct TestServer {
+    pub addr: SocketAddr,
+    /// The PEM of both roots (the ML-DSA CA and the ECDSA CA). No private key.
+    pub ca_pem: String,
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct Shared {
+    stop: AtomicBool,
+    /// Accept polls that found no connection waiting.
+    idle: AtomicU64,
+    first: Mutex<Option<Completed>>,
+}
+
+/// One CA and its leaf for `localhost` and `127.0.0.1`.
+struct Chain {
+    scheme: SignatureScheme,
+    key: Arc<CertifiedKey>,
+    ca_pem: String,
+}
+
+/// Binds 127.0.0.1:0; keys live in memory only. `dim` is the dimension under test (decision 12).
+pub fn start(
+    dim: Dimension,
+    mode: Mode,
+    control: &Control,
+    min_category: u8,
+) -> anyhow::Result<TestServer> {
+    let o = offers(&control.ontology, &control.policy, min_category);
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    // Index 0 is PQC only, 1 classical only, 2 both in the client's order.
+    let at = match mode {
+        Mode::PqcOnly => 0,
+        Mode::ClassicalOnly => 1,
+        Mode::ClientOrder => 2,
+    };
+    let (kx, key_dim) = (dim == Dimension::KeyExchange, dim == Dimension::Signature);
+    if !kx && !key_dim {
+        return Err(anyhow!("the client witness does not read {dim:?}"));
+    }
+    let no_pqc = |what: &str| anyhow!("no {what} counts as PQC at category {min_category}");
+
+    // The other dimension is left open: both kinds, in the client's order.
+    let group_list: Vec<Group> = match &o.kx {
+        Some(three) => three[if kx { at } else { 2 }].groups.clone(),
+        None if kx => return Err(no_pqc("key-exchange group")),
+        None => o.tls12_only.groups.clone(),
+    };
+    // Decision 12: ML-DSA at the lowest parameter set that counts, and ECDSA P-256.
+    let pqc_scheme = o
+        .sig
+        .as_ref()
+        .and_then(|three| three[0].schemes.first())
+        .map(|s| s.scheme);
+    let mut chains = Vec::new();
+    if let Some(s) = pqc_scheme {
+        chains.push(chain(s, &provider)?);
+    } else if key_dim {
+        return Err(no_pqc("signature scheme"));
+    }
+    chains.push(chain(SignatureScheme::ECDSA_NISTP256_SHA256, &provider)?);
+    let ca_pem = chains.iter().map(|c| c.ca_pem.as_str()).collect();
+    let offered: Vec<&Chain> = chains
+        .iter()
+        .filter(|c| {
+            let pqc = Some(c.scheme) == pqc_scheme;
+            !key_dim || mode == Mode::ClientOrder || pqc == (mode == Mode::PqcOnly)
+        })
+        .collect();
+
+    let resolver = Arc::new(Resolver {
+        keys: offered.iter().map(|c| (c.scheme, c.key.clone())).collect(),
+        chose: Mutex::new(None),
+    });
+    let kx_groups: Vec<&'static dyn SupportedKxGroup> = group_list.iter().map(|g| g.kx).collect();
+    let config = ServerConfig::builder_with_provider(Arc::new(CryptoProvider {
+        kx_groups,
+        ..aws_lc_rs::default_provider()
+    }))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_cert_resolver(resolver.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").context("cannot bind 127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let addr = listener.local_addr()?;
+    let shared = Arc::new(Shared {
+        stop: AtomicBool::new(false),
+        idle: AtomicU64::new(0),
+        first: Mutex::new(None),
+    });
+    let s = shared.clone();
+    let thread = std::thread::Builder::new()
+        .name("client-witness-server".to_string())
+        .spawn(move || serve(listener, Arc::new(config), &resolver, &s))?;
+    Ok(TestServer {
+        addr,
+        ca_pem,
+        shared,
+        thread: Some(thread),
+    })
+}
+
+impl TestServer {
+    /// The first handshake a client completed. Call it after the client ended: it waits until
+    /// the server has handled every connection made before the call.
+    pub fn first_completed(&self) -> Option<Completed> {
+        let first = || self.shared.first.lock().ok().and_then(|g| g.clone());
+        let seen = self.shared.idle.load(Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_millis(DEFAULT_TIMEOUT_MS + 1000);
+        loop {
+            if let Some(c) = first() {
+                return Some(c);
+            }
+            // Two idle polls after `seen`: the second began after this call, so the backlog
+            // held nothing older.
+            let idle = self.shared.idle.load(Ordering::SeqCst) >= seen + 2;
+            let gone = self.thread.as_ref().is_none_or(|t| t.is_finished());
+            if idle || gone || Instant::now() >= deadline {
+                return first();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn chain(scheme: SignatureScheme, provider: &CryptoProvider) -> anyhow::Result<Chain> {
+    let alg = match scheme {
+        SignatureScheme::ML_DSA_44 => &PKCS_ML_DSA_44,
+        SignatureScheme::ML_DSA_65 => &PKCS_ML_DSA_65,
+        SignatureScheme::ML_DSA_87 => &PKCS_ML_DSA_87,
+        SignatureScheme::ECDSA_NISTP256_SHA256 => &PKCS_ECDSA_P256_SHA256,
+        other => return Err(anyhow!("no test chain for {other:?}")),
+    };
+    let name = scheme_of(scheme).map_or("?", |s| s.ontology_name);
+    let mut params = CertificateParams::new(Vec::<String>::new())?;
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.distinguished_name.push(
+        DnType::CommonName,
+        format!("pqc-anything client witness {name}"),
+    );
+    let ca = CertifiedIssuer::self_signed(params, KeyPair::generate_for(alg)?)?;
+    let key = KeyPair::generate_for(alg)?;
+    let leaf = CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])?
+        .signed_by(&key, &ca)?;
+    let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+    let signing = provider.key_provider.load_private_key(der)?;
+    Ok(Chain {
+        scheme,
+        key: Arc::new(CertifiedKey::new(
+            vec![leaf.der().clone(), ca.der().clone()],
+            signing,
+        )),
+        ca_pem: ca.pem(),
+    })
+}
+
+/// Takes the first scheme in the client's list that one of its keys can make.
+#[derive(Debug)]
+struct Resolver {
+    keys: Vec<(SignatureScheme, Arc<CertifiedKey>)>,
+    /// The scheme of the last key handed out; connections are served one at a time.
+    chose: Mutex<Option<SignatureScheme>>,
+}
+
+impl ResolvesServerCert for Resolver {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let (scheme, key) = hello
+            .signature_schemes()
+            .iter()
+            .find_map(|s| self.keys.iter().find(|(k, _)| k == s))?;
+        if let Ok(mut c) = self.chose.lock() {
+            *c = Some(*scheme);
+        }
+        Some(key.clone())
+    }
+}
+
+fn serve(listener: TcpListener, config: Arc<ServerConfig>, resolver: &Resolver, shared: &Shared) {
+    while !shared.stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if let Some(c) = handshake(stream, &config, resolver, shared)
+                    && let Ok(mut first) = shared.first.lock()
+                {
+                    first.get_or_insert(c);
+                }
+            }
+            Err(_) => {
+                shared.idle.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+/// One connection, up to the probe's step limit. `Some` only when the client's Finished arrived.
+fn handshake(
+    mut stream: TcpStream,
+    config: &Arc<ServerConfig>,
+    resolver: &Resolver,
+    shared: &Shared,
+) -> Option<Completed> {
+    // An accepted socket may inherit the listener's non-blocking mode.
+    stream.set_nonblocking(false).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .ok()?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(1)))
+        .ok()?;
+    if let Ok(mut c) = resolver.chose.lock() {
+        *c = None;
+    }
+    let mut conn = ServerConnection::new(config.clone()).ok()?;
+    let deadline = Instant::now() + Duration::from_millis(DEFAULT_TIMEOUT_MS);
+    // A server leaves the handshake only after it has checked the client's Finished.
+    while conn.is_handshaking() {
+        if shared.stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            return None;
+        }
+        match conn.complete_io(&mut stream) {
+            Ok((0, 0)) if conn.is_handshaking() => return None, // the client closed
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return None,
+        }
+    }
+    let name = conn.negotiated_key_exchange_group()?.name();
+    let group = groups()
+        .into_iter()
+        .find(|g| g.kx.name() == name)
+        .map_or_else(|| format!("{name:?}"), |g| g.ontology_name.to_string());
+    let scheme = (*resolver.chose.lock().ok()?)?;
+    let scheme =
+        scheme_of(scheme).map_or_else(|| format!("{scheme:?}"), |s| s.ontology_name.to_string());
+    Some(Completed { group, scheme })
+}

@@ -274,15 +274,14 @@ impl ServerCertVerifier for SchemeVerifier {
         self.inner.verify_tls13_signature(message, cert, dss)
     }
 
+    /// In the order of `--schemes`, so the client's preference is the one given.
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        let all = schemes();
-        self.inner
-            .supported_verify_schemes()
-            .into_iter()
-            .filter(|s| {
-                all.iter()
-                    .any(|a| a.scheme == *s && self.allowed.contains(&a.tls_name))
-            })
+        let supported = self.inner.supported_verify_schemes();
+        self.allowed
+            .iter()
+            .filter_map(|n| schemes().into_iter().find(|a| a.tls_name == *n))
+            .map(|a| a.scheme)
+            .filter(|s| supported.contains(s))
             .collect()
     }
 }

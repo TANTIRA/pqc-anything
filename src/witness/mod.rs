@@ -1,6 +1,7 @@
 //! What a witness read on the head, and the runner that starts it.
 
 pub mod process;
+pub mod server;
 
 use crate::config::{
     Asset, Control, DEFAULT_WITNESS_TIMEOUT, Witness, WitnessKind, is_loopback, witness_covers,
@@ -41,6 +42,7 @@ pub fn run_witness(asset: &Asset, w: &Witness, control: &Control, env: &Env) -> 
     let min_category = control.min_category_for(Some(asset));
     let once = || match w.kind {
         WitnessKind::Handshake => handshake(w, control, min_category, env),
+        WitnessKind::Client => client(w, control, min_category, env),
         // A configured witness that cannot run is an error, never a silent pass.
         _ => Err(format!(
             "the {} witness is not built yet",
@@ -117,6 +119,65 @@ fn handshake(
         readings.insert(dim, p.clone());
     }
     Ok((readings, Vec::new()))
+}
+
+/// Decision 12: per covered dimension, the script runs as a client against the built-in server
+/// three times (PQC only, classical only, both in the client's order). Only the server's record
+/// of a completed handshake counts; the script's exit code does not.
+fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result<Readings, String> {
+    use crate::probe::posture::{Seen, read_posture};
+    use server::Mode;
+    process::check_script(env, &w.start)?;
+    let limit = Duration::from_secs(w.timeout_seconds.unwrap_or(DEFAULT_WITNESS_TIMEOUT));
+    let ca = env.scratch.join("ca.pem");
+    let (mut readings, mut notes) = (BTreeMap::new(), Vec::new());
+    for (dim, name) in [
+        (Dimension::KeyExchange, "key_exchange"),
+        (Dimension::Signature, "signature"),
+    ] {
+        if !witness_covers(w, dim.clone()) {
+            continue;
+        }
+        let mut seen = [Seen::Refused; 3];
+        for (i, mode) in [Mode::PqcOnly, Mode::ClassicalOnly, Mode::ClientOrder]
+            .into_iter()
+            .enumerate()
+        {
+            let srv = server::start(dim.clone(), mode, control, min_category)
+                .map_err(|e| format!("{name}: the test server could not start: {e:#}"))?;
+            std::fs::write(&ca, &srv.ca_pem)
+                .map_err(|e| format!("cannot write {}: {e}", ca.display()))?;
+            let vars = [
+                ("PQC_ANYTHING_WITNESS_ADDRESS", srv.addr.to_string()),
+                ("PQC_ANYTHING_WITNESS_CA", ca.display().to_string()),
+            ];
+            process::run_to_end(process::command(env, &w.start, &vars), limit)
+                .map_err(|e| format!("{}: {e}", w.start))?;
+            seen[i] = match srv.first_completed() {
+                Some(c) => {
+                    let n = if dim == Dimension::KeyExchange {
+                        &c.group
+                    } else {
+                        &c.scheme
+                    };
+                    if control
+                        .ontology
+                        .counts_as_pqc(n, &control.policy, min_category)
+                    {
+                        Seen::Pqc
+                    } else {
+                        Seen::Classical
+                    }
+                }
+                None => Seen::Refused,
+            };
+        }
+        let (p, n) = read_posture(seen[0], seen[1], seen[2])
+            .map_err(|_| format!("{name}: completed no handshake with the test server"))?;
+        readings.insert(dim, p);
+        notes.extend(n.into_iter().map(|n| format!("{name}: {n}")));
+    }
+    Ok((readings, notes))
 }
 
 /// Polls every 100 ms until `address` accepts a TCP connection or `limit` passes.
