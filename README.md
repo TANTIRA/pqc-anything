@@ -212,6 +212,12 @@ package is there, `cargo install --locked pqc-anything` and
 `npm install -g pqc-anything` install it too, and `npx pqc-anything mcp`
 runs the MCP server with no install.
 
+On macOS the binary is not signed with an Apple Developer ID and not
+notarized, so Gatekeeper blocks an archive that a browser downloaded. After
+you check the archive and unpack it, remove the quarantine mark from the
+binary: `xattr -d com.apple.quarantine pqc-anything`. An archive that `curl`
+or `gh release download` fetched has no such mark.
+
 ## Why
 
 In December 2026 the NSA was reported to have urged faster migration to
