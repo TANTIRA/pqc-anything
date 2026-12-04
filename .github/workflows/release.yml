@@ -26,13 +26,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The whole history, so that the next step can see origin/main.
+          fetch-depth: 0
+      # A tag publishes only a commit that main already has: an unreviewed commit cannot.
+      - name: on main
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::the tag $GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main; merge the change to main, then tag a commit of main"
+            exit 1
+          fi
       - name: versions
         id: versions
         run: |
           set -euo pipefail
           version=$(grep -m 1 '^version = "' Cargo.toml | cut -d '"' -f 2)
           for f in npm/package.json server.json; do
-            for v in $(jq -r '.version, (.packages[]?.version)' "$f"); do
+            # Into a variable first: a jq failure in a `for` list would not stop the step.
+            vs=$(jq -r '.version, (.packages[]?.version)' "$f")
+            for v in $vs; do
               if [ "$v" != "$version" ]; then
                 echo "::error::$f has version $v but Cargo.toml has $version; set every version to $version"
                 exit 1

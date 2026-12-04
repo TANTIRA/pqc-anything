@@ -4,6 +4,7 @@
 'use strict';
 
 const { spawnSync } = require('node:child_process');
+const { constants } = require('node:os');
 
 const PLATFORMS = ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64'];
 const key = `${process.platform}-${process.arch}`;
@@ -16,6 +17,15 @@ function fail(message) {
 if (!PLATFORMS.includes(key)) {
   fail(
     `no pqc-anything binary is built for ${key} (npm packages exist for ${PLATFORMS.join(', ')}); ` +
+      'install it with cargo install pqc-anything'
+  );
+}
+
+// The Linux packages hold glibc binaries; on musl (Alpine) npm skips them. Node reports no
+// glibc version there.
+if (process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime) {
+  fail(
+    'no pqc-anything npm package is built for Linux with musl libc (the Linux packages need glibc); ' +
       'install it with cargo install pqc-anything'
   );
 }
@@ -37,5 +47,7 @@ if (run.error) {
 }
 if (run.signal) {
   process.kill(process.pid, run.signal);
+  // Node ignores some signals (SIGPIPE): exit as a shell reports a death by that signal.
+  process.exit(128 + constants.signals[run.signal]);
 }
 process.exit(run.status ?? 3);

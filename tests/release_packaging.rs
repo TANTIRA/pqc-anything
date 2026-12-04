@@ -202,6 +202,48 @@ fn launcher_runs_the_platform_binary() {
         "{err}"
     );
     assert!(err.contains("cargo install pqc-anything"), "{err}");
+
+    // On musl Linux the glibc package is skipped by npm: the launcher says so.
+    let musl = d.path().join("musl.cjs");
+    std::fs::write(
+        &musl,
+        "Object.defineProperty(process, 'platform', { value: 'linux' });\n\
+         Object.defineProperty(process, 'arch', { value: 'x64' });\n\
+         process.report.getReport = () => ({ header: {} });\n",
+    )
+    .unwrap();
+    let out = Command::new("node")
+        .arg("--require")
+        .arg(&musl)
+        .arg(&launcher)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.starts_with("error: ") && err.contains("musl"), "{err}");
+    assert!(
+        err.contains("; install it with cargo install pqc-anything"),
+        "{err}"
+    );
+}
+
+/// A binary that dies of a signal Node ignores (SIGPIPE) gives 128 + 13, as a shell reports it.
+#[cfg(unix)]
+#[test]
+fn launcher_reports_death_by_an_ignored_signal() {
+    if !node() {
+        return;
+    }
+    let o = Command::new("node")
+        .args(["-p", "process.platform + '-' + process.arch"])
+        .output()
+        .unwrap();
+    let platform = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    let d = tempfile::tempdir().unwrap();
+    let launcher = install(d.path(), &platform, "#!/bin/sh\nkill -PIPE $$\n");
+    let out = Command::new("node").arg(&launcher).output().unwrap();
+    assert_eq!(out.status.code(), Some(141), "{out:?}");
 }
 
 #[test]
@@ -212,7 +254,8 @@ fn cargo_package_ships_no_tests_and_stays_small() {
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let list = String::from_utf8(o.stdout).unwrap();
+    // Cargo may print native separators on Windows.
+    let list = String::from_utf8(o.stdout).unwrap().replace('\\', "/");
     let files: Vec<&str> = list.lines().collect();
     for must in [
         "Cargo.toml",

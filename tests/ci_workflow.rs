@@ -545,7 +545,11 @@ fn release_needs_the_owners_tag() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert_eq!(tags, ["v*"]);
-    for (_, p) in w["permissions"].as_mapping().into_iter().flatten() {
+    // A mapping, never missing (the default may be write) nor a string such as `write-all`.
+    let top = w["permissions"]
+        .as_mapping()
+        .expect("a top-level permissions mapping");
+    for (_, p) in top {
         assert_ne!(p, "write", "a top-level write permission");
     }
     assert_eq!(
@@ -597,6 +601,22 @@ fn release_needs_the_owners_tag() {
     ] {
         assert!(check.contains(needle), "check job lacks {needle}: {check}");
     }
+    // On a tag push, the tagged commit must already be on main.
+    let checkout = &job_steps(&w, "check")[0];
+    assert_eq!(checkout["with"]["fetch-depth"], 0);
+    assert_eq!(checkout["with"]["persist-credentials"], false);
+    let on_main = job_steps(&w, "check")
+        .into_iter()
+        .find(|s| s["name"] == "on main")
+        .expect("check: a step named on main");
+    assert_eq!(on_main["if"], "github.event_name == 'push'");
+    assert!(
+        on_main["run"]
+            .as_str()
+            .unwrap()
+            .contains("git merge-base --is-ancestor \"$GITHUB_SHA\" origin/main"),
+        "{on_main:?}"
+    );
 
     // The build matrix: exactly five targets, each on its runner.
     let b = &w["jobs"]["build"];
@@ -708,11 +728,17 @@ fn release_needs_the_owners_tag() {
     let publish = npm
         .find("npm publish --provenance --access public")
         .unwrap();
-    assert!(view < publish, "{npm}");
+    // A version that npm already has is skipped by `continue`, between the check and the publish.
+    let skip = npm[view..]
+        .find("continue")
+        .map(|i| view + i)
+        .expect("npm: a skip");
+    assert!(view < skip && skip < publish, "{npm}");
     assert!(npm.contains("scripts/npm-packages.mjs"), "{npm}");
 
     // No secret but the job's own token.
     let mut rest = text.as_str();
+    assert!(!text.contains("secrets["), "a step reads a secret by index");
     while let Some(i) = rest.find("secrets.") {
         rest = &rest[i + "secrets.".len()..];
         assert!(
@@ -787,6 +813,11 @@ fn release_check_step_compares_versions() {
     assert!(
         !run("v1.2.3", "push", "1.2.2", changelog).0,
         "npm/package.json differs"
+    );
+    // A file that does not parse stops the step: jq's failure is not lost in a `for` list.
+    assert!(
+        !run("v1.2.3", "push", "1.2.3\"", changelog).0,
+        "a malformed npm/package.json"
     );
     let no_section = "# Changelog\n\n## [Unreleased]\n";
     assert!(
