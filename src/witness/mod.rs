@@ -15,6 +15,7 @@ use process::Env;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::net::{TcpStream, ToSocketAddrs};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,7 +128,10 @@ fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result
     use server::Mode;
     process::check_script(env, &w.start)?;
     let limit = Duration::from_secs(w.timeout_seconds.unwrap_or(DEFAULT_WITNESS_TIMEOUT));
-    let ca = env.scratch.join("ca.pem");
+    // Each run gets a fresh home and scratch here, so a script cannot tell its runs apart by
+    // what an earlier run left; only the run's `ca.pem` is kept.
+    let run = env.scratch.join("client-run");
+    let ca = run.join("ca.pem");
     let (mut readings, mut notes) = (BTreeMap::new(), Vec::new());
     for (dim, name) in [
         (Dimension::KeyExchange, "key_exchange"),
@@ -143,14 +147,16 @@ fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result
         {
             let srv = server::start(dim.clone(), mode, control, min_category)
                 .map_err(|e| format!("{name}: the test server could not start: {e:#}"))?;
+            let run_env = fresh_run(env, &run)?;
             std::fs::write(&ca, &srv.ca_pem)
                 .map_err(|e| format!("cannot write {}: {e}", ca.display()))?;
             let vars = [
                 ("PQC_ANYTHING_WITNESS_ADDRESS", srv.addr.to_string()),
                 ("PQC_ANYTHING_WITNESS_CA", ca.display().to_string()),
             ];
-            process::run_to_end(process::command(env, &w.start, &vars), limit)
-                .map_err(|e| format!("{}: {e}", w.start))?;
+            let ended = process::run_to_end(process::command(&run_env, &w.start, &vars), limit);
+            keep_only_ca(&run)?;
+            ended.map_err(|e| format!("{}: {e}", w.start))?;
             seen[i] = match srv.first_completed() {
                 Some(c) => {
                     let n = if dim == Dimension::KeyExchange {
@@ -167,7 +173,10 @@ fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result
                         Seen::Classical
                     }
                 }
-                None => Seen::Refused,
+                // A ClientHello and no handshake is a refusal. No ClientHello at all is a failure
+                // below TLS, which never gives the higher posture (as in `probe`).
+                None if srv.saw_hello() => Seen::Refused,
+                None => Seen::Failed,
             };
         }
         let (p, n) = read_posture(seen[0], seen[1], seen[2])
@@ -176,6 +185,42 @@ fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result
         notes.extend(n.into_iter().map(|n| format!("{name}: {n}")));
     }
     Ok((readings, notes))
+}
+
+/// Empties `run` and makes a new `home` and `tmp` in it for one client run.
+fn fresh_run(env: &Env, run: &Path) -> Result<Env, String> {
+    let cannot = |e: std::io::Error| format!("cannot prepare {}: {e}", run.display());
+    match std::fs::remove_dir_all(run) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(cannot(e)),
+        _ => {}
+    }
+    let (home, scratch) = (run.join("home"), run.join("tmp"));
+    std::fs::create_dir_all(&home).map_err(cannot)?;
+    std::fs::create_dir_all(&scratch).map_err(cannot)?;
+    Ok(Env {
+        tree: env.tree.clone(),
+        scratch,
+        home,
+    })
+}
+
+/// Removes everything in `run` but `ca.pem`: the run's home, its scratch and anything else.
+fn keep_only_ca(run: &Path) -> Result<(), String> {
+    let cannot = |e: std::io::Error| format!("cannot clean {}: {e}", run.display());
+    for e in std::fs::read_dir(run).map_err(cannot)? {
+        let e = e.map_err(cannot)?;
+        if e.file_name() == "ca.pem" {
+            continue;
+        }
+        let p = e.path();
+        // `file_type` does not follow a symbolic link, so a link is removed, never its target.
+        match e.file_type().map_err(cannot)?.is_dir() {
+            true => std::fs::remove_dir_all(&p),
+            false => std::fs::remove_file(&p),
+        }
+        .map_err(cannot)?;
+    }
+    Ok(())
 }
 
 /// Runs `start` to its end. Only exit 0 is `Ok`; a time limit or a signal is never a reading.

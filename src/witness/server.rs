@@ -1,6 +1,10 @@
 //! The client witness's own TLS test server (decision 12). It binds `127.0.0.1:0`, makes its CA
 //! and leaf keys in memory, and records the first handshake a client completes. Its thread stops
 //! when the `TestServer` is dropped.
+//!
+//! The PQC chain is ML-DSA at the lowest parameter set that counts at the minimum category. Under
+//! the default policy (minimum category 1) that is ML-DSA-44 only, so a client that accepts only
+//! ML-DSA-65 or ML-DSA-87 completes no PQC handshake.
 
 use crate::config::Control;
 use crate::model::Dimension;
@@ -13,9 +17,9 @@ use rcgen::{
 };
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::server::{Acceptor, ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
-use rustls::{ServerConfig, ServerConnection, SignatureScheme};
+use rustls::{ServerConfig, SignatureScheme};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -51,6 +55,8 @@ struct Shared {
     /// Accept polls that found no connection waiting.
     idle: AtomicU64,
     first: Mutex<Option<Completed>>,
+    /// A whole ClientHello arrived on some connection.
+    hello: AtomicBool,
 }
 
 /// One CA and its leaf for `localhost` and `127.0.0.1`.
@@ -129,6 +135,7 @@ pub fn start(
         stop: AtomicBool::new(false),
         idle: AtomicU64::new(0),
         first: Mutex::new(None),
+        hello: AtomicBool::new(false),
     });
     let s = shared.clone();
     let thread = std::thread::Builder::new()
@@ -162,6 +169,15 @@ impl TestServer {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+impl TestServer {
+    /// Whether a whole ClientHello reached the server. Read it after `first_completed`, which
+    /// waits for the connections made before it. No ClientHello is a failure below TLS, never a
+    /// refusal.
+    pub fn saw_hello(&self) -> bool {
+        self.shared.hello.load(Ordering::SeqCst)
     }
 }
 
@@ -262,8 +278,35 @@ fn handshake(
     if let Ok(mut c) = resolver.chose.lock() {
         *c = None;
     }
-    let mut conn = ServerConnection::new(config.clone()).ok()?;
     let deadline = Instant::now() + Duration::from_millis(DEFAULT_TIMEOUT_MS);
+    let mut acceptor = Acceptor::default();
+    let accepted = loop {
+        if shared.stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            return None;
+        }
+        match acceptor.read_tls(&mut stream) {
+            Ok(0) => return None, // the client closed
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
+            Err(_) => return None,
+        }
+        match acceptor.accept() {
+            Ok(Some(accepted)) => break accepted,
+            Ok(None) => {}
+            Err((_, mut alert)) => {
+                let _ = alert.write_all(&mut stream);
+                return None;
+            }
+        }
+    };
+    shared.hello.store(true, Ordering::SeqCst);
+    let mut conn = match accepted.into_connection(config.clone()) {
+        Ok(conn) => conn,
+        Err((_, mut alert)) => {
+            let _ = alert.write_all(&mut stream);
+            return None;
+        }
+    };
     // A server leaves the handshake only after it has checked the client's Finished.
     while conn.is_handshaking() {
         if shared.stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
@@ -285,4 +328,53 @@ fn handshake(
     let scheme =
         scheme_of(scheme).map_or_else(|| format!("{scheme:?}"), |s| s.ontology_name.to_string());
     Some(Completed { group, scheme })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn server() -> TestServer {
+        let mut control = Control::defaults();
+        control.min_category = 3;
+        start(Dimension::KeyExchange, Mode::ClientOrder, &control, 3).unwrap()
+    }
+
+    #[test]
+    fn a_silent_tcp_connection_is_no_client_hello() {
+        let s = server();
+        drop(TcpStream::connect(s.addr).unwrap());
+        assert_eq!(s.first_completed(), None);
+        assert!(!s.saw_hello());
+    }
+
+    #[test]
+    fn bytes_that_are_not_a_client_hello_are_no_client_hello() {
+        let s = server();
+        let mut t = TcpStream::connect(s.addr).unwrap();
+        t.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        drop(t);
+        assert_eq!(s.first_completed(), None);
+        assert!(!s.saw_hello());
+    }
+
+    #[test]
+    fn a_client_hello_is_seen_even_when_the_client_refuses_the_chain() {
+        let s = server();
+        let config =
+            rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth();
+        let name = "127.0.0.1".try_into().unwrap();
+        let mut conn = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut sock = TcpStream::connect(s.addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert!(conn.complete_io(&mut sock).is_err());
+        drop(sock);
+        assert_eq!(s.first_completed(), None);
+        assert!(s.saw_hello());
+    }
 }

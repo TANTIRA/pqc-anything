@@ -141,12 +141,84 @@ fn a_client_that_exits_0_without_connecting_fails() {
 fn the_server_writes_no_private_key() {
     let f = Fixture::new(&connect("--groups X25519MLKEM768"));
     f.run();
-    let names: Vec<String> = std::fs::read_dir(f.scratch.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(names, vec!["ca.pem".to_string()]);
-    let ca = std::fs::read_to_string(f.scratch.path().join("ca.pem")).unwrap();
+    // One file is left in the scratch area: the CA certificates of the last run.
+    let files = walk(f.scratch.path());
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].ends_with("ca.pem"));
+    let ca = std::fs::read_to_string(&files[0]).unwrap();
     assert!(!ca.contains("PRIVATE KEY"));
     assert_eq!(ca.matches("BEGIN CERTIFICATE").count(), 2, "both roots");
+}
+
+/// A file outside the repository and the witness's own directories, so a script can count its
+/// runs across fresh home directories (gate cannot stop that; the tests use it on purpose).
+fn outside() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+#[test]
+fn a_client_silent_in_the_classical_run_does_not_read_pq_required() {
+    // Runs 1-3 are key exchange (PQC only, classical only, client order). The script offers
+    // only PQC, and does not connect at all on run 2. No ClientHello reached the classical-only
+    // server, so that run is a failure, not a refusal: the reading is `pq-preferred` (run 3 chose
+    // PQC when both were offered) with a note, never `pq-required`.
+    let out = outside();
+    let count = out.path().join("count");
+    let f = Fixture::new(&format!(
+        "n=$(cat '{c}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{c}'\n\
+         [ $n -eq 2 ] && exit 0\n{}",
+        connect("--groups X25519MLKEM768"),
+        c = count.display(),
+    ));
+    let r = f.run();
+    assert_eq!(reading(&r, Dimension::KeyExchange), Posture::PqPreferred);
+    let WitnessResult::Read { notes, .. } = &r else {
+        unreachable!()
+    };
+    assert!(
+        notes
+            .iter()
+            .any(|n| n == "key_exchange: the classical offer failed below TLS"),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_client_that_says_hello_and_refuses_classical_still_reads_pq_required() {
+    // Every run sends a ClientHello; the classical-only server gets one and the handshake fails.
+    let r = Fixture::new(&connect("--groups X25519MLKEM768")).run();
+    assert_eq!(reading(&r, Dimension::KeyExchange), Posture::PqRequired);
+}
+
+#[test]
+fn each_run_gets_a_fresh_home() {
+    // The script would skip every run after the first if it saw its own mark in $HOME.
+    let out = outside();
+    let log = out.path().join("log");
+    let f = Fixture::new(&format!(
+        "{{ ls -A \"$HOME\"; ls -A \"$TMPDIR\"; }} | grep -c . >> '{log}'\n\
+         [ -e \"$HOME/seen\" ] && exit 0\ntouch \"$HOME/seen\" \"$TMPDIR/seen\"\n{}",
+        connect("--groups X25519MLKEM768,X25519"),
+        log = log.display(),
+    ));
+    let r = f.run();
+    let counts = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(counts.lines().collect::<Vec<_>>(), vec!["0"; 6], "{counts}");
+    assert_eq!(reading(&r, Dimension::KeyExchange), Posture::PqPreferred);
+    // The run directories are gone; only the CA certificates of the last run are kept.
+    let left: Vec<_> = walk(f.scratch.path());
+    assert!(left.iter().all(|p| p.ends_with("ca.pem")), "{left:?}");
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            files.extend(walk(&p));
+        } else {
+            files.push(p);
+        }
+    }
+    files
 }
