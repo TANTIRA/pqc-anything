@@ -126,6 +126,7 @@ Work through the stages in order.
         says a human changes the file, to fix it upstream, to declare the
         asset, or to raise the Go or Node version first, stop and ask the
         human. Do not edit that file by hand.
+        Any other refusal: stop and ask the human.
    3. `check <id>`: fast feedback on the finding.
    4. Commit, then `gate`: the verdict for the change.
       - `allow`: go on.

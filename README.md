@@ -214,18 +214,29 @@ path that no `protected` glob matches. It refuses, with exit 3, when:
 - the list uses a form the codemod cannot extend safely, such as an sshd
   value that starts with `+`, `-` or `^`, or the OpenSSL 3.5 tuple syntax;
 - more than one place on the line matches the finding;
-- the path is vendored, a control file, or reached through a symbolic link;
+- the path is vendored, a test or doc path, a control file, or reached
+  through a symbolic link;
 - with `--write`, the file changed after `fix` read it.
 
-A list that already offers a post-quantum group needs nothing:
-`fix` prints `nothing to fix: the list already offers X25519MLKEM768` and
-exits 0, under every policy. So a second `fix` of the same id changes nothing. The exception is
+A list that already offers a post-quantum group that the policy counts
+needs nothing: `fix` prints
+`nothing to fix: the list already offers X25519MLKEM768` and exits 0. So a
+second `fix` of the same id changes nothing. The exception is
 `nginx-protocols`: its fix removes the finding, so a second run reports an
 unknown id.
 
-When the policy says `hybrid: ask`, adding a hybrid group such as
-X25519MLKEM768 is a human's decision. So when the codemod would add one,
-`fix` rejects it with exit 1.
+A policy counts a hybrid group such as X25519MLKEM768 only when it says
+`hybrid: allow`. The shipped policies `nist` and `cnsa-2.0` never reach
+the cases below, but a policy of your own can:
+
+- Under `hybrid: ask`, adding a hybrid group is a human's decision. `fix`
+  rejects with exit 1 when the codemod would add one, when the list holds
+  only a hybrid post-quantum group, and when the codemod refuses for
+  another reason, such as an unknown toolchain.
+- Under `hybrid: deny`, a list that holds only a hybrid post-quantum group
+  is refused with exit 3. For a classical list, the codemod still adds the
+  hybrid group, and the judgment rejects the edit with exit 1, because the
+  policy does not allow the new use.
 
 Each fix prints warnings where they apply:
 

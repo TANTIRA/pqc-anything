@@ -180,7 +180,7 @@ pub fn fix_with(
         report.state = FixState::Rejected;
         report.adds = Some(name.to_string());
         report.reasons.push(format!(
-            "hybrid group {name}: the policy's hybrid setting is ask, so a human decides whether to add it"
+            "hybrid group {name}: the policy's hybrid setting is ask, so a human decides whether the list offers it"
         ));
         return Ok(report);
     }
@@ -251,7 +251,7 @@ fn not_the_codemods(c: Codemod, own: &Result<Option<Edit>, String>, e: &Edit) ->
     (own.as_ref().ok().and_then(Option::as_ref) != Some(e)).then(|| {
         format!(
             "the edit is not the one {} makes: it inserts {:?} at byte {}",
-            codemods::name(c),
+            serde_json::json!(c).as_str().unwrap_or_default(),
             e.insert,
             e.at
         )
@@ -316,7 +316,13 @@ pub fn write_checked(root: &Path, path: &str, before: &[u8], after: &[u8]) -> an
         .write(true)
         .create_new(true)
         .open(&tmp)
-        .with_context(|| format!("cannot create the temporary file beside {p}"))?;
+        .with_context(|| {
+            let t = tmp.strip_prefix(root).unwrap_or(&tmp).to_string_lossy();
+            format!(
+                "cannot create {}: remove it if an earlier fix left it",
+                escape(&t)
+            )
+        })?;
     let done = w
         .write_all(after)
         .and_then(|_| w.sync_all())

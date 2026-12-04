@@ -608,20 +608,16 @@ pub fn render_fix(r: &crate::fix::FixReport) -> String {
             let head = format!(
                 "fix {}: {} {}:{}{adds}",
                 r.id,
-                crate::fix::codemods::name(r.codemod),
+                serde_json::json!(r.codemod).as_str().unwrap_or_default(),
                 r.path,
                 r.line
             );
             line(&mut s, &head);
             r.warnings.iter().for_each(|l| line(&mut s, l));
-            s += match (r.verdict, &r.adds) {
-                (Some(Verdict::Allow), _) => "judged as check judges a change: allow\n",
-                (_, None) => {
-                    "judged as check judges a change: ask (the removed finding needs a human at the gate)\n"
-                }
-                (_, Some(_)) => {
-                    "judged as check judges a change: ask (the new PQC use needs a human at the gate)\n"
-                }
+            // A warning above already says why gate still asks a human.
+            s += match r.verdict {
+                Some(Verdict::Allow) => "judged as check judges a change: allow\n",
+                _ => "judged as check judges a change: ask\n",
             };
             line(&mut s, r.partial);
             if let Some(w) = &r.written {

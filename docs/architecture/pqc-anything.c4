@@ -220,7 +220,8 @@ model {
   fix -> rules
   fix -> ontology 'group names and categories'
   fix -> tree
-  fix -> report 'diff and messages'
+  fix -> report 'escapes text, checks the --out path'
+  fix -> lang 'finds the Go field and the Node literal'
   fix -> repo 'writes only with --write'
 }
 

@@ -1,9 +1,7 @@
 //! Codemods: each one turns a fixture into its expected file, refuses what it cannot edit safely,
 //! and does nothing when the list already offers a PQC group.
 use pqc_anything::config::{Control, load_control};
-use pqc_anything::fix::codemods::{
-    Codemod, Context, apply, codemod_for, edit, group_for, name, warning,
-};
+use pqc_anything::fix::codemods::{Codemod, Context, apply, codemod_for, edit, group_for, warning};
 use pqc_anything::model::{Finding, Kind};
 use pqc_anything::scan::{ScanResult, scan};
 use pqc_anything::tree::open_dir;
@@ -146,7 +144,7 @@ fn each_nginx_and_sshd_fixture_becomes_its_expected_file() {
         let (r, control) = scan_dir(&before);
         let f = capability(&r, rule);
         let c = codemod_for(f).unwrap();
-        assert_eq!(name(c), fx);
+        assert_eq!(serde_json::json!(c), fx);
         let text = std::fs::read_to_string(before.join(file)).unwrap();
         let cx = Context {
             scan: &r,
@@ -370,7 +368,10 @@ fn the_go_and_node_fixtures_become_their_expected_files() {
     let before = fixture("node-ecdh-curve", "before");
     let (r, control) = scan_dir(&before);
     let f = capability(&r, "tls-groups");
-    assert_eq!(name(codemod_for(f).unwrap()), "node-ecdh-curve");
+    assert_eq!(
+        serde_json::json!(codemod_for(f).unwrap()),
+        "node-ecdh-curve"
+    );
     let text = std::fs::read_to_string(before.join("src/server.ts")).unwrap();
     let cx = Context {
         scan: &r,
@@ -412,7 +413,7 @@ fn the_go_and_node_fixtures_become_their_expected_files() {
             min_category: 3,
         };
         let c = codemod_for(f).unwrap();
-        assert_eq!(name(c), "go-curve-preferences");
+        assert_eq!(serde_json::json!(c), "go-curve-preferences");
         let e = edit(c, f, &text, &cx).unwrap().unwrap();
         assert_eq!(e.adds.as_deref(), Some("X25519MLKEM768"));
         std::fs::write(&path, apply(&text, &e)).unwrap();

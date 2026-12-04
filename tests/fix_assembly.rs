@@ -356,7 +356,7 @@ fn a_file_that_is_not_utf8_is_refused_before_any_edit() {
 }
 
 #[test]
-fn a_codemod_refusal_is_an_error_with_its_reason() {
+fn a_refusal_of_the_edit_function_is_an_error_with_its_reason() {
     let td = copy("nginx-groups");
     let id = id_of(td.path(), "tls-groups");
     let no = |_: Codemod, _: &Finding, _: &str, _: &Context| -> Result<Option<Edit>, String> {
@@ -382,6 +382,22 @@ fn write_checked_never_overwrites_a_file_changed_since_the_read() {
     assert_eq!(std::fs::read(&p).unwrap(), b"other writer\n");
 }
 
+/// A temporary file left by an earlier fix blocks the write, and the error names it.
+#[test]
+fn a_leftover_temporary_file_is_named() {
+    let td = copy("nginx-groups");
+    let id = id_of(td.path(), "tls-groups");
+    let tmp = td.path().join("deploy/.nginx.conf.pqc-anything-fix");
+    std::fs::write(&tmp, b"left over\n").unwrap();
+    let old = files(td.path());
+    let e = run(td.path(), &id, &Target::WorkingTree).unwrap_err();
+    assert!(
+        format!("{e}").contains("deploy/.nginx.conf.pqc-anything-fix"),
+        "{e:#}"
+    );
+    assert_eq!(files(td.path()), old);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_working_tree_write_keeps_the_mode_and_leaves_no_temporary_file() {
@@ -400,8 +416,8 @@ fn the_working_tree_write_keeps_the_mode_and_leaves_no_temporary_file() {
     );
 }
 
-/// A removed target is accepted only when the directive stays, with every protocol it listed
-/// and TLSv1.3: commenting it out, or listing TLSv1.3 alone, also makes the finding disappear.
+/// Commenting the directive out, or listing TLSv1.3 alone, also makes the finding disappear; it
+/// is rejected because it is not the edit the codemod makes.
 #[test]
 fn a_protocols_edit_that_hides_the_directive_is_rejected() {
     let anchor = "    listen 443 ssl;\n    ";
@@ -517,7 +533,7 @@ fn an_edit_offset_outside_the_file_or_inside_a_character_is_an_error() {
 }
 
 /// The exact insertion in the wrong place: ` TLSv1.3` inside the directive's name makes the
-/// finding disappear, so the directive itself must stay with every word it listed and TLSv1.3.
+/// finding disappear; it is rejected because it is not the edit the codemod makes.
 #[test]
 fn the_right_insertion_inside_the_directive_name_is_rejected() {
     let inside = hostile("ssl_proto", " TLSv1.3");

@@ -9,10 +9,7 @@ use tempfile::TempDir;
 
 const AS_OF: &str = "2026-12-04";
 const ALLOW: &str = "judged as check judges a change: allow\n";
-const ASK: &str =
-    "judged as check judges a change: ask (the removed finding needs a human at the gate)\n";
-const ASK_LIB: &str =
-    "judged as check judges a change: ask (the new PQC use needs a human at the gate)\n";
+const ASK: &str = "judged as check judges a change: ask\n";
 const PARTIAL: &str = "partial: no witness ran; only gate gives a verdict\n";
 
 /// Fixture, rule, the setting's name, and how the judgment reads.
@@ -24,9 +21,9 @@ const CODEMODS: [(&str, &str, &str, &str); 5] = [
         "go-curve-preferences",
         "tls-groups",
         "CurvePreferences",
-        ASK_LIB,
+        ASK,
     ),
-    ("node-ecdh-curve", "tls-groups", "ecdhCurve", ASK_LIB),
+    ("node-ecdh-curve", "tls-groups", "ecdhCurve", ASK),
 ];
 
 fn fixture(name: &str, side: &str) -> PathBuf {
@@ -132,6 +129,9 @@ fn each_codemod_turns_its_fixture_into_the_expected_file() {
             let e = err(&o);
             assert!(e.starts_with(&format!("fix {id}: {name} ")), "{name}: {e}");
             assert!(e.contains(&format!("{judged}{PARTIAL}")), "{name}: {e}");
+            // Why gate still asks is said once, in the warning.
+            let asks = e.matches("asks a human").count();
+            assert_eq!(asks, usize::from(judged == ASK), "{name}: {e}");
             assert!(
                 e.lines().last().unwrap().starts_with("written "),
                 "{name}: {e}"

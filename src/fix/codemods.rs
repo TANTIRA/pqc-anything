@@ -61,16 +61,6 @@ pub fn codemod_for(f: &Finding) -> Option<Codemod> {
     }
 }
 
-pub fn name(c: Codemod) -> &'static str {
-    match c {
-        Codemod::NginxGroups => "nginx-groups",
-        Codemod::NginxProtocols => "nginx-protocols",
-        Codemod::SshdKex => "sshd-kex",
-        Codemod::GoCurvePreferences => "go-curve-preferences",
-        Codemod::NodeEcdhCurve => "node-ecdh-curve",
-    }
-}
-
 /// (as written in this syntax, ontology name): the first candidate whose category reaches the
 /// minimum.
 pub fn group_for(
@@ -155,7 +145,7 @@ fn pick(
         .any(|g| cx.ont.algorithm(g).is_some_and(|a| a.name == ont_name));
     if held {
         return Err(format!(
-            "the list already offers {ont_name} and the policy does not count it (a hybrid group under `hybrid: ask`, or below the minimum category): decide by hand"
+            "the list already offers {ont_name} and the policy does not count it (a hybrid group under `hybrid: ask` or `deny`, or below the minimum category): decide by hand"
         ));
     }
     Ok((written, ont_name))
@@ -165,7 +155,7 @@ fn pick(
 /// written is `source`: its words and their spans. Exactly one must match.
 fn nginx_place(f: &Finding, text: &str, source: &str) -> Result<(usize, Directive), String> {
     let k = f.matched.split(' ').count();
-    let (directives, _, _) = nginx_directives_in_file(text.as_bytes()).ok_or(NOT_UTF8)?;
+    let (directives, _, _) = nginx_directives_in_file(text.as_bytes()).expect("a str is UTF-8");
     let mut hits: Vec<_> = directives
         .into_iter()
         .filter(|d| {
@@ -250,7 +240,7 @@ fn sshd_kex(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Optio
         return Ok(None);
     }
     let hits: Vec<_> = sshd_entries_in_file(text.as_bytes())
-        .ok_or(NOT_UTF8)?
+        .expect("a str is UTF-8")
         .into_iter()
         .filter(|e| {
             e.line == f.line && e.key.eq_ignore_ascii_case("KexAlgorithms") && e.value == source
@@ -269,8 +259,6 @@ fn sshd_kex(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Optio
         adds: Some(ont_name.to_string()),
     }))
 }
-
-const NOT_UTF8: &str = "the file is not UTF-8: edit it by hand";
 
 fn dir_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
