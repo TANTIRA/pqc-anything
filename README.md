@@ -558,7 +558,9 @@ command stops with exit code 3 and says where to list them.
   `--ca`.
 - `--jobs N` probes N endpoints at once, from 1 to 64. The default is 4.
 - `--timeout MS` is the time limit for each connection step, in
-  milliseconds, from 100 to 120000. The default is 5000.
+  milliseconds, from 100 to 120000. The default is 5000. A step is the name
+  lookup plus the connection, or one handshake. A lookup that takes longer
+  stops with an error that names the host.
 - `--ca <file>` is a PEM file of CA certificates to trust for endpoints
   that are not in `config.yaml`. An endpoint in `config.yaml` uses its own
   `ca` file, if it has one. Otherwise the tool trusts the bundled web roots.
@@ -756,6 +758,13 @@ The exit codes are:
 - A `handshake` or `command` witness runs code from the pull request inside
   the gate's CI job. On a GitHub-hosted runner that code can read the job's
   read-only token. Accept that, or run the witnesses somewhere else.
+- `pcap` reads a capture of one direction only badly when it has more than
+  about 4 000 connections. It keeps up to 64 KiB for each open direction,
+  and a direction that never answers stays open to the end of the file. Past
+  the 256 MiB buffer limit, later connections are not read. They are counted
+  as connections that could not be read, and that count line names the buffer
+  limit. The `streams_refused` count is only for a stream that kept some
+  bytes and was then refused.
 
 ## Security, changes and review
 

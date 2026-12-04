@@ -325,6 +325,13 @@ pub(crate) fn unread(c: &Counts) -> Vec<(u64, String)> {
                 STREAM_CAP / 1024
             ),
         ),
+        (
+            c.streams_refused,
+            format!(
+                "streams were refused: the capture has more open connections than the {} MiB buffer limit holds",
+                MAX_BUFFERED / (1024 * 1024)
+            ),
+        ),
     ]
 }
 

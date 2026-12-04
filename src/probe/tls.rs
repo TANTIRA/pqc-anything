@@ -19,9 +19,9 @@ use rustls::{
 };
 use serde::Serialize;
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +43,8 @@ pub enum Outcome {
     ClientCertDemanded,
     /// No TCP connection was made.
     NoConnection(String),
+    /// The name did not resolve within the time limit. It is not tried again.
+    ResolveTimeout(String),
     Failed(String),
 }
 
@@ -71,6 +73,18 @@ pub fn handshake(
     offer: &Offer,
     roots: Arc<RootCertStore>,
     timeout: Duration,
+) -> Outcome {
+    handshake_with(ep, offer, roots, timeout, &AtomicBool::new(false))
+}
+
+/// `accepts_empty` is the endpoint's memory (decision 13b): set once a handshake shows that the
+/// server asks for a client certificate and accepts none; later handshakes then skip the wait.
+fn handshake_with(
+    ep: &Endpoint,
+    offer: &Offer,
+    roots: Arc<RootCertStore>,
+    timeout: Duration,
+    accepts_empty: &AtomicBool,
 ) -> Outcome {
     let deadline = Instant::now() + timeout;
     let provider = Arc::new(CryptoProvider {
@@ -108,8 +122,11 @@ pub fn handshake(
         Ok(c) => c,
         Err(e) => return Outcome::Failed(e.to_string()),
     };
-    let sock = match connect(ep, deadline) {
+    let sock = match connect(ep, deadline, timeout) {
         Ok(s) => s,
+        Err(e) if is_resolve_timeout(&e) => {
+            return Outcome::ResolveTimeout(format!("cannot connect: {e}"));
+        }
         Err(e) => return Outcome::NoConnection(format!("cannot connect: {e}")),
     };
     let mut io = Timed {
@@ -128,15 +145,11 @@ pub fn handshake(
         }
         return classify(e, io.read);
     }
-    if asked {
-        // In TLS 1.3 the client's handshake ends before the server judges the empty
-        // certificate; its refusal comes on the first read. A timeout means it accepted.
-        let mut b = [0u8; 1];
-        if let Err(e) = rustls::Stream::new(&mut conn, &mut io).read(&mut b)
-            && refuses_client(&e)
-        {
+    if asked && !accepts_empty.load(Ordering::Relaxed) {
+        if refused_empty_certificate(&mut conn, &mut io) {
             return Outcome::ClientCertDemanded;
         }
+        accepts_empty.store(true, Ordering::Relaxed);
     }
 
     let group = conn.negotiated_key_exchange_group().map(|k| {
@@ -174,6 +187,43 @@ pub fn handshake(
         chain,
         hello_retry: conn.handshake_kind() == Some(HandshakeKind::FullWithHelloRetryRequest),
     })
+}
+
+/// No reply, no connection and a failure below TLS are tried once more (decision 5). A lookup
+/// that timed out is not: it would leave a second stuck resolver thread and wait again.
+fn worth_a_second_try(out: &Outcome) -> bool {
+    matches!(
+        out,
+        Outcome::NoReply | Outcome::NoConnection(_) | Outcome::Failed(_)
+    )
+}
+
+/// In TLS 1.3 the client's handshake ends before the server judges the empty certificate.
+/// A refusal is an alert, whenever it comes. Any other record (a server that accepted sends
+/// a NewSessionTicket at once), the end of the stream or the deadline means it accepted.
+fn refused_empty_certificate(conn: &mut ClientConnection, io: &mut Timed) -> bool {
+    // The whole record, whatever the size of the pieces it arrives in.
+    let mut header = [0u8; 5];
+    if io.read_exact(&mut header).is_err() {
+        return false;
+    }
+    let mut record = header.to_vec();
+    record.resize(
+        5 + usize::from(u16::from_be_bytes([header[3], header[4]])),
+        0,
+    );
+    if io.read_exact(&mut record[5..]).is_err() {
+        return false;
+    }
+    let mut rest = &record[..];
+    while !rest.is_empty() {
+        if !matches!(conn.read_tls(&mut rest), Ok(1..)) {
+            return false;
+        }
+    }
+    conn.process_new_packets()
+        .err()
+        .is_some_and(|e| refuses_client(&io::Error::other(e)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -219,17 +269,17 @@ pub fn probe_tls(
     let trust = roots(ep.ca.as_deref())?;
     let set = offers(o, &control.policy, ep.min_category);
     let (mut first, mut first_chain) = (true, None::<Vec<String>>);
+    let accepts_empty = AtomicBool::new(false);
     // One handshake, tried once more after no reply or a failure below TLS (decision 5).
     let mut run = |offer: &Offer| -> Result<Outcome, String> {
-        let mut out = handshake(ep, offer, trust.clone(), timeout);
-        if matches!(
-            out,
-            Outcome::NoReply | Outcome::NoConnection(_) | Outcome::Failed(_)
-        ) {
-            out = handshake(ep, offer, trust.clone(), timeout);
+        let mut out = handshake_with(ep, offer, trust.clone(), timeout, &accepts_empty);
+        if worth_a_second_try(&out) {
+            out = handshake_with(ep, offer, trust.clone(), timeout, &accepts_empty);
         }
         match &out {
-            Outcome::NoConnection(e) if first => return Err(e.clone()),
+            Outcome::NoConnection(e) | Outcome::ResolveTimeout(e) if first => {
+                return Err(e.clone());
+            }
             Outcome::Untrusted(e) => return Err(format!("untrusted certificate: {e}")),
             Outcome::ClientCertDemanded => {
                 return Err("not probed: the server demands a client certificate".to_string());
@@ -500,9 +550,67 @@ fn left(deadline: Instant) -> io::Result<Duration> {
         .ok_or_else(|| io::ErrorKind::TimedOut.into())
 }
 
-pub(super) fn connect(ep: &Endpoint, deadline: Instant) -> io::Result<TcpStream> {
+pub(super) fn connect(
+    ep: &Endpoint,
+    deadline: Instant,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
+    connect_with(ep, deadline, timeout, |host, port| {
+        Ok((host, port).to_socket_addrs()?.collect())
+    })
+}
+
+/// The error of a lookup that did not end in time. Its text names the configured `timeout`.
+#[derive(Debug)]
+struct ResolveTimeout(String);
+
+impl std::fmt::Display for ResolveTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ResolveTimeout {}
+
+fn is_resolve_timeout(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|i| i.is::<ResolveTimeout>())
+}
+
+/// Resolves the name on a helper thread and waits for it until the deadline. A thread stuck in
+/// the system resolver is left to end with the process.
+pub(super) fn connect_with(
+    ep: &Endpoint,
+    deadline: Instant,
+    timeout: Duration,
+    resolve: impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+) -> io::Result<TcpStream> {
+    let wait = left(deadline)?;
+    let (tx, rx) = mpsc::channel();
+    let (host, port) = (ep.host.clone(), ep.port);
+    std::thread::spawn(move || {
+        let _ = tx.send(resolve(&host, port));
+    });
+    let addrs = match rx.recv_timeout(wait) {
+        Ok(found) => found?,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                ResolveTimeout(format!(
+                    "cannot resolve {} within {} ms; check the name and your DNS, or raise --timeout",
+                    ep.host,
+                    timeout.as_millis()
+                )),
+            ));
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(io::Error::other(format!(
+                "the name lookup for {} stopped without an answer; this is a bug, report it as SECURITY.md says",
+                ep.host
+            )));
+        }
+    };
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
-    for addr in (ep.host.as_str(), ep.port).to_socket_addrs()? {
+    for addr in addrs {
         match TcpStream::connect_timeout(&addr, left(deadline)?) {
             Ok(s) => return Ok(s),
             Err(e) => last = e,
@@ -691,6 +799,70 @@ mod tests {
         assert!(v.advertised(SignatureScheme::ML_DSA_65).is_ok());
         let e = io::Error::new(io::ErrorKind::InvalidData, err);
         assert!(matches!(classify(e, 1), Outcome::Refused(_)));
+    }
+
+    #[test]
+    fn a_stuck_resolver_ends_at_the_deadline_and_names_the_host() {
+        let ep = Endpoint {
+            address: "slow.example.test:443".into(),
+            host: "slow.example.test".into(),
+            port: 443,
+            server_name: "slow.example.test".into(),
+            ca: None,
+            asset: None,
+            min_category: 1,
+            protocol: crate::probe::Protocol::Tls,
+        };
+        let start = Instant::now();
+        let timeout = Duration::from_millis(200);
+        let err = connect_with(&ep, start + timeout, timeout, |_, _| {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+        assert!(is_resolve_timeout(&err));
+        assert!(
+            start.elapsed() < Duration::from_millis(400),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        let text = err.to_string();
+        assert!(
+            text.contains("cannot resolve slow.example.test within "),
+            "{text}"
+        );
+        assert!(text.ends_with("or raise --timeout"), "{text}");
+    }
+
+    #[test]
+    fn a_lookup_that_timed_out_is_not_tried_again() {
+        let timed_out = Outcome::ResolveTimeout("x".into());
+        assert!(!worth_a_second_try(&timed_out));
+        assert!(worth_a_second_try(&Outcome::NoConnection("x".into())));
+        assert!(worth_a_second_try(&Outcome::NoReply));
+    }
+
+    #[test]
+    fn a_resolver_that_panics_is_not_a_timeout() {
+        let ep = Endpoint {
+            address: "a.example.test:443".into(),
+            host: "a.example.test".into(),
+            port: 443,
+            server_name: "a.example.test".into(),
+            ca: None,
+            asset: None,
+            min_category: 1,
+            protocol: crate::probe::Protocol::Tls,
+        };
+        let timeout = Duration::from_secs(5);
+        let err = connect_with(&ep, Instant::now() + timeout, timeout, |_, _| {
+            panic!("resolver bug")
+        })
+        .unwrap_err();
+        assert!(!is_resolve_timeout(&err), "{err}");
+        assert_ne!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(err.to_string().contains("; "), "{err}");
     }
 
     #[test]

@@ -195,7 +195,7 @@ pub fn probe_ssh(
     timeout: Duration,
 ) -> Result<SshReading, String> {
     let deadline = Instant::now() + timeout;
-    let sock = connect(ep, deadline).map_err(io_text)?;
+    let sock = connect(ep, deadline, timeout).map_err(io_text)?;
     let mut s = BufReader::new(Timed {
         sock,
         deadline,

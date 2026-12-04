@@ -22,7 +22,11 @@ pub struct Connection {
     pub a_to_b: Vec<u8>,
     pub b_to_a: Vec<u8>,
     pub gap: bool,
+    /// A direction was longer than `STREAM_CAP`.
     pub capped: bool,
+    /// The buffer budget refused a direction's buffer: the capture has more open
+    /// connections than the budget holds.
+    pub refused: bool,
     pub cut: bool,
 }
 
@@ -96,6 +100,8 @@ struct Dir {
     /// A cut segment stops the stream here.
     cut_end: Option<usize>,
     capped: bool,
+    /// The budget refused this direction's buffers.
+    refused: bool,
     /// Times the start moved to earlier data without a SYN.
     restarts: usize,
     /// Earlier data came after the last allowed restart and was not read.
@@ -144,7 +150,7 @@ impl Dir {
         if !self.main {
             if self.no_buffer || !budget.take(STREAM_CAP) {
                 self.no_buffer = true;
-                self.capped = true;
+                self.refused = true;
                 budget.drop_bytes(part.len());
                 return false;
             }
@@ -166,7 +172,7 @@ impl Dir {
     fn store_ahead(&mut self, budget: &mut Budget, off: usize, part: &[u8]) -> bool {
         if self.ahead.is_none() {
             if !budget.take(AHEAD_COST) {
-                self.capped = true;
+                self.refused = true;
                 budget.drop_bytes(part.len());
                 return false;
             }
@@ -265,6 +271,7 @@ impl Live {
         let [x, y] = &self.dirs;
         let c = &mut self.conn;
         c.capped = x.capped || y.capped;
+        c.refused = x.refused || y.refused;
         c.cut = x.cut_end.is_some() || y.cut_end.is_some();
         if !self.released {
             let gap = |d: &Dir, data: &[u8]| {
@@ -426,6 +433,7 @@ impl Flows {
                     b_to_a: Vec::new(),
                     gap: false,
                     capped: false,
+                    refused: false,
                     cut: false,
                 },
                 dirs: Default::default(),
@@ -747,7 +755,7 @@ mod tests {
         let up = tls_bytes(STREAM_CAP + 5000, 11);
         let (out, _) = run_all(chunks(client(0), server(), 0, &up, 1000));
         assert_eq!(out[0].a_to_b, &up[..STREAM_CAP]);
-        assert!(out[0].capped);
+        assert!(out[0].capped && !out[0].refused);
         assert!(!out[0].gap);
     }
 
@@ -821,8 +829,8 @@ mod tests {
         let (open, overflow) = flows.finish();
         assert_eq!(overflow.bytes_dropped, 7);
         assert_eq!(open[0].a_to_b.len(), 10);
-        assert!(!open[0].capped);
-        assert!(open[1].a_to_b.is_empty() && open[1].capped);
+        assert!(!open[0].capped && !open[0].refused);
+        assert!(open[1].a_to_b.is_empty() && open[1].refused && !open[1].capped);
     }
 
     #[test]
@@ -839,7 +847,7 @@ mod tests {
         );
         let (open, overflow) = flows.finish();
         assert_eq!(open[0].a_to_b, &up[..100]);
-        assert!(open[0].capped && !open[0].gap);
+        assert!(open[0].refused && !open[0].capped && !open[0].gap);
         assert_eq!(overflow.bytes_dropped, 100);
     }
 

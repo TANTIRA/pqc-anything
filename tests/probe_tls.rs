@@ -184,6 +184,85 @@ fn client_certificate_demand_is_reported() {
 }
 
 #[test]
+fn required_client_cert_is_demanded() {
+    let p = ec();
+    let opts = ServerOpts {
+        client_auth: true,
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519], &p, opts);
+    let err = probe_tls(&trusted(addr, &p), &Control::defaults(), T).unwrap_err();
+    assert_eq!(err, "not probed: the server demands a client certificate");
+}
+
+#[test]
+fn late_refusal_is_still_demanded() {
+    let p = ec();
+    let opts = ServerOpts {
+        client_auth: true,
+        refuse_after_ms: Some(300),
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519], &p, opts);
+    let start = Instant::now();
+    let err = probe_tls(&trusted(addr, &p), &Control::defaults(), T).unwrap_err();
+    assert_eq!(err, "not probed: the server demands a client certificate");
+    assert!(start.elapsed() >= Duration::from_millis(300));
+}
+
+#[test]
+fn optional_client_cert_costs_one_wait() {
+    let p = ec();
+    let opts = ServerOpts {
+        client_auth: true,
+        client_auth_optional: true,
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519MLKEM768, kx_group::X25519], &p, opts);
+    let timeout = Duration::from_millis(2000);
+    let start = Instant::now();
+    let r = probe_tls(&trusted(addr, &p), &Control::defaults(), timeout).unwrap();
+    let took = start.elapsed();
+    assert!(r.key_exchange.posture.is_some(), "{r:?}");
+    // Before the fix: one full timeout in each of about nine handshakes.
+    assert!(took < 2 * timeout, "{took:?}");
+}
+
+#[test]
+fn a_server_without_tickets_costs_one_wait_not_one_per_handshake() {
+    let p = ec();
+    let opts = ServerOpts {
+        client_auth: true,
+        client_auth_optional: true,
+        no_tickets: true,
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519MLKEM768, kx_group::X25519], &p, opts);
+    let timeout = Duration::from_millis(1000);
+    let start = Instant::now();
+    let r = probe_tls(&trusted(addr, &p), &Control::defaults(), timeout).unwrap();
+    let took = start.elapsed();
+    assert!(r.key_exchange.posture.is_some(), "{r:?}");
+    // With the memory: one wait of about 1 s. Without it: one wait in each of about seven
+    // handshakes.
+    assert!(took < 3 * timeout, "{took:?}");
+}
+
+#[test]
+fn a_refusal_alert_that_arrives_in_two_pieces_is_still_demanded() {
+    let p = ec();
+    let opts = ServerOpts {
+        client_auth: true,
+        refuse_after_ms: Some(0),
+        split_refusal: true,
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519], &p, opts);
+    let err = probe_tls(&trusted(addr, &p), &Control::defaults(), T).unwrap_err();
+    assert_eq!(err, "not probed: the server demands a client certificate");
+}
+
+#[test]
 fn a_silent_server_is_no_reply() {
     let p = ec();
     let start = Instant::now();
