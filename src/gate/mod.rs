@@ -106,6 +106,7 @@ fn reason(code: Code, text: impl Into<String>, paths: Vec<String>) -> Reason {
         text: text.into(),
         paths,
         lowers: false,
+        lines: vec![],
     }
 }
 

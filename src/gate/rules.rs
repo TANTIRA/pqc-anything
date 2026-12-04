@@ -71,6 +71,10 @@ pub struct Reason {
     /// An A12 reason that lowers a recorded posture: called out first.
     #[serde(skip)]
     pub lowers: bool,
+    /// The lines of a reason of more than one line, which `text` joins with `\n`. The text
+    /// output prints each apart; it never splits `text`, because a path may hold a newline.
+    #[serde(skip)]
+    pub lines: Vec<String>,
 }
 
 pub struct Facts<'a> {
@@ -171,6 +175,16 @@ fn reason(code: Code, text: impl Into<String>, paths: Vec<String>) -> Reason {
         text: text.into(),
         paths,
         lowers: false,
+        lines: vec![],
+    }
+}
+
+/// A reason of one or more lines.
+fn reason_of_lines(code: Code, lines: Vec<String>, paths: Vec<String>) -> Reason {
+    let text = lines.join("\n");
+    Reason {
+        lines: if lines.len() > 1 { lines } else { vec![] },
+        ..reason(code, text, paths)
     }
 }
 
@@ -526,7 +540,7 @@ fn a2(f: &Facts, ps: &Pairs) -> (Vec<Reason>, Vec<Reason>) {
             lines.extend(reclassified(f, b, h));
         }
         if !lines.is_empty() {
-            let r = reason(Code::A2, lines.join("\n"), paths(p));
+            let r = reason_of_lines(Code::A2, lines, paths(p));
             if is_moved { &mut moved } else { &mut other }.push(r);
         }
     }
@@ -560,21 +574,26 @@ fn a4(f: &Facts, ps: &Pairs) -> Vec<Reason> {
         };
         let text = match (p.state, p.base.as_ref(), p.head.as_ref()) {
             (State::New, _, Some(h)) if h.capability != Some(CapabilityValue::PqOn) => {
-                format!("new capability {} at {}: {}", h.matched, at(h), value(h))
+                vec![format!(
+                    "new capability {} at {}: {}",
+                    h.matched,
+                    at(h),
+                    value(h)
+                )]
             }
             (State::New, _, Some(h))
                 if all.iter().any(|o| {
                     o.id != h.id && (o.path == h.path || (o.asset.is_some() && o.asset == h.asset))
                 }) =>
             {
-                format!(
+                vec![format!(
                     "new capability {} at {} in a file or asset that already holds one",
                     h.matched,
                     at(h)
-                )
+                )]
             }
             (State::Lowered | State::Other, Some(b), Some(h)) => {
-                let mut t = format!(
+                let mut t = vec![format!(
                     "capability {} at {} {}: {} → {}",
                     h.matched,
                     at(h),
@@ -585,20 +604,22 @@ fn a4(f: &Facts, ps: &Pairs) -> Vec<Reason> {
                     },
                     value(b),
                     value(h)
-                );
+                )];
                 if b.capability_source != h.capability_source {
-                    t.push_str(&format!(
-                        "\nread from {} → {}",
+                    t.push(format!(
+                        "read from {} → {}",
                         opt(b.capability_source.as_ref()),
                         opt(h.capability_source.as_ref())
                     ));
                 }
                 t
             }
-            (State::Gone, Some(b), _) => format!("capability {} removed: {}", b.matched, at(b)),
+            (State::Gone, Some(b), _) => {
+                vec![format!("capability {} removed: {}", b.matched, at(b))]
+            }
             _ => continue,
         };
-        out.push(reason(Code::A4, text, vec![k.path.clone()]));
+        out.push(reason_of_lines(Code::A4, text, vec![k.path.clone()]));
     }
     out
 }
@@ -644,13 +665,18 @@ fn a6(ps: &Pairs) -> Vec<Reason> {
         .filter_map(|p| added(p))
         .filter(|h| tier5(h) && product(h))
         .map(|h| {
-            let mut text = format!("new {} use of tier 5 in a product path: {}", alg(h), at(h));
+            let mut text = vec![format!(
+                "new {} use of tier 5 in a product path: {}",
+                alg(h),
+                at(h)
+            )];
             if h.primitive == Primitive::SymmetricCipher {
-                text.push_str(
-                    "\nkey under 256 bits; tier 5 only because no `persisted` asset contains this path",
+                text.push(
+                    "key under 256 bits; tier 5 only because no `persisted` asset contains this path"
+                        .to_string(),
                 );
             }
-            reason(Code::A6, text, vec![h.path.clone()])
+            reason_of_lines(Code::A6, text, vec![h.path.clone()])
         })
         .collect()
 }
@@ -1146,6 +1172,7 @@ mod tests {
             text: format!("{code:?} at {path}"),
             paths: vec![path.into()],
             lowers: false,
+            lines: vec![],
         }
     }
     fn unread(what: &str, path: &str) -> NotAssessed {
@@ -1886,6 +1913,45 @@ mod tests {
             }
         }
         assert_eq!(judged, 27);
+    }
+
+    /// The text output of the A2 reason of a use whose algorithm and key size both change.
+    fn a2_text(path: &str) -> Vec<String> {
+        let mut p = changed(path);
+        p.head.as_mut().unwrap().algorithm = Some("DH".into());
+        let d = case().with(vec![p]).changing(path).run();
+        let mut s = String::new();
+        crate::report::text::reason_lines(&mut s, &d.reasons);
+        let lines: Vec<String> = s.lines().map(str::to_string).collect();
+        let at = lines.iter().position(|l| l.starts_with("  A2 ")).unwrap();
+        // The A2 block runs to the next reason.
+        let end = lines[at + 1..]
+            .iter()
+            .position(|l| !l.starts_with("   "))
+            .map_or(lines.len(), |n| at + 1 + n);
+        lines[at..end].to_vec()
+    }
+
+    #[test]
+    fn a_reason_of_several_lines_prints_each_line_apart() {
+        let got = a2_text("api/a.go");
+        assert_eq!(got.len(), 4, "{got:#?}");
+        assert!(
+            got[0].starts_with("  A2 RSA use changed at api/a.go"),
+            "{got:#?}"
+        );
+        assert_eq!(got[1], "     algorithm RSA → DH", "{got:#?}");
+        assert_eq!(got[2], "     key size 2048 → 4096", "{got:#?}");
+        assert_eq!(got[3], "    api/a.go", "{got:#?}");
+
+        // A newline inside a path stays escaped on its line: it never starts a line of its own.
+        let got = a2_text("api/a\nb.go");
+        assert_eq!(got.len(), 4, "{got:#?}");
+        assert!(
+            got[0].starts_with("  A2 RSA use changed at api/a\\u{a}b.go"),
+            "{got:#?}"
+        );
+        assert_eq!(got[3], "    api/a\\u{a}b.go", "{got:#?}");
     }
 
     #[test]

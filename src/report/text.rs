@@ -386,10 +386,16 @@ fn sha12(sha: &str) -> String {
     }
 }
 
-/// `  <code> <text>` for each reason, then its paths. Everything from the tree is escaped.
-fn reason_lines(s: &mut String, reasons: &[crate::gate::rules::Reason]) {
+/// `  <code> <text>` for each reason, each further line of a reason indented under its text,
+/// then its paths. Everything from the tree is escaped.
+pub(crate) fn reason_lines(s: &mut String, reasons: &[crate::gate::rules::Reason]) {
     for r in reasons {
-        let _ = writeln!(s, "  {} {}", word(&r.code), escape(&r.text));
+        let code = word(&r.code);
+        let (first, more) = r.lines.split_first().unwrap_or((&r.text, &[]));
+        let _ = writeln!(s, "  {code} {}", escape(first));
+        for l in more {
+            let _ = writeln!(s, "{:w$}{}", "", escape(l), w = code.len() + 3);
+        }
         for p in &r.paths {
             let _ = writeln!(s, "    {}", escape(p));
         }
