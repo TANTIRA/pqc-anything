@@ -1,5 +1,6 @@
 //! What a witness read on the head, and the runner that starts it.
 
+pub mod file;
 pub mod process;
 pub mod server;
 
@@ -43,11 +44,8 @@ pub fn run_witness(asset: &Asset, w: &Witness, control: &Control, env: &Env) -> 
     let once = || match w.kind {
         WitnessKind::Handshake => handshake(w, control, min_category, env),
         WitnessKind::Client => client(w, control, min_category, env),
-        // A configured witness that cannot run is an error, never a silent pass.
-        _ => Err(format!(
-            "the {} witness is not built yet",
-            format!("{:?}", w.kind).to_lowercase()
-        )),
+        WitnessKind::File => file_witness(w, control, min_category, env),
+        WitnessKind::Command => command_witness(w, env),
     };
     match once().or_else(|_| once()) {
         Ok((readings, notes)) => WitnessResult::Read {
@@ -178,6 +176,67 @@ fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result
         notes.extend(n.into_iter().map(|n| format!("{name}: {n}")));
     }
     Ok((readings, notes))
+}
+
+/// Runs `start` to its end. Only exit 0 is `Ok`; a time limit or a signal is never a reading.
+fn run_script(w: &Witness, env: &Env) -> Result<Option<i32>, String> {
+    process::check_script(env, &w.start)?;
+    let limit = Duration::from_secs(w.timeout_seconds.unwrap_or(DEFAULT_WITNESS_TIMEOUT));
+    let status = process::run_to_end(process::command(env, &w.start, &[]), limit)
+        .map_err(|e| format!("{}: {e}", w.start))?;
+    match status.code() {
+        Some(0) => Ok(None),
+        Some(code) => Ok(Some(code)),
+        None => Err(format!("{}: killed by a signal ({status})", w.start)),
+    }
+}
+
+/// Decision 11: run the build to its end, then read the certificate it produced (decision 13).
+fn file_witness(
+    w: &Witness,
+    control: &Control,
+    min_category: u8,
+    env: &Env,
+) -> Result<Readings, String> {
+    let Some(rel) = &w.file else {
+        return Err("a file witness needs `file`".to_string());
+    };
+    // A build that fails produced nothing it vouches for: the witness did not run (E4).
+    if let Some(code) = run_script(w, env)? {
+        return Err(format!("{}: exited with code {code}", w.start));
+    }
+    let sig = Dimension::Signature;
+    let (posture, notes) = match process::inside(env, rel) {
+        Ok(path) => {
+            let cert = file::read_capped(&path, rel)?;
+            let issuer = match &w.ca {
+                Some(ca) => Some(file::read_capped(&process::inside(env, ca)?, ca)?),
+                None => None,
+            };
+            file::read_certificate(&cert, issuer.as_deref(), control, min_category)
+        }
+        Err(_) if file::absent(env, rel) => (
+            Posture::Classical,
+            vec![format!("the build did not produce {rel}")],
+        ),
+        Err(e) => return Err(e),
+    };
+    Ok((BTreeMap::from([(sig, posture)]), notes))
+}
+
+/// Decision 11: the exit code is the whole observation, for the one dimension it names.
+fn command_witness(w: &Witness, env: &Env) -> Result<Readings, String> {
+    let Some(dim) = w.dimension.clone().filter(|d| witness_covers(w, d.clone())) else {
+        return Err("a command witness needs `dimension`".to_string());
+    };
+    let (posture, notes) = match run_script(w, env)? {
+        None => (Posture::PqPreferred, Vec::new()),
+        Some(code) => (
+            Posture::Classical,
+            vec![format!("{}: exited with code {code}", w.start)],
+        ),
+    };
+    Ok((BTreeMap::from([(dim, posture)]), notes))
 }
 
 /// Polls every 100 ms until `address` accepts a TCP connection or `limit` passes.
