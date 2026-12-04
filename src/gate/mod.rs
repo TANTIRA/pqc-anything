@@ -197,7 +197,9 @@ fn judge_approval(
     let Some(name) = approvers.iter().find(|a| a.eq_ignore_ascii_case(name)) else {
         return Err(format!("{name} is not an approver in {side}"));
     };
-    if !(4..=40).contains(&commit.len()) || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+    // A SHA-1 id or an abbreviation of up to 40 digits, or a full SHA-256 id of 64.
+    let len_ok = (4..=40).contains(&commit.len()) || commit.len() == 64;
+    if !len_ok || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!("{commit} is not a commit id"));
     }
     let sha = change::resolve(repo, commit)?;

@@ -305,7 +305,9 @@ follows:
   --locked`. So the binary comes from the base
   commit, never from the change.
 - It reads the approving reviews with `gh api --paginate
-  repos/<repo>/pulls/<n>/reviews`. Only this step gets the token. It keeps
+  repos/<repo>/pulls/<n>/reviews`. Only this step has the token in its
+  environment. The checkout steps also receive it, through the default
+  `token` input of `actions/checkout`. It keeps
   each review with state `APPROVED` whose `commit_id` is the head commit of
   the pull request, and turns it into `--approved-by <login>@<commit_id>`.
 - Last, in `repo/`, it runs `gate --base "$BASE" --head HEAD` with those
@@ -316,13 +318,30 @@ follows:
 - The nightly job checks out `main`, builds it, and runs `gate --base HEAD`,
   so the witnesses check the recorded postures every night.
 
-A reviewer approves the last commit of the change. A new commit needs a new
-approval.
+A reviewer approves the last commit of the change. An approval is tied to
+the head commit of the pull request, so a new commit voids every earlier
+approval. A submitted review does not start a `pull_request_target` run. After
+the approval, re-run the `pqc-gate` job: the re-run reads the reviews again.
+
+A `handshake` or `command` witness runs code from the pull request inside
+this job. That code runs on the same machine as the gate. On a
+GitHub-hosted runner it can read the job's token (read access to the
+contents and pull requests of this repository) from the runner, and it can
+reach the network. It can also write to the Actions cache of `main`, which
+matters as soon as any workflow restores a cache. The workflow has no
+secrets. A repository with witnesses should accept that, or run its
+witnesses somewhere else.
 
 The job judges nothing unless the branch rules for `main` make it count. Set
 these rules:
 
-- Require the status check `pqc-gate` to pass before merging.
+- Require the `pqc-gate` check to pass before merging. GitHub matches a
+  required status check by its name, and a pull request can add its own
+  workflow with a job named `pqc-gate`. So prefer a ruleset rule that
+  requires this workflow file, `.github/workflows/pqc-gate.yml` on `main`
+  ("Require workflows to pass before merging"), to a bare check name. It is
+  not yet confirmed on GitHub that this rule stops a job with the same name
+  from passing in place of the real one.
 - Require branches to be up to date before merging. The job judges the merge
   of the pull request with `main` as it was when the job ran. If `main`
   moves, the pull request must be updated and judged again.
@@ -607,6 +626,9 @@ The exit codes are:
 - A posture is protected from the moment it is recorded, not before.
 - `pcap` reads only what is in the capture. It cannot read encrypted
   handshakes, such as TLS 1.3 certificates and QUIC.
+- A `handshake` or `command` witness runs code from the pull request inside
+  the gate's CI job. On a GitHub-hosted runner that code can read the job's
+  read-only token. Accept that, or run the witnesses somewhere else.
 
 ## Not affiliated
 

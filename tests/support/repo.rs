@@ -18,6 +18,21 @@ impl Repo {
         repo
     }
 
+    /// An empty repository on branch `main` with SHA-256 object ids, or `None` when the
+    /// installed git cannot make one.
+    #[allow(dead_code)]
+    pub fn new_sha256() -> Option<Repo> {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = Command::new("git")
+            .args(["init", "-q", "-b", "main", "--object-format=sha256"])
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .is_ok_and(|s| s.success());
+        ok.then_some(Repo { dir })
+    }
+
     fn git(&self, args: &[&str]) -> String {
         let out = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])

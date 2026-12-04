@@ -125,8 +125,22 @@ fn keys(v: &Value) -> Vec<&str> {
     k
 }
 
-fn assert_pinned_and_secret_free(w: &Value, text: &str) {
-    for job in w["jobs"].as_mapping().unwrap().values() {
+/// The boundary of both gate workflows: pinned actions, no secrets, no `${{` in a script (author
+/// text would become shell code), the token in one step only, and no `env` or `permissions`
+/// above the steps except the workflow's read-only `permissions`.
+fn assert_boundary(w: &Value, text: &str) {
+    assert_eq!(keys(&w["permissions"]), ["contents", "pull-requests"]);
+    assert_eq!(w["permissions"]["contents"], "read");
+    assert_eq!(w["permissions"]["pull-requests"], "read");
+    assert!(w.get("env").is_none(), "workflow-level env");
+    assert!(!text.contains("secrets."), "a step reads a secret");
+    let mut token_steps = 0;
+    for (name, job) in w["jobs"].as_mapping().unwrap() {
+        assert!(job.get("env").is_none(), "job-level env in {name:?}");
+        assert!(
+            job.get("permissions").is_none(),
+            "job-level permissions in {name:?}"
+        );
         for s in job["steps"].as_sequence().unwrap() {
             if let Some(u) = s["uses"].as_str() {
                 let (_, r) = u.split_once('@').unwrap_or_else(|| panic!("{u}"));
@@ -135,13 +149,44 @@ fn assert_pinned_and_secret_free(w: &Value, text: &str) {
                     "{u}"
                 );
             }
+            if let Some(r) = s["run"].as_str() {
+                assert!(!r.contains("${{"), "an expression in a script: {r}");
+            }
+            if s["env"].get("GH_TOKEN").is_some() {
+                assert_eq!(s["name"], "reviews");
+                token_steps += 1;
+            }
         }
     }
-    assert!(!text.contains("secrets."), "a step reads a secret");
+    assert!(token_steps <= 1);
+    assert_eq!(
+        text.matches("GH_TOKEN").count(),
+        token_steps,
+        "GH_TOKEN outside the reviews step"
+    );
 }
+
+/// The steps of a pull request gate job, in order. Nothing from the change runs before the gate.
+const PR_STEPS: [&str; 6] = [
+    "checkout change",
+    "base",
+    "checkout base",
+    "build",
+    "reviews",
+    "gate",
+];
 
 /// Checks the steps of a pull request job up to the gate step, and returns the gate step's script.
 fn pr_steps_until_gate<'a>(s: &[&'a Value]) -> &'a str {
+    let names: Vec<&str> = s.iter().map(|x| x["name"].as_str().unwrap_or("")).collect();
+    assert_eq!(names, PR_STEPS);
+    for (i, x) in s.iter().enumerate() {
+        let checkout = x["uses"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("actions/checkout@"));
+        assert_eq!(checkout, i == 0 || i == 2, "step {i}");
+        assert_eq!(x.get("uses").is_some(), checkout, "step {i}");
+    }
     let checkouts: Vec<&Value> = s
         .iter()
         .copied()
@@ -214,6 +259,7 @@ fn pr_steps_until_gate<'a>(s: &[&'a Value]) -> &'a str {
     assert_eq!(gate["working-directory"], "repo");
     let g = gate["run"].as_str().unwrap();
     assert!(g.contains("set -o pipefail"), "{g}");
+    assert!(g.contains("set -f"), "{g}");
     assert!(
         g.contains("../tool/target/release/pqc-anything gate --base \"$BASE\" --head HEAD"),
         "{g}"
@@ -234,10 +280,7 @@ fn gate_job_is_out_of_reach_of_the_change() {
     assert_eq!(keys(&w["on"]), ["pull_request_target", "schedule"]);
     assert_eq!(w["on"]["pull_request_target"]["branches"][0], "main");
     assert_eq!(w["on"]["schedule"][0]["cron"], "17 3 * * *");
-    assert_eq!(keys(&w["permissions"]), ["contents", "pull-requests"]);
-    assert_eq!(w["permissions"]["contents"], "read");
-    assert_eq!(w["permissions"]["pull-requests"], "read");
-    assert_pinned_and_secret_free(&w, &text);
+    assert_boundary(&w, &text);
 
     let s = job_steps(&w, "gate");
     assert_eq!(
@@ -249,6 +292,7 @@ fn gate_job_is_out_of_reach_of_the_change() {
     assert!(!g.contains("status"), "{g}");
 
     let n = job_steps(&w, "nightly");
+    assert_eq!(n.len(), 3);
     assert_eq!(
         w["jobs"]["nightly"]["if"],
         "github.event_name == 'schedule'"
@@ -269,7 +313,7 @@ fn gate_job_is_out_of_reach_of_the_change() {
 }
 
 #[test]
-fn preview_is_advisory_and_fails_only_on_error() {
+fn preview_is_advisory_and_fails_only_on_an_error() {
     let text = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/.github/workflows/pqc-gate-preview.yml"
@@ -277,8 +321,7 @@ fn preview_is_advisory_and_fails_only_on_error() {
     .unwrap();
     let w = load("pqc-gate-preview.yml");
     assert_eq!(keys(&w["on"]), ["pull_request"]);
-    assert_eq!(keys(&w["permissions"]), ["contents", "pull-requests"]);
-    assert_pinned_and_secret_free(&w, &text);
+    assert_boundary(&w, &text);
     let jobs = w["jobs"].as_mapping().unwrap();
     assert_eq!(jobs.len(), 1);
     let job = jobs.values().next().unwrap();
@@ -286,9 +329,9 @@ fn preview_is_advisory_and_fails_only_on_error() {
 
     let s: Vec<&Value> = job["steps"].as_sequence().unwrap().iter().collect();
     let g = pr_steps_until_gate(&s);
-    // Exit 1 (deny) and 2 (ask) leave the job green; only 3 (error) fails it.
+    // Exit 1 (deny) and 2 (ask) leave the job green; 3 (error) and any crash (101, 127, 137) fail it.
     assert!(g.contains("|| status=$?"), "{g}");
-    assert!(g.contains(r#"[ "$status" -ne 3 ]"#), "{g}");
+    assert_eq!(g.trim_end().lines().last(), Some(r#"[ "$status" -le 2 ]"#));
 
     // The same steps as the authoritative job, up to the gate step.
     let main = load("pqc-gate.yml");

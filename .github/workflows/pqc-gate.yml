@@ -18,7 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # The change: GitHub's merge of the pull request into main. No code from it runs.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: checkout change
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/pull/${{ github.event.pull_request.number }}/merge
           fetch-depth: 0
@@ -28,7 +29,8 @@ jobs:
         working-directory: repo
         run: echo "BASE=$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
       # The tool: built from the base commit, never from the change.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: checkout base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BASE }}
           persist-credentials: false

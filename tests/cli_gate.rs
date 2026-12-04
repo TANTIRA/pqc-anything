@@ -406,3 +406,31 @@ fn outside_a_repository_gate_and_check_are_exit_3() {
         );
     }
 }
+
+#[test]
+fn an_approval_with_a_sha256_commit_id_counts() {
+    let Some(r) = Repo::new_sha256() else {
+        eprintln!("skipped: the installed git cannot make a SHA-256 repository");
+        return;
+    };
+    r.write("README.md", "hello\n");
+    r.write(".pqc-anything/config.yaml", "approvers: [alice]\n");
+    let base = r.commit("base");
+    r.write("sum.go", GO_MD5);
+    let head = r.commit("md5");
+    assert_eq!(head.len(), 64, "{head}");
+    let o = r.gate(&["gate", "--base", &base]);
+    assert_eq!(code(&o), 2, "{}", out(&o));
+
+    let arg = format!("alice@{head}");
+    let o = r.gate(&["gate", "--base", &base, "--approved-by", &arg]);
+    assert_eq!(code(&o), 0, "{}", out(&o));
+    assert!(out(&o).contains("\napproved by\n  alice@"), "{}", out(&o));
+
+    // 65 hex digits, or 64 with one that is not hex: not a commit id, and the verdict stays.
+    for bad in [format!("alice@{head}0"), format!("alice@{}g", &head[..63])] {
+        let o = r.gate(&["gate", "--base", &base, "--approved-by", &bad]);
+        assert_eq!(code(&o), 2, "{bad}: {}", out(&o));
+        assert!(out(&o).contains("is not a commit id"), "{bad}: {}", out(&o));
+    }
+}
