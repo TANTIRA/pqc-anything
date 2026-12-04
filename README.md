@@ -687,7 +687,10 @@ This workflow scans the repository on every push to `main` and on every pull
 request, and uploads the result to GitHub code scanning. Save it as
 `.github/workflows/code-scanning.yml`. Replace the `uses:` pins with current
 full commit SHAs of the actions, and build or install `pqc-anything` as your
-project needs. The workflow in this repository builds it from source.
+project needs. The workflow in this repository builds it from source. It
+keeps its SARIF file as a build artifact and does not upload it: this
+repository's rule files and tests name every algorithm, so its own alerts
+are not findings.
 
 ```yaml
 on:

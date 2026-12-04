@@ -34,8 +34,8 @@ fn triggers_and_permissions() {
     assert!(on.get("pull_request").is_some());
     assert!(on.get("workflow_dispatch").is_some());
     assert_eq!(w["permissions"]["contents"], "read");
-    assert_eq!(w["permissions"]["security-events"], "write");
-    assert_eq!(w["permissions"].as_mapping().unwrap().len(), 2);
+    // No `security-events`: this repository keeps its own SARIF as an artifact (see the workflow).
+    assert_eq!(w["permissions"].as_mapping().unwrap().len(), 1);
     assert_eq!(w["jobs"]["scan"]["runs-on"], "ubuntu-latest");
 }
 
@@ -55,7 +55,7 @@ fn every_action_is_pinned_by_full_sha() {
 }
 
 #[test]
-fn builds_scans_and_uploads_in_order() {
+fn builds_scans_and_keeps_the_sarif_in_order() {
     let w = workflow();
     let s = steps(&w);
     let pos = |f: &dyn Fn(&Value) -> bool| s.iter().position(|x| f(x)).unwrap();
@@ -77,7 +77,7 @@ fn builds_scans_and_uploads_in_order() {
     let upload = pos(&|x| {
         x["uses"]
             .as_str()
-            .is_some_and(|u| u.starts_with("github/codeql-action/upload-sarif@"))
+            .is_some_and(|u| u.starts_with("actions/upload-artifact@"))
     });
     assert!(checkout < build && build < scan && scan < upload);
 
@@ -89,13 +89,18 @@ fn builds_scans_and_uploads_in_order() {
         "{cmd}"
     );
 
-    let with = &s[upload]["with"];
-    assert_eq!(with["sarif_file"], "${{ runner.temp }}/pqc-anything.sarif");
-    assert_eq!(with["category"], "pqc-anything");
-    // A fork pull request has a read-only token, so the upload would fail there.
     assert_eq!(
-        s[upload]["if"],
-        "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+        s[upload]["with"]["path"],
+        "${{ runner.temp }}/pqc-anything.sarif"
+    );
+    // The alerts of this repository are its own vocabulary, so nothing uploads to code scanning.
+    assert!(
+        !std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/.github/workflows/code-scanning.yml"
+        ))
+        .unwrap()
+        .contains("upload-sarif@")
     );
 }
 
