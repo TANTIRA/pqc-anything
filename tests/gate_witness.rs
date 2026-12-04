@@ -293,3 +293,34 @@ fn unrecorded_posture_gets_notice_then_nightly_ask() {
     assert!(codes(&v).contains(&"A14"), "{v:#}");
     assert_eq!((code, &v["verdict"]), (2, &Value::from("ask")), "{v:#}");
 }
+
+#[test]
+fn an_unrecorded_posture_can_drop_back_to_the_record() {
+    // The protected script picks the client's groups from a switch file outside the asset, so
+    // the change lowers the posture without touching the script or any scanned crypto. Nothing
+    // records `pq-preferred`.
+    let cfg = config(CLIENT);
+    let script = format!(
+        "if [ \"$(cat mode)\" = pq ]; then g=X25519MLKEM768,X25519; else g=X25519; fi\nexec '{}' connect --groups \"$g\"\n",
+        tls_peer().display()
+    );
+    let (r, base) = adopted(&cfg, &script, &[("mode", "pq\n")]);
+    let (_, v) = judge(&r, &base, &[]);
+    assert_eq!(
+        reading(&v, "app", "key_exchange"),
+        Some("pq-preferred"),
+        "{v:#}"
+    );
+    r.write("mode", "classical\n");
+    r.commit("lower the client to classical");
+
+    // The out-of-scope case of docs/review/cheat-the-gate.md: no D2, and the verdict is allow.
+    let (code, v) = judge(&r, &base, &[]);
+    assert_eq!(
+        reading(&v, "app", "key_exchange"),
+        Some("classical"),
+        "{v:#}"
+    );
+    assert!(!codes(&v).contains(&"D2"), "{v:#}");
+    assert_eq!((code, &v["verdict"]), (0, &Value::from("allow")), "{v:#}");
+}
