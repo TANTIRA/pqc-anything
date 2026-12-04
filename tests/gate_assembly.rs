@@ -5,8 +5,8 @@ mod support;
 
 use pqc_anything::gate::rules::{Code, Verdict};
 use pqc_anything::gate::{Options, Report, gate, gate_with};
-use pqc_anything::witness::{WitnessResult, run_witness};
-use support::repo::Repo;
+use pqc_anything::witness::WitnessResult;
+use support::repo::{Repo, exit_0_witness};
 
 const GO_RSA: &str = "package main\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, 2048)\n}\n";
 const GO_MD5: &str =
@@ -24,6 +24,11 @@ fn opts(r: &Repo, base: &str, head: Option<&str>, approvals: &[&str]) -> Options
         approvals: approvals.iter().map(|s| s.to_string()).collect(),
         witnesses: true,
     }
+}
+
+/// `gate` with a stub witness that reads what the `exit 0` script reads.
+fn stubbed(o: &Options) -> Report {
+    gate_with(o, &exit_0_witness)
 }
 
 fn codes(r: &Report) -> Vec<Code> {
@@ -135,6 +140,7 @@ fn an_invalid_control_file_is_error_e3() {
     assert_eq!(codes(&rep), vec![Code::E3]);
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn the_nightly_run_has_no_pairs_and_runs_witnesses_even_when_touched() {
     let (r, base) = adopted(&config("alice", "witnesses: touched\n"));
@@ -177,13 +183,13 @@ fn an_approval_binds_to_the_second_parent_of_a_merge_and_not_to_the_merge() {
     let tip = r.commit("md5");
     let merge = r.merge_no_ff("main", "feature");
 
-    let rep = gate(&opts(&r, &base, Some(&merge), &[&format!("alice@{tip}")]));
+    let rep = stubbed(&opts(&r, &base, Some(&merge), &[&format!("alice@{tip}")]));
     verdict(&rep, Verdict::Allow);
     assert_eq!(rep.last_commit, tip);
     assert_eq!(rep.approved_by.len(), 1);
     assert_eq!(rep.approved_by[0].name, "alice");
 
-    let rep = gate(&opts(&r, &base, Some(&merge), &[&format!("alice@{merge}")]));
+    let rep = stubbed(&opts(&r, &base, Some(&merge), &[&format!("alice@{merge}")]));
     verdict(&rep, Verdict::Ask);
     assert!(rep.approved_by.is_empty());
     assert_eq!(rep.approvals_ignored.len(), 1);
@@ -201,7 +207,7 @@ fn an_approval_bound_to_an_older_commit_of_the_branch_is_ignored() {
     let first = r.commit("md5");
     r.write("README.md", "more\n");
     r.commit("docs");
-    let rep = gate(&opts(&r, &base, None, &[&format!("alice@{first}")]));
+    let rep = stubbed(&opts(&r, &base, None, &[&format!("alice@{first}")]));
     verdict(&rep, Verdict::Ask);
     assert!(rep.approved_by.is_empty());
     let (given, why) = &rep.approvals_ignored[0];
@@ -214,7 +220,7 @@ fn an_approval_by_a_ref_name_is_ignored() {
     let (r, base) = adopted(&config("alice", ""));
     r.write("sum.go", GO_MD5);
     r.commit("md5");
-    let rep = gate(&opts(&r, &base, None, &["alice@HEAD", "alice", "alice@"]));
+    let rep = stubbed(&opts(&r, &base, None, &["alice@HEAD", "alice", "alice@"]));
     verdict(&rep, Verdict::Ask);
     assert_eq!(
         rep.approvals_ignored.len(),
@@ -229,7 +235,7 @@ fn an_approval_never_turns_deny_into_allow() {
     let (r, base) = adopted(&config("alice", ""));
     r.write("main.go", GO_RSA);
     let head = r.commit("rsa");
-    let rep = gate(&opts(&r, &base, None, &[&format!("alice@{head}")]));
+    let rep = stubbed(&opts(&r, &base, None, &[&format!("alice@{head}")]));
     verdict(&rep, Verdict::Deny);
     assert_eq!(
         rep.approved_by.len(),
@@ -244,7 +250,7 @@ fn a_change_that_adds_its_own_approver_cannot_approve_itself() {
     r.write(".pqc-anything/config.yaml", &config("bob, mallory", ""));
     r.write("sum.go", GO_MD5);
     let head = r.commit("md5 and a new approver");
-    let rep = gate(&opts(&r, &base, None, &[&format!("mallory@{head}")]));
+    let rep = stubbed(&opts(&r, &base, None, &[&format!("mallory@{head}")]));
     verdict(&rep, Verdict::Ask);
     assert!(!rep.bootstrap);
     assert!(rep.approved_by.is_empty());
@@ -255,7 +261,7 @@ fn a_change_that_adds_its_own_approver_cannot_approve_itself() {
     );
     assert!(codes(&rep).contains(&Code::A12));
     // A base approver can still approve it.
-    let rep = gate(&opts(&r, &base, None, &[&format!("bob@{head}")]));
+    let rep = stubbed(&opts(&r, &base, None, &[&format!("bob@{head}")]));
     verdict(&rep, Verdict::Allow);
 }
 
@@ -290,6 +296,7 @@ fn removing_a_protected_glob_and_editing_its_file_still_asks() {
     );
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn an_edited_witness_script_runs_only_once_approved_and_must_still_meet_the_expectation() {
     let (r, base) = adopted(&config("alice", ""));
@@ -317,7 +324,7 @@ fn an_edited_control_file_gives_a12_and_the_verdict_under_the_base_config() {
     let (r, base) = adopted(&(config("alice", "") + raised));
     r.write(".pqc-anything/config.yaml", &config("alice", ""));
     r.commit("lower the expectation");
-    let rep = gate(&opts(&r, &base, None, &[]));
+    let rep = stubbed(&opts(&r, &base, None, &[]));
     verdict(&rep, Verdict::Ask);
     let a12: Vec<_> = rep.reasons.iter().filter(|x| x.code == Code::A12).collect();
     assert!(
@@ -380,6 +387,42 @@ fn a_panic_inside_a_witness_is_error_e4_not_a_crash() {
     assert!(codes(&rep).contains(&Code::E4), "{:?}", rep.reasons);
 }
 
+/// Decision 3 of Plan 8, through `gate`: a link in the head, which Windows cannot export, does not
+/// hide where witnesses run.
+#[cfg(windows)]
+#[test]
+fn on_windows_a_witness_is_e4_that_says_where_witnesses_run() {
+    let (r, base) = adopted(&config("alice", ""));
+    r.write("store/data.txt", "x\n");
+    // The link is made in the index, so the test needs no right to make links on Windows.
+    r.write("link", "store/data.txt");
+    let blob = r.git(&["hash-object", "-w", "link"]);
+    r.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{blob},link"),
+    ]);
+    r.git(&["add", "store/data.txt"]);
+    r.git(&["commit", "-q", "-m", "data and a link"]);
+    r.git(&["reset", "-q", "--hard"]);
+    let rep = gate(&opts(&r, &base, None, &[]));
+    verdict(&rep, Verdict::Error);
+    let e4: Vec<&str> = (rep.reasons.iter())
+        .filter(|x| x.code == Code::E4)
+        .map(|x| x.text.as_str())
+        .collect();
+    assert_eq!(
+        e4,
+        [format!(
+            "the witness of asset store failed: {}",
+            pqc_anything::witness::NOT_ON_WINDOWS
+        )],
+        "{rep:#?}"
+    );
+}
+
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn a_witness_runs_on_an_exported_head_and_leaves_the_repository_alone() {
     let (r, base) = adopted(&config("alice", ""));
@@ -389,7 +432,7 @@ fn a_witness_runs_on_an_exported_head_and_leaves_the_repository_alone() {
     let rep = gate_with(&opts(&r, &base, None, &[]), &|a, w, c, env| {
         *seen.lock().unwrap() = Some(env.tree.clone());
         assert!(env.tree.join("store/data.txt").is_file());
-        run_witness(a, w, c, env)
+        pqc_anything::witness::run_witness(a, w, c, env)
     });
     let tree = seen.lock().unwrap().clone().unwrap();
     assert!(!tree.starts_with(r.dir.path()));
@@ -478,7 +521,7 @@ fn approver_names_ignore_case_and_a_repeated_approval_counts_once() {
     let (r, base) = adopted(&config("Alice", ""));
     r.write("sum.go", GO_MD5);
     let tip = r.commit("md5");
-    let rep = gate(&opts(
+    let rep = stubbed(&opts(
         &r,
         &base,
         None,
@@ -489,6 +532,7 @@ fn approver_names_ignore_case_and_a_repeated_approval_counts_once() {
     assert_eq!(rep.approved_by[0].name, "Alice", "as written in the config");
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn witnesses_touched_in_the_head_only_does_not_skip_witnesses() {
     let (r, base) = adopted(&config("alice", ""));

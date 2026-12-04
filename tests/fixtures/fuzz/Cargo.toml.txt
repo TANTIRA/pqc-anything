@@ -1,0 +1,69 @@
+[package]
+name = "pqc-anything"
+version = "0.1.0"
+edition = "2024"
+autoexamples = false
+license = "Apache-2.0"
+description = "Referee for post-quantum cryptography migrations: scan, probe and gate, as a CLI and an MCP server"
+repository = "https://github.com/TANTIRA/pqc-anything"
+homepage = "https://pqc.anterodaemon.com"
+readme = "README.md"
+keywords = ["post-quantum", "cryptography", "pqc", "mcp", "tls"]
+categories = ["command-line-utilities", "cryptography", "development-tools"]
+# tree-sitter 0.27 declares 1.90; the code also uses let chains (1.88) and edition 2024 (1.85).
+rust-version = "1.90"
+# No tests/ and no assets/: the crate stays small and ships no test fixture.
+# A leading `/` anchors a pattern at the root; `README.md` alone would match tests/**/README.md.
+include = [
+  "/src/**",
+  "/data/**",
+  "/examples/tls_peer.rs",
+  "/Cargo.toml",
+  "/Cargo.lock",
+  "/LICENSE",
+  "/README.md",
+  "/CHANGELOG.md",
+]
+
+[features]
+# Builds the TLS peer that the gate tests run. The dev-dependency below turns it on for
+# `cargo test` only, so `cargo build` and `cargo install` never see the binary.
+test-peer = []
+
+[[bin]]
+name = "tls_peer"
+path = "examples/tls_peer.rs"
+required-features = ["test-peer"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
+serde_yaml_ng = "0.10"
+anyhow = "1"
+walkdir = "2"
+globset = "0.4"
+tree-sitter = "0.27"
+tree-sitter-go = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-javascript = "0.25"
+tree-sitter-typescript = "0.23"
+tree-sitter-rust = "0.24"
+tree-sitter-java = "0.23"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-c-sharp = "0.24"
+x509-parser = "0.18"
+toml = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+pqc-anything = { path = ".", features = ["test-peer"] }
+jsonschema = { version = "0.64.1", default-features = false }

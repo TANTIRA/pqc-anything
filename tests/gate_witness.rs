@@ -3,6 +3,8 @@
 //! binary. The witness scripts start `examples/tls_peer`, which listens on a loopback port that
 //! the witness picks itself. Certificates are made in memory with rcgen and only the public
 //! certificate is committed: no private key is written anywhere.
+//! Unix only: witnesses do not run on Windows (decision 3 of Plan 8).
+#![cfg(unix)]
 
 mod support;
 

@@ -123,7 +123,7 @@ fn already_offers_pqc(f: &Finding) -> Result<bool, String> {
     match f.capability {
         Some(CapabilityValue::PqOn | CapabilityValue::PqAvailable) => Ok(true),
         Some(CapabilityValue::ClassicalOnly) => Ok(false),
-        _ => Err("the list holds a name the tool cannot read: edit it by hand".to_string()),
+        _ => Err("the list holds a name the tool cannot read; edit it by hand".to_string()),
     }
 }
 
@@ -136,7 +136,7 @@ fn pick(
 ) -> Result<(&'static str, &'static str), String> {
     let Some((written, ont_name)) = group_for(c, cx.ont, cx.min_category) else {
         return Err(format!(
-            "no post-quantum group this codemod can add reaches the minimum category {}",
+            "no post-quantum group this codemod can add reaches the minimum category {}; edit the list by hand",
             cx.min_category
         ));
     };
@@ -145,7 +145,7 @@ fn pick(
         .any(|g| cx.ont.algorithm(g).is_some_and(|a| a.name == ont_name));
     if held {
         return Err(format!(
-            "the list already offers {ont_name} and the policy does not count it (a hybrid group under `hybrid: ask` or `deny`, or below the minimum category): decide by hand"
+            "the list already offers {ont_name} and the policy does not count it (a hybrid group under `hybrid: ask` or `deny`, or below the minimum category); decide by hand"
         ));
     }
     Ok((written, ont_name))
@@ -155,7 +155,7 @@ fn pick(
 /// written is `source`: its words and their spans. Exactly one must match.
 fn nginx_place(f: &Finding, text: &str, source: &str) -> Result<(usize, Directive), String> {
     let k = f.matched.split(' ').count();
-    let (directives, _, _) = nginx_directives_in_file(text.as_bytes()).expect("a str is UTF-8");
+    let (directives, _, _) = nginx_directives_in_file(text);
     let mut hits: Vec<_> = directives
         .into_iter()
         .filter(|d| {
@@ -171,11 +171,11 @@ fn nginx_place(f: &Finding, text: &str, source: &str) -> Result<(usize, Directiv
             Ok((k, d))
         }
         0 => Err(format!(
-            "no `{}` with this list on line {}: the file changed since the scan",
+            "no `{}` with this list on line {}: the file changed since the scan; edit it by hand",
             f.matched, f.line
         )),
         n => Err(format!(
-            "ambiguous: {n} places on line {} match `{}`: edit by hand",
+            "ambiguous: {n} places on line {} match `{}`; edit by hand",
             f.line, f.matched
         )),
     }
@@ -192,11 +192,11 @@ fn nginx_groups(
     }
     let (k, Directive { words, spans, .. }) = nginx_place(f, text, source)?;
     if words.len() != k + 1 {
-        return Err("the list is split over several words: edit it by hand".to_string());
+        return Err("the list is split over several words; edit it by hand".to_string());
     }
     let list = &words[k];
     if list.contains('/') || list.split(':').any(|g| g.starts_with(['*', '?', '-'])) {
-        return Err("the list uses the OpenSSL 3.5 tuple syntax: edit it by hand".to_string());
+        return Err("the list uses the OpenSSL 3.5 tuple syntax; edit it by hand".to_string());
     }
     let (written, ont_name) = pick(Codemod::NginxGroups, list, ":", cx)?;
     let span = &spans[k];
@@ -205,12 +205,20 @@ fn nginx_groups(
         Some(q @ ('"' | '\'')) => {
             let inner = raw.len() >= 2 && raw.ends_with(q) && raw[1..raw.len() - 1] == *list;
             if !inner {
-                return Err("the list is quoted in a way the codemod does not read".to_string());
+                return Err(
+                    "the list is quoted in a way the codemod does not read; edit it by hand"
+                        .to_string(),
+                );
             }
             span.start + 1
         }
         _ if raw == list => span.start,
-        _ => return Err("the list is quoted in a way the codemod does not read".to_string()),
+        _ => {
+            return Err(
+                "the list is quoted in a way the codemod does not read; edit it by hand"
+                    .to_string(),
+            );
+        }
     };
     Ok(Some(Edit {
         at,
@@ -221,7 +229,10 @@ fn nginx_groups(
 
 fn nginx_protocols(f: &Finding, text: &str, source: &str) -> Result<Option<Edit>, String> {
     let (_, Directive { spans, .. }) = nginx_place(f, text, source)?;
-    let end = spans.last().expect("a directive has a name").end;
+    let end = spans
+        .last()
+        .map(|s| s.end)
+        .ok_or("the directive has no word the codemod can read; edit it by hand")?;
     Ok(Some(Edit {
         at: end,
         insert: " TLSv1.3".to_string(),
@@ -232,15 +243,14 @@ fn nginx_protocols(f: &Finding, text: &str, source: &str) -> Result<Option<Edit>
 fn sshd_kex(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Option<Edit>, String> {
     if source.starts_with(['+', '-', '^']) {
         return Err(
-            "the value edits the built-in default list, which the file does not show: edit it by hand"
+            "the value edits the built-in default list, which the file does not show; edit it by hand"
                 .to_string(),
         );
     }
     if already_offers_pqc(f)? {
         return Ok(None);
     }
-    let hits: Vec<_> = sshd_entries_in_file(text.as_bytes())
-        .expect("a str is UTF-8")
+    let hits: Vec<_> = sshd_entries_in_file(text)
         .into_iter()
         .filter(|e| {
             e.line == f.line && e.key.eq_ignore_ascii_case("KexAlgorithms") && e.value == source
@@ -248,7 +258,7 @@ fn sshd_kex(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Optio
         .collect();
     let [e] = hits.as_slice() else {
         return Err(format!(
-            "no KexAlgorithms with this value on line {}: the file changed since the scan",
+            "no KexAlgorithms with this value on line {}: the file changed since the scan; edit it by hand",
             f.line
         ));
     };
@@ -318,13 +328,13 @@ fn go_curves(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Opti
         [one] => one,
         [] => {
             return Err(format!(
-                "no CurvePreferences with this list on line {}: the file changed since the scan",
+                "no CurvePreferences with this list on line {}: the file changed since the scan; edit it by hand",
                 f.line
             ));
         }
         many => {
             return Err(format!(
-                "ambiguous: {} places on line {} match CurvePreferences: edit by hand",
+                "ambiguous: {} places on line {} match CurvePreferences; edit by hand",
                 many.len(),
                 f.line
             ));
@@ -333,17 +343,17 @@ fn go_curves(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Opti
     let (written, ont_name) = pick(Codemod::GoCurvePreferences, source, ", ", cx)?;
     if !toolchain_knows(cx, "stack-go", &f.path) {
         return Err(format!(
-            "the Go toolchain may not know tls.{written}: raise the `go` directive in go.mod to 1.24 first"
+            "the Go toolchain may not know tls.{written}; raise the `go` directive in go.mod to 1.24 first"
         ));
     }
     let open = field.span.start
         + text[field.span.clone()]
             .find('{')
-            .ok_or("the list has no braces the codemod can read")?
+            .ok_or("the list has no braces the codemod can read; edit it by hand")?
         + 1;
     let first = open + (text.len() - open - text[open..].trim_start().len());
     if text[first..].starts_with('/') {
-        return Err("comment before the first element: edit the list by hand".to_string());
+        return Err("comment before the first element; edit the list by hand".to_string());
     }
     let elem = &text[first..];
     let elem = &elem[..elem
@@ -351,12 +361,17 @@ fn go_curves(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Opti
         .unwrap_or(elem.len())];
     let pkg = match elem.rsplit_once('.') {
         Some((p, _)) if !p.is_empty() && !p.contains('.') => p,
-        _ => return Err("the first element is not written as `package.Name`".to_string()),
+        _ => {
+            return Err(
+                "the first element is not written as `package.Name`; edit the list by hand"
+                    .to_string(),
+            );
+        }
     };
     let gap = &text[open..first];
-    let insert = if gap.contains('\n') {
+    let insert = if let Some(nl) = gap.rfind('\n') {
         let eol = if gap.contains("\r\n") { "\r\n" } else { "\n" };
-        let indent = &gap[gap.rfind('\n').expect("a newline") + 1..];
+        let indent = &gap[nl + 1..];
         format!("{pkg}.{written},{eol}{indent}")
     } else {
         format!("{pkg}.{written}, ")
@@ -389,7 +404,7 @@ fn node_ecdh_curve(
     if already_offers_pqc(f)? {
         return Ok(None);
     }
-    let lang = lang_of(&f.path).ok_or("not a JavaScript or TypeScript file")?;
+    let lang = lang_of(&f.path).ok_or("not a JavaScript or TypeScript file; edit it by hand")?;
     let facts = extract(lang, text.as_bytes());
     let mut lits = vec![];
     for u in facts
@@ -411,11 +426,11 @@ fn node_ecdh_curve(
     let [span] = lits.as_slice() else {
         return Err(match lits.len() {
             0 => format!(
-                "no ecdhCurve literal with this value in the call on line {}: the file changed since the scan",
+                "no ecdhCurve literal with this value in the call on line {}: the file changed since the scan; edit it by hand",
                 f.line
             ),
             n => format!(
-                "ambiguous: {n} ecdhCurve literals with this value in the call on line {}: edit by hand",
+                "ambiguous: {n} ecdhCurve literals with this value in the call on line {}; edit by hand",
                 f.line
             ),
         });
@@ -423,13 +438,13 @@ fn node_ecdh_curve(
     let (written, ont_name) = pick(Codemod::NodeEcdhCurve, source, ":", cx)?;
     if !toolchain_knows(cx, "stack-node", &f.path) {
         return Err(format!(
-            "Node may not know {written}: raise Node to 22.20 or 24.5 (or newer) first, and say so in .nvmrc, engines.node or the Dockerfile"
+            "Node may not know {written}; raise Node to 22.20 or 24.5 (or newer) first, and say so in .nvmrc, engines.node or the Dockerfile"
         ));
     }
     let raw = &text[span.clone()];
     let q = raw.chars().next().filter(|c| matches!(c, '\'' | '"' | '`'));
     if q.is_none_or(|q| raw.len() < 2 || !raw.ends_with(q)) {
-        return Err("the value is not a plain string literal".to_string());
+        return Err("the value is not a plain string literal; edit it by hand".to_string());
     }
     Ok(Some(Edit {
         at: span.start + 1,

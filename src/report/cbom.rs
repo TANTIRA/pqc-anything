@@ -11,7 +11,7 @@ use crate::pcap::Analysis;
 use crate::probe::Row;
 use crate::probe::check::unreadable;
 use crate::probe::ssh::MARKERS;
-use crate::report::text::{negotiated, unread, word};
+use crate::report::text::{negotiated, shown_path, unread, word};
 use crate::scan::ScanResult;
 use anyhow::bail;
 use serde_json::{Value, json};
@@ -223,8 +223,8 @@ pub fn check_output_target(
     let target = check_target_file(file, flag)?;
     if target.starts_with(std::fs::canonicalize(root)?) {
         bail!(
-            "{flag} {}: is inside the directory being read: write it outside",
-            file.display()
+            "{flag} {}: is inside the directory being read; write it outside that directory",
+            shown_path(file)
         );
     }
     Ok(target)
@@ -239,7 +239,10 @@ pub fn check_pcap_output_target(capture: &Path, file: &Path) -> anyhow::Result<(
     };
     let same = cap == target || same_file(&cap, &target);
     if same {
-        bail!("--cbom {}: is the capture file itself", file.display());
+        bail!(
+            "--cbom {}: is the capture file itself; write the CBOM to another file",
+            shown_path(file)
+        );
     }
     Ok(())
 }
@@ -253,10 +256,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-// shortcut: no file identity off unix, so a hard link is not caught; add it with Windows CI (Plan 8).
+// Off unix the canonical path of an existing file has the name as the disk holds it, so a name
+// that differs only in case is caught.
+// shortcut: no file identity off unix, so a hard link is not caught; upgrade when a user needs it.
 #[cfg(not(unix))]
-fn same_file(_: &Path, _: &Path) -> bool {
-    false
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// An existing file with other hard links may be a name for a file inside the tree.
@@ -281,22 +286,25 @@ fn check_target_file(file: &Path, flag: &str) -> anyhow::Result<std::path::PathB
     };
     let Ok(parent) = std::fs::canonicalize(parent) else {
         bail!(
-            "{flag} {}: the directory {} does not exist",
-            file.display(),
-            parent.display()
+            "{flag} {}: the directory {} does not exist; create it, or write to a directory that exists",
+            shown_path(file),
+            shown_path(parent)
         );
     };
     let Some(name) = file.file_name() else {
-        bail!("{flag} {}: not a file name", file.display());
+        bail!("{flag} {}: not a file name; name a file", shown_path(file));
     };
     // A symbolic link could point into the tree whatever its own directory is.
     if std::fs::symlink_metadata(file).is_ok_and(|m| m.is_symlink()) {
-        bail!("{flag} {}: is a symbolic link", file.display());
+        bail!(
+            "{flag} {}: is a symbolic link; write to a regular file",
+            shown_path(file)
+        );
     }
     if has_other_links(file) {
         bail!(
             "{flag} {}: has other hard links; write to a new file",
-            file.display()
+            shown_path(file)
         );
     }
     Ok(parent.join(name))

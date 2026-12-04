@@ -101,7 +101,8 @@ fn ids(dir: &Path, rule: &str, matched: &str) -> Vec<String> {
 fn git_apply(dir: &Path, patch: &Path) {
     let o = Command::new("git")
         .current_dir(dir)
-        .args(["apply", "--whitespace=nowarn"])
+        // Git for Windows sets core.autocrlf, which would rewrite the whole file with CRLF.
+        .args(["-c", "core.autocrlf=false", "apply", "--whitespace=nowarn"])
         .arg(patch)
         .output()
         .unwrap();
@@ -258,6 +259,8 @@ fn the_nginx_groups_warning_names_nginx_t() {
     assert_eq!(lines.len(), 4, "{e}");
 }
 
+// Windows refuses an escape character in a file name.
+#[cfg(unix)]
 #[test]
 fn a_path_with_a_terminal_escape_is_escaped_in_the_refusal() {
     let work = copy("nginx-groups");

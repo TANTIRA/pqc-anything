@@ -18,7 +18,7 @@ fn copy_dir(from: &Path, to: &Path) {
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if e.file_type().unwrap().is_dir() {
             copy_dir(&src, &dst);
-        } else if e.file_name() != "make.sh" {
+        } else {
             std::fs::copy(&src, &dst).unwrap();
         }
     }
@@ -39,16 +39,11 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-/// A copy of the mixed fixture, completed by its make.sh, in a new git repository.
+/// A completed copy of the mixed fixture in a new git repository.
 fn fixture() -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     copy_dir(Path::new(MIXED), t.path());
-    let made = Command::new("sh")
-        .arg(Path::new(MIXED).join("make.sh"))
-        .arg(t.path())
-        .status()
-        .unwrap();
-    assert!(made.success());
+    support::complete_mixed(t.path());
     git(t.path(), &["init", "-q"]);
     t
 }
@@ -414,7 +409,7 @@ fn errors_exit_3() {
     assert_eq!(out.status.code(), Some(3));
 }
 
-/// Every path under `dir` (but `.git`) with its size and modification time.
+/// Every path under `dir` (but `.git`) with its size and, for a file, its modification time.
 fn listing(dir: &Path, out: &mut Vec<(String, u64, std::time::SystemTime)>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let e = e.unwrap();
@@ -422,11 +417,13 @@ fn listing(dir: &Path, out: &mut Vec<(String, u64, std::time::SystemTime)>) {
             continue;
         }
         let m = e.metadata().unwrap();
-        out.push((
-            e.path().display().to_string(),
-            m.len(),
-            m.modified().unwrap(),
-        ));
+        // NTFS settles the time of a new directory late, so only a file's time is compared.
+        let time = if m.is_dir() {
+            std::time::UNIX_EPOCH
+        } else {
+            m.modified().unwrap()
+        };
+        out.push((e.path().display().to_string(), m.len(), time));
         if m.is_dir() {
             listing(&e.path(), out);
         }
@@ -683,6 +680,8 @@ fn check_targets_exit_codes() {
     assert!(v.get("targets").is_none());
 }
 
+// Windows refuses a control character in a file name.
+#[cfg(unix)]
 #[test]
 fn the_text_report_escapes_text_from_the_tree() {
     let t = tempfile::tempdir().unwrap();
@@ -860,4 +859,99 @@ fn an_algorithm_added_by_the_user_ontology_gets_its_class_and_level() {
     let p = &c["cryptoProperties"]["algorithmProperties"];
     assert_eq!(p["primitive"], "kem");
     assert_eq!(p["nistQuantumSecurityLevel"], 3);
+}
+
+/// Every string under a key that holds paths.
+fn path_strings<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a str>) {
+    match v {
+        Value::Object(m) => m.iter().for_each(|(k, x)| path_strings(x, k, out)),
+        Value::Array(a) => a.iter().for_each(|x| path_strings(x, key, out)),
+        Value::String(s) if ["path", "paths", "files", "screened_only"].contains(&key) => {
+            out.push(s)
+        }
+        _ => {}
+    }
+}
+
+/// The golden file was made on macOS; `.gitattributes` keeps the fixture's bytes on checkout.
+#[test]
+fn json_bytes_are_the_same_on_every_platform() {
+    let out = bin()
+        .args(["scan", MIXED, "--json", "--as-of", "2026-12-03"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let golden = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/golden/mixed-scan.json"
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        std::fs::read_to_string(golden).unwrap()
+    );
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+    let mut paths = vec![];
+    path_strings(&v, "", &mut paths);
+    assert!(paths.len() >= 10, "{paths:?}");
+    assert!(paths.iter().all(|p| !p.contains('\\')), "{paths:?}");
+}
+
+/// No report holds key bytes or a secret written in the source: a finding names the algorithm
+/// and the place, never the content.
+#[test]
+fn no_report_holds_key_bytes_or_a_secret_literal() {
+    let t = tempfile::tempdir().unwrap();
+    let pair = rcgen::generate_simple_self_signed(vec!["t.example".to_string()]).unwrap();
+    let key = pair.signing_key.serialize_pem();
+    let body: String = key.lines().filter(|l| !l.starts_with("-----")).collect();
+    let secret = "SUPERSECRETVALUE123";
+    write(t.path(), "tls/server.key", &key);
+    write(t.path(), "tls/server.crt", &pair.cert.pem());
+    write(
+        t.path(),
+        "a.go",
+        &format!(
+            "package a\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n\t\"crypto/sha256\"\n)\n\n\
+             func F() {{ hmac.New(sha256.New, []byte(\"{secret}\")); rsa.GenerateKey(rand.Reader, 2048) }}\n\n\
+             const pem = `{key}`\n"
+        ),
+    );
+    write(
+        t.path(),
+        "nginx.conf",
+        "server {\n    listen 443 ssl;\n    ssl_certificate_key tls/server.key;\n    ssl_ecdh_curve X25519:prime256v1;\n}\n",
+    );
+    let out_dir = tempfile::tempdir().unwrap();
+    let (sarif, cbom) = (
+        out_dir.path().join("o.sarif"),
+        out_dir.path().join("o.cbom"),
+    );
+    let text = run(t.path(), &["--as-of", "2026-12-03"]);
+    let json = run(t.path(), &["--as-of", "2026-12-03", "--json"]);
+    run(
+        t.path(),
+        &["--as-of", "2026-12-03", "--sarif", sarif.to_str().unwrap()],
+    );
+    run(
+        t.path(),
+        &["--as-of", "2026-12-03", "--cbom", cbom.to_str().unwrap()],
+    );
+    let reports = [
+        String::from_utf8(text.stdout).unwrap(),
+        String::from_utf8(json.stdout).unwrap(),
+        std::fs::read_to_string(&sarif).unwrap(),
+        std::fs::read_to_string(&cbom).unwrap(),
+    ];
+    assert!(reports[1].contains("rsa.GenerateKey"), "{}", reports[1]);
+    for r in &reports {
+        assert!(!r.contains(secret), "{r}");
+        for chunk in body.as_bytes().chunks(24) {
+            assert!(!r.contains(std::str::from_utf8(chunk).unwrap()), "{r}");
+        }
+    }
 }

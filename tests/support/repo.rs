@@ -1,6 +1,10 @@
 //! Fixture git repositories and helpers for the gate tests.
 //! Git runs without the user's or the system's configuration.
 
+use pqc_anything::config::{Asset, Control, Witness};
+use pqc_anything::model::Posture;
+use pqc_anything::witness::WitnessResult;
+use pqc_anything::witness::process::Env;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -15,6 +19,7 @@ impl Repo {
             dir: tempfile::tempdir().unwrap(),
         };
         repo.git(&["init", "-q", "-b", "main"]);
+        repo.no_background_git();
         repo
     }
 
@@ -30,10 +35,18 @@ impl Repo {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .status()
             .is_ok_and(|s| s.success());
-        ok.then_some(Repo { dir })
+        let repo = ok.then_some(Repo { dir })?;
+        repo.no_background_git();
+        Some(repo)
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    /// No background `git maintenance` or `gc` may change .git while a test snapshots it.
+    fn no_background_git(&self) {
+        self.git(&["config", "maintenance.auto", "false"]);
+        self.git(&["config", "gc.auto", "0"]);
+    }
+
+    pub fn git(&self, args: &[&str]) -> String {
         let out = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args([
@@ -70,12 +83,15 @@ impl Repo {
         std::fs::write(self.path(path), bytes).unwrap();
     }
 
-    /// Writes `#!/bin/sh\n<body>` with mode 0755.
+    /// Writes `#!/bin/sh\n<body>` with mode 0755 (a plain file on Windows, which has no modes).
     pub fn script(&self, path: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let p = self.path(path);
         std::fs::write(&p, format!("#!/bin/sh\n{body}")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     pub fn remove(&self, path: &str) {
@@ -156,4 +172,18 @@ pub fn free_port() -> u16 {
         .local_addr()
         .unwrap()
         .port()
+}
+
+/// What a `command` witness whose script exits 0 reads (`pq-preferred` for its dimension), without
+/// starting it: tests whose subject is approvals or authority use it, so they run on Windows too.
+#[allow(dead_code)]
+pub fn exit_0_witness(a: &Asset, w: &Witness, _: &Control, _: &Env) -> WitnessResult {
+    WitnessResult::Read {
+        asset: a.name.clone(),
+        kind: w.kind.clone(),
+        readings: (w.dimension.iter())
+            .map(|d| (d.clone(), Posture::PqPreferred))
+            .collect(),
+        notes: vec![],
+    }
 }

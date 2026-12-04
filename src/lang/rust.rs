@@ -50,7 +50,7 @@ fn is_string(n: Node) -> bool {
 }
 
 fn is_local(first: &str) -> bool {
-    matches!(first, "crate" | "self" | "super")
+    matches!(first, "crate" | "self" | "super" | "Self")
 }
 
 fn unwrap(mut n: Node) -> Node {
@@ -287,15 +287,13 @@ impl<'a> Ex<'a> {
             // shortcut: macro bodies and attributes are token trees, not parsed; upgrade if rules need them.
             "macro_invocation" | "attribute_item" | "inner_attribute_item" => return,
             "use_declaration" => {
+                // `pub use` re-exports the name to other files: a reference, reported like one.
+                let kind = match named(n).iter().any(|c| c.kind() == "visibility_modifier") {
+                    true => UseKind::Ref,
+                    false => UseKind::Import,
+                };
                 for (_, path) in self.use_entries(n) {
-                    push_use(
-                        &mut self.facts,
-                        UseKind::Import,
-                        path.clone(),
-                        path,
-                        n,
-                        func,
-                    );
+                    push_use(&mut self.facts, kind.clone(), path.clone(), path, n, func);
                 }
                 return;
             }
@@ -342,7 +340,10 @@ impl<'a> Ex<'a> {
             }
             "identifier" | "type_identifier" | "scoped_identifier" | "scoped_type_identifier" => {
                 if let Some(s) = self.segments(n) {
-                    if let (sym, true) = self.resolve(&s) {
+                    // A written path (`rsa::RsaPublicKey`) names its crate as a call does.
+                    let written = s.len() > 1 && !is_local(&s[0]);
+                    let (sym, resolved) = self.resolve(&s);
+                    if resolved || written {
                         let c = canon(&sym);
                         push_use(&mut self.facts, UseKind::Ref, sym, c, n, func);
                     }
@@ -454,6 +455,30 @@ fn provider() { let _ = rustls::crypto::ring::default_provider(); let _ = kem::D
         let u = call(&facts(), "rustls::crypto::ring::default_provider");
         assert_eq!(u.canonical, "ring::default_provider");
         assert_eq!(u.function.as_deref(), Some("provider"));
+    }
+
+    /// A written path and a `pub use` are references; a plain `use` stays an import, and a local
+    /// name, a `crate::` path or a `Self::` path is not a reference.
+    #[test]
+    fn written_paths_and_re_exports_are_references() {
+        let src = "pub use rsa::RsaPublicKey as P;\nuse md5::Md5;\nfn f(k: &rsa::RsaPublicKey, x: crate::rsa::K) -> T { g(&ring::agreement::X25519, Self::Y) }\n";
+        let f = extract(Lang::Rust, src.as_bytes());
+        let mut got: Vec<_> = f
+            .uses
+            .iter()
+            .filter(|u| u.kind != UseKind::Call)
+            .map(|u| (u.kind.clone(), u.symbol.as_str(), u.line))
+            .collect();
+        got.sort_by_key(|g| (g.2, g.1.to_string()));
+        assert_eq!(
+            got,
+            [
+                (UseKind::Ref, "rsa::RsaPublicKey", 1),
+                (UseKind::Import, "md5::Md5", 2),
+                (UseKind::Ref, "ring::agreement::X25519", 3),
+                (UseKind::Ref, "rsa::RsaPublicKey", 3),
+            ]
+        );
     }
 
     #[test]

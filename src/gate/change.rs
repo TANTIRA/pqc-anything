@@ -38,7 +38,10 @@ fn escaped(s: &str) -> String {
 
 fn refuse_option(rev: &str) -> Result<()> {
     if rev.starts_with('-') {
-        bail!("invalid revision {}", escaped(rev));
+        bail!(
+            "invalid revision {}: it starts with `-`; name a branch, tag or commit",
+            escaped(rev)
+        );
     }
     Ok(())
 }
@@ -53,13 +56,14 @@ pub fn resolve(repo: &Path, rev: &str) -> Result<String, String> {
         _ => {
             let shallow = git(repo, &["rev-parse", "--is-shallow-repository"])
                 .is_ok_and(|o| String::from_utf8_lossy(&o).trim() == "true");
-            let tail = if shallow {
-                "; this clone is shallow: fetch the full history (fetch-depth: 0)"
-            } else {
-                ""
-            };
+            if shallow {
+                return Err(format!(
+                    "no commit {} in the repository; this clone is shallow: fetch the full history (fetch-depth: 0)",
+                    escaped(rev)
+                ));
+            }
             Err(format!(
-                "no commit {} in the repository{tail}",
+                "no commit {} in the repository; check the name with `git log --oneline`",
                 escaped(rev)
             ))
         }
@@ -94,19 +98,25 @@ pub fn changed_files(repo: &Path, base: &str, head: &str) -> Result<Vec<ChangedF
 fn git_diff_private(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let index = git(repo, &["rev-parse", "--git-path", "index"])?;
     let index = repo.join(String::from_utf8_lossy(&index).trim());
-    let tmp = tempfile::tempdir().context("no temporary directory")?;
+    let tmp = tempfile::tempdir().map_err(|e| {
+        anyhow::anyhow!(
+            "cannot create a temporary directory: {e}; check TMPDIR and the free disk space"
+        )
+    })?;
     let copy = tmp.path().join("index");
     if index.exists() {
-        std::fs::copy(&index, &copy).context("cannot copy the index")?;
+        std::fs::copy(&index, &copy).map_err(|e| {
+            anyhow::anyhow!("cannot copy the git index: {e}; check that you can read .git")
+        })?;
     }
     let out = crate::tree::git_command(repo, args)
         .env("GIT_INDEX_FILE", &copy)
         .output()
-        .context("cannot run git")?;
+        .map_err(crate::tree::no_git)?;
     if !out.status.success() {
         bail!(
-            "git diff failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            "git diff failed: {}; check that git works in this repository",
+            escaped(String::from_utf8_lossy(&out.stderr).trim())
         );
     }
     Ok(out.stdout)
@@ -145,10 +155,13 @@ fn parse_raw(out: &[u8]) -> Result<Vec<ChangedFile>> {
         let meta = text(meta);
         let f: Vec<&str> = meta.trim_start_matches(':').split_whitespace().collect();
         let [old_mode, new_mode, _, _, status] = f[..] else {
-            bail!("unreadable git diff output");
+            bail!("unreadable git diff output; this is a bug, report it as SECURITY.md says");
         };
-        let mut next =
-            || -> Result<String> { Ok(text(fields.next().context("unreadable git diff output")?)) };
+        let mut next = || -> Result<String> {
+            Ok(text(fields.next().context(
+                "unreadable git diff output; this is a bug, report it as SECURITY.md says",
+            )?))
+        };
         let (status, path, old_path) = match status.chars().next() {
             Some('A') => (Status::Added, next()?, None),
             Some('M') => (Status::Modified, next()?, None),
@@ -158,7 +171,10 @@ fn parse_raw(out: &[u8]) -> Result<Vec<ChangedFile>> {
                 let old = next()?;
                 (Status::Renamed, next()?, Some(old))
             }
-            _ => bail!("unexpected git diff status {}", escaped(status)),
+            _ => bail!(
+                "unexpected git diff status {}; this is a bug, report it as SECURITY.md says",
+                escaped(status)
+            ),
         };
         files.push(ChangedFile {
             path,
@@ -236,7 +252,7 @@ fn parse_hunks(out: &[u8]) -> Result<Vec<(u32, u32)>> {
         };
         let (start, count) = new.split_once(',').unwrap_or((new, "1"));
         let (Ok(start), Ok(count)) = (start.parse::<u32>(), count.parse::<u32>()) else {
-            bail!("unreadable git diff hunk");
+            bail!("unreadable git diff hunk; this is a bug, report it as SECURITY.md says");
         };
         if count > 0 {
             ranges.push((start, start + count - 1));
@@ -307,12 +323,12 @@ fn make_link(target: &[u8], at: &Path) -> Result<()> {
 
 #[cfg(not(unix))]
 fn make_link(_: &[u8], _: &Path) -> Result<()> {
-    bail!("links cannot be exported on this system")
+    bail!("links cannot be exported on this system; run gate on Linux or macOS")
 }
 
 fn collision(rel: &Path, other: &Path) -> anyhow::Error {
     anyhow::anyhow!(
-        "{} collides with {} on this filesystem; the commit cannot be exported here",
+        "{} collides with {} on this filesystem; run gate on a case-sensitive filesystem, such as in a Linux CI job",
         escaped(&rel.to_string_lossy()),
         escaped(&other.to_string_lossy())
     )
@@ -380,27 +396,29 @@ fn write_new(into: &Path, rel: &Path, dest: &Path, blob: &[u8], executable: bool
 pub fn export(repo: &Path, commit: &str, into: &Path) -> Result<()> {
     refuse_option(commit)?;
     let sha = sha_of(repo, commit)?;
-    std::fs::create_dir_all(into).with_context(|| format!("cannot create {}", into.display()))?;
+    let shown = crate::report::text::shown_path(into);
+    std::fs::create_dir_all(into).map_err(|e| {
+        anyhow::anyhow!("cannot create {shown}: {e}; check that you can write there")
+    })?;
     if std::fs::read_dir(into)?.next().is_some() {
-        bail!("{} is not empty", into.display());
+        bail!("{shown} is not empty; this is a bug, report it as SECURITY.md says");
     }
     let listing = git(repo, &["ls-tree", "-r", "-z", &sha])?;
     for rec in listing.split(|&b| b == 0).filter(|r| !r.is_empty()) {
         // "<mode> <type> <oid>\t<path>"
-        let tab = rec
-            .iter()
-            .position(|&b| b == b'\t')
-            .context("unreadable git ls-tree output")?;
+        let tab = rec.iter().position(|&b| b == b'\t').context(
+            "unreadable git ls-tree output; this is a bug, report it as SECURITY.md says",
+        )?;
         let head = String::from_utf8_lossy(&rec[..tab]).into_owned();
         let [mode, _, oid] = head.split(' ').collect::<Vec<_>>()[..] else {
-            bail!("unreadable git ls-tree output");
+            bail!("unreadable git ls-tree output; this is a bug, report it as SECURITY.md says");
         };
         let raw = &rec[tab + 1..];
         let unsafe_part =
             |c: &[u8]| c.is_empty() || c == b"." || c == b".." || c.eq_ignore_ascii_case(b".git");
         if raw.split(|&b| b == b'/').any(unsafe_part) {
             bail!(
-                "unsafe path in the commit: {}",
+                "unsafe path in the commit: {}; rename it in the repository",
                 escaped(&String::from_utf8_lossy(raw))
             );
         }
@@ -422,7 +440,10 @@ pub fn export(repo: &Path, commit: &str, into: &Path) -> Result<()> {
                     _ => e,
                 })?
             }
-            _ => bail!("unexpected mode {} in the commit", escaped(mode)),
+            _ => bail!(
+                "unexpected mode {} in the commit; this is a bug, report it as SECURITY.md says",
+                escaped(mode)
+            ),
         }
     }
     Ok(())

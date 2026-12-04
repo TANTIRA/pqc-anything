@@ -28,70 +28,6 @@ fn check_reasons(h: &TlsHandshake) {
     }
 }
 
-// Hand-built messages.
-fn v8(b: &[u8]) -> Vec<u8> {
-    [&[b.len() as u8][..], b].concat()
-}
-fn v16(b: &[u8]) -> Vec<u8> {
-    [&(b.len() as u16).to_be_bytes()[..], b].concat()
-}
-fn v24(b: &[u8]) -> Vec<u8> {
-    [&(b.len() as u32).to_be_bytes()[1..], b].concat()
-}
-fn rec(t: u8, body: &[u8]) -> Vec<u8> {
-    [&[t, 3, 3][..], &v16(body)].concat()
-}
-fn hs(t: u8, body: &[u8]) -> Vec<u8> {
-    [&[t][..], &v24(body)].concat()
-}
-fn client_hello(sni: &str, groups: &[u16]) -> Vec<u8> {
-    let groups: Vec<u8> = groups.iter().flat_map(|g| g.to_be_bytes()).collect();
-    let sni_ext = [
-        &[0, 0][..],
-        &v16(&v16(&[&[0][..], &v16(sni.as_bytes())].concat())),
-    ]
-    .concat();
-    let groups_ext = [&[0, 0x0a][..], &v16(&v16(&groups))].concat();
-    let body = [
-        &[3, 3][..],
-        &[1; 32],
-        &v8(&[]),
-        &v16(&[0x00, 0x9e, 0xc0, 0x2b]),
-        &[1, 0],
-        &v16(&[sni_ext, groups_ext].concat()),
-    ]
-    .concat();
-    hs(1, &body)
-}
-fn server_hello_12(suite: u16, session_id: &[u8]) -> Vec<u8> {
-    let body = [
-        &[3, 3][..],
-        &[7; 32],
-        &v8(session_id),
-        &suite.to_be_bytes(),
-        &[0],
-        &v16(&[]),
-    ]
-    .concat();
-    hs(2, &body)
-}
-fn dhe_messages() -> Vec<Vec<u8>> {
-    let ske = [
-        &v16(&[0xff; 256])[..],
-        &v16(&[2]),
-        &v16(&[0x55; 256]),
-        &[0x04, 0x01], // rsa_pkcs1_sha256
-        &v16(&[0x99; 256]),
-    ]
-    .concat();
-    vec![
-        server_hello_12(0x009e, &[]), // TLS_DHE_RSA_WITH_AES_128_GCM_SHA256
-        hs(11, &v24(&v24(&[0x30; 100]))),
-        hs(12, &ske),
-        hs(14, &[]),
-    ]
-}
-
 #[test]
 fn hybrid_tls13() {
     let (c, s) = hybrid();
@@ -217,44 +153,6 @@ fn cut_streams_give_a_reason() {
     assert_eq!(h.group, None);
     check_reasons(&h);
     assert!(!h.complete);
-}
-
-#[test]
-fn every_prefix_never_panics() {
-    let (c, s) = hybrid();
-    for i in 0..=c.len() {
-        if let Some(h) = read_tls(&c[..i], &s) {
-            check_reasons(&h);
-        }
-    }
-    for j in 0..=s.len() {
-        check_reasons(&read(&c, &s[..j]));
-    }
-}
-
-#[test]
-fn byte_flips_never_panic() {
-    let (c, s) = hybrid();
-    let dhe = rec(22, &dhe_messages().concat());
-    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-    let mut next = || {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        x
-    };
-    for n in 0..1000 {
-        let (mut c, mut s) = (c.clone(), if n % 2 == 0 { s.clone() } else { dhe.clone() });
-        for _ in 0..1 + next() % 4 {
-            let r = next();
-            let target = if r % 3 == 0 { &mut c } else { &mut s };
-            let at = (r >> 8) as usize % target.len();
-            target[at] ^= (r >> 40) as u8 | 1;
-        }
-        if let Some(h) = read_tls(&c, &s) {
-            check_reasons(&h);
-        }
-    }
 }
 
 #[test]

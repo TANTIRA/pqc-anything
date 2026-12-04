@@ -16,6 +16,7 @@ pub fn extract(source: &[u8]) -> SourceFacts {
     let mut ex = Ex {
         src: source,
         imports: HashMap::new(),
+        vars: HashMap::new(),
         too_deep: Cell::new(false),
         facts: SourceFacts {
             partial: root.has_error(),
@@ -33,6 +34,10 @@ struct Ex<'a> {
     src: &'a [u8],
     /// Local package name to import path.
     imports: HashMap<String, String>,
+    /// Local variable or parameter name to its library type ("crypto/tls.Config").
+    // shortcut: one table per file, the last declaration wins, scopes are not tracked; a
+    // declaration later in the walk replaces or removes the type.
+    vars: HashMap<String, String>,
     too_deep: Cell<bool>,
     facts: SourceFacts,
 }
@@ -186,6 +191,91 @@ impl<'a> Ex<'a> {
         }
     }
 
+    /// `pkg.T` or `*pkg.T` as a type: "path.T".
+    fn type_name(&self, t: Node) -> Option<String> {
+        let t = match t.kind() {
+            "pointer_type" => t.named_child(0)?,
+            _ => t,
+        };
+        if t.kind() != "qualified_type" {
+            return None;
+        }
+        let p = t.child_by_field_name("package")?;
+        let nm = t.child_by_field_name("name")?;
+        self.qualified(p, nm)
+            .map(|(path, ty)| format!("{path}.{ty}"))
+    }
+
+    /// The library type of `pkg.T{...}` or `&pkg.T{...}`.
+    fn literal_type(&self, e: Node) -> Option<String> {
+        let e = unwrap(e);
+        (e.kind() == "composite_literal")
+            .then(|| self.type_name(e.child_by_field_name("type")?))
+            .flatten()
+    }
+
+    /// Notes the types of declared names, and reads `v.Field = value` on a typed `v` as a field.
+    fn declare(&mut self, n: Node, func: &Option<String>, d: u32) {
+        let all = |f: &str| -> Vec<Node> {
+            let mut c = n.walk();
+            let v: Vec<Node> = n.children_by_field_name(f, &mut c).collect();
+            match v.as_slice() {
+                [l] if l.kind() == "expression_list" => named(*l),
+                _ => v,
+            }
+        };
+        match n.kind() {
+            "parameter_declaration" | "var_spec" => {
+                let ty = n
+                    .child_by_field_name("type")
+                    .and_then(|t| self.type_name(t));
+                let values = all("value");
+                for (i, name) in all("name").into_iter().enumerate() {
+                    let t = ty
+                        .clone()
+                        .or_else(|| values.get(i).and_then(|v| self.literal_type(*v)));
+                    match t {
+                        Some(t) => self.vars.insert(self.text(name), t),
+                        None => self.vars.remove(&self.text(name)),
+                    };
+                }
+            }
+            _ => {
+                let (left, right) = (all("left"), all("right"));
+                for (l, r) in left.into_iter().zip(right) {
+                    if l.kind() == "identifier" {
+                        // A name given a value of no known library type forgets its old type.
+                        match self.literal_type(r) {
+                            Some(t) => self.vars.insert(self.text(l), t),
+                            None => self.vars.remove(&self.text(l)),
+                        };
+                        continue;
+                    }
+                    let (Some(op), Some(field)) = (
+                        l.child_by_field_name("operand"),
+                        l.child_by_field_name("field"),
+                    ) else {
+                        continue;
+                    };
+                    if let Some(ty) = (op.kind() == "identifier")
+                        .then(|| self.vars.get(&self.text(op)))
+                        .flatten()
+                    {
+                        let value = self.arg(r, d + 1);
+                        self.facts.fields.push(Field {
+                            name: format!("{ty}.{}", self.text(field)),
+                            value,
+                            function: func.clone(),
+                            line: line(l),
+                            end_line: r.end_position().row as u32 + 1,
+                            span: r.byte_range(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     fn walk(&mut self, n: Node, func: &Option<String>, in_use: Option<usize>, d: u32) {
         if d > MAX_DEPTH {
             self.too_deep.set(true);
@@ -273,6 +363,10 @@ impl<'a> Ex<'a> {
                 }
             }
             "call_expression" => return self.call(n, func, d),
+            "parameter_declaration"
+            | "var_spec"
+            | "short_var_declaration"
+            | "assignment_statement" => self.declare(n, func, d),
             "composite_literal" => {
                 if let Some(t) = n
                     .child_by_field_name("type")
@@ -456,6 +550,38 @@ func (s *Server) Start() {
             get("crypto/tls.Config.MinVersion").value,
             Arg::Name("crypto/tls.VersionTLS12".into())
         );
+    }
+
+    /// `v.Field = value` on a variable or parameter of a library type is the same field fact.
+    #[test]
+    fn assigned_fields_are_facts() {
+        let src = "package p\nimport \"crypto/tls\"\nfunc a(p *tls.Config) {\n\tp.MaxVersion = tls.VersionTLS12\n}\nfunc b() {\n\tc := &tls.Config{}\n\tc.CurvePreferences = []tls.CurveID{\n\t\ttls.CurveP256,\n\t}\n\tvar v tls.Config\n\tv.MinVersion = tls.VersionTLS13\n\tother.CurvePreferences = nil\n}\n";
+        let f = extract(Lang::Go, src.as_bytes());
+        let got: Vec<_> = f
+            .fields
+            .iter()
+            .map(|x| (x.name.as_str(), x.line, x.end_line))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("crypto/tls.Config.MaxVersion", 4, 4),
+                ("crypto/tls.Config.CurvePreferences", 8, 10),
+                ("crypto/tls.Config.MinVersion", 12, 12),
+            ]
+        );
+        assert_eq!(
+            f.fields[1].value,
+            Arg::List(vec![Arg::Name("crypto/tls.CurveP256".into())])
+        );
+    }
+
+    /// A name declared again with a value of no library type is no longer a `tls.Config`.
+    #[test]
+    fn a_redeclared_name_forgets_its_type() {
+        let src = "package p\nimport \"crypto/tls\"\nfunc a() {\n\tc := &tls.Config{}\n\t_ = c\n}\nfunc b(c *Other) {\n\tc.MaxVersion = tls.VersionTLS12\n}\nfunc d() {\n\tc := load()\n\tc.MaxVersion = tls.VersionTLS12\n}\nfunc e() {\n\tvar c = &tls.Config{}\n\tc = load()\n\tc.MaxVersion = tls.VersionTLS12\n}\n";
+        let f = extract(Lang::Go, src.as_bytes());
+        assert!(f.fields.is_empty(), "{:?}", f.fields);
     }
 
     #[test]

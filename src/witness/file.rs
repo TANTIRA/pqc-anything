@@ -107,9 +107,11 @@ pub(crate) fn read_capped(path: &Path, rel: &str) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(SIZE_CAP + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("cannot read {rel}: {e}"))?;
+        .map_err(|e| format!("cannot read {rel}: {e}; check that the witness script writes it"))?;
     if bytes.len() as u64 > SIZE_CAP {
-        return Err(format!("{rel} is larger than {SIZE_CAP} bytes"));
+        return Err(format!(
+            "{rel} is larger than {SIZE_CAP} bytes; make the witness script write a smaller file"
+        ));
     }
     Ok(bytes)
 }
@@ -133,7 +135,11 @@ pub(crate) fn absent(env: &Env, rel: &str) -> bool {
 /// writes. The same link check as `process::inside`: a link or a directory is never removed.
 pub(crate) fn clear_output(env: &Env, rel: &str) -> Result<(), String> {
     match super::process::inside(env, rel) {
-        Ok(path) => std::fs::remove_file(&path).map_err(|e| format!("cannot remove {rel}: {e}")),
+        Ok(path) => std::fs::remove_file(&path).map_err(|e| {
+            format!(
+                "cannot remove {rel}: {e}; check the permissions of its directory in the commit"
+            )
+        }),
         Err(_) if absent(env, rel) => Ok(()),
         Err(e) => Err(e),
     }

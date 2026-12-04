@@ -92,7 +92,10 @@ fn allow_deny_ask_and_error_exit_with_their_codes() {
 
 #[test]
 fn an_approval_of_the_last_commit_turns_ask_into_allow() {
-    let (r, base) = adopted();
+    // No witness, so the test runs on Windows too (decision 3 of Plan 8).
+    let r = Repo::new();
+    r.write(".pqc-anything/config.yaml", "approvers: [alice]\n");
+    let base = r.commit("base");
     r.write("sum.go", GO_MD5);
     let head = r.commit("md5");
     let o = r.gate(&["gate", "--base", &base]);
@@ -116,7 +119,11 @@ fn an_approval_without_an_at_sign_is_exit_3() {
     let (r, base) = base_repo();
     let o = r.gate(&["gate", "--base", &base, "--approved-by", "alice"]);
     assert_eq!(code(&o), 3);
-    assert!(err(&o).contains("expected NAME@COMMIT"), "{}", err(&o));
+    assert!(
+        err(&o).contains("not of the form NAME@COMMIT"),
+        "{}",
+        err(&o)
+    );
     assert_eq!(out(&o), "");
 }
 
@@ -136,6 +143,8 @@ fn a_usage_error_is_exit_3() {
     assert_eq!(code(&r.gate(&["check"])), 3);
 }
 
+// Windows refuses a control character in a file name.
+#[cfg(unix)]
 #[test]
 fn text_from_the_tree_is_escaped_in_text_and_kept_in_json() {
     let (r, base) = base_repo();
@@ -180,6 +189,7 @@ fn json_is_the_same_bytes_twice() {
     assert_eq!(a.stdout, b.stdout);
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn sections_appear_in_the_design_order_and_only_when_not_empty() {
     let (r, base) = adopted();
@@ -327,7 +337,11 @@ fn listing(dir: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(dir: &std::path::Path, root: &std::path::Path, into: &mut BTreeMap<String, Vec<u8>>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
-            let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let rel = p
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             if p.is_dir() {
                 into.insert(format!("{rel}/"), vec![]);
                 walk(&p, root, into);

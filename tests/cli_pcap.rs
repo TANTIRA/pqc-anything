@@ -17,6 +17,13 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// `p` as the tool prints it: with `/` on every platform.
+fn shown(p: &Path) -> String {
+    p.display()
+        .to_string()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
 fn run(args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pqc-anything"))
         .arg("pcap")
@@ -58,7 +65,7 @@ fn the_fixture_in_text() {
         let o = run_file(&fixture(name), false);
         assert_eq!(code(&o), 0, "{}{}", stdout(&o), stderr(&o));
         let out = stdout(&o);
-        assert!(out.starts_with(&format!("pcap {}: 3 sessions\n", fixture(name).display())));
+        assert!(out.starts_with(&format!("pcap {}: 3 sessions\n", shown(&fixture(name)))));
         for want in [
             "10.0.0.1:40001 -> 10.0.0.2:443  tls 1.3  server_name example.test",
             "  key_exchange X25519MLKEM768 (hybrid)",
@@ -80,10 +87,7 @@ fn the_fixture_in_json() {
     let o = run_file(&fixture("three-sessions.pcap"), true);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
-    assert_eq!(
-        v["file"],
-        fixture("three-sessions.pcap").display().to_string()
-    );
+    assert_eq!(v["file"], shown(&fixture("three-sessions.pcap")));
     assert!(v.get("error").is_none());
     assert!(v["counts"]["packets"].as_u64().unwrap() > 0);
     let s = v["sessions"].as_array().unwrap();
@@ -166,75 +170,6 @@ fn a_cut_file_keeps_what_was_read() {
     assert!(v["error"].as_str().unwrap().contains("cut off"));
 }
 
-#[test]
-fn every_prefix_never_panics() {
-    let ont = Ontology::embedded();
-    for name in ["three-sessions.pcap", "three-sessions.pcapng"] {
-        let bytes = std::fs::read(fixture(name)).unwrap();
-        for end in 0..=bytes.len() {
-            // A prefix that ends on a record boundary is a whole, shorter capture.
-            let a = analyze(&bytes[..end], &ont);
-            assert!(end >= 24 || a.error.is_some(), "{name} {end}");
-        }
-    }
-}
-
-/// Offsets worth flipping: each record or block header, the link, IP and TCP headers after it,
-/// and the first bytes of the TCP payload, where TLS records and SSH lines begin.
-fn hot_offsets(bytes: &[u8], pcapng: bool) -> Vec<usize> {
-    let u32_at = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
-    let mut hot = Vec::new();
-    let (mut at, header, data_off) = if pcapng { (0, 0, 28) } else { (24, 16, 16) };
-    hot.extend(0..at.max(28));
-    while at + 12 <= bytes.len() {
-        let (len, data) = if pcapng {
-            (u32_at(at + 4), at + data_off)
-        } else {
-            (header + u32_at(at + 8), at + data_off)
-        };
-        hot.extend(at..(at + 28).min(bytes.len()));
-        hot.extend(data..(data + 54 + 12).min(bytes.len()));
-        if len == 0 {
-            break;
-        }
-        at += len;
-    }
-    hot.retain(|&i| i < bytes.len());
-    hot
-}
-
-#[test]
-fn seeded_byte_flips_never_panic() {
-    let ont = Ontology::embedded();
-    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-    let mut next = move || {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        x
-    };
-    for (name, pcapng) in [
-        ("three-sessions.pcap", false),
-        ("three-sessions.pcapng", true),
-    ] {
-        let bytes = std::fs::read(fixture(name)).unwrap();
-        let hot = hot_offsets(&bytes, pcapng);
-        assert!(hot.len() > 100, "{name}: {}", hot.len());
-        for _ in 0..1000 {
-            let mut b = bytes.clone();
-            for _ in 0..1 + next() % 3 {
-                let i = if next() % 3 == 0 {
-                    next() as usize % b.len()
-                } else {
-                    hot[next() as usize % hot.len()]
-                };
-                b[i] ^= (next() % 255 + 1) as u8;
-            }
-            analyze(&b[..], &ont);
-        }
-    }
-}
-
 fn three_frames_with_sni(sni_patch: &[u8]) -> Vec<u8> {
     let (c, s) = tls13_config(&[kx_group::X25519MLKEM768], &[kx_group::X25519MLKEM768]);
     let (mut to_server, to_client) = handshake(c, s, "example.test");
@@ -269,6 +204,8 @@ fn a_server_name_with_escapes_is_escaped_in_text_and_kept_in_json() {
     assert_eq!(v["sessions"][0]["server_name"], "\x1b[31mxx.test");
 }
 
+// Windows refuses a control character in a file name.
+#[cfg(unix)]
 #[test]
 fn a_path_with_a_control_character_is_escaped() {
     let d = temp();

@@ -62,6 +62,6 @@ rules:
   - {id: js-node-cipher-rc4, kind: legacy-use, algorithm: RC4, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], arg: {index: 0, equals_any: ["rc4*"]}, observers: [command]}
   - {id: js-node-cipher-selection, kind: selection, primitive: symmetric-cipher, lang: javascript, symbols: [crypto.createCipheriv, crypto.createDecipheriv], selector_arg: 0, observers: [command]}
   # A signature algorithm name names the key type; a digest name alone ('sha256') does not.
-  - {id: js-node-sign-rsa, kind: legacy-use, algorithm: RSA, primitive: signature, lang: javascript, symbols: [crypto.createSign, crypto.createVerify], arg: {index: 0, equals_any: ["rsa-*"]}, observers: [command]}
+  - {id: js-node-sign-rsa, kind: legacy-use, algorithm: RSA, primitive: signature, lang: javascript, symbols: [crypto.createSign, crypto.createVerify], arg: {index: 0, equals_any: ["rsa-*", "*withrsaencryption"]}, observers: [command]}
   - {id: js-node-sign-ecdsa, kind: legacy-use, algorithm: ECDSA, primitive: signature, lang: javascript, symbols: [crypto.createSign, crypto.createVerify], arg: {index: 0, equals_any: ["ecdsa-*"]}, observers: [command]}
   - {id: js-node-sign-selection, kind: selection, primitive: signature, lang: javascript, symbols: [crypto.createSign, crypto.createVerify], selector_arg: 0, observers: [command]}

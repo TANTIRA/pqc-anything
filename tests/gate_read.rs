@@ -611,6 +611,7 @@ fn downgrades_without_call_site_ask() {
     assert!(a4["text"].as_str().unwrap().contains("lowered"), "{a4}");
 }
 
+#[cfg(unix)] // a symbolic link
 #[test]
 fn link_out_of_root_asks() {
     let (r, base) = adopted("", &[]);

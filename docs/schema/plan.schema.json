@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pqc-anything plan --json",
+  "description": "The advice of `pqc-anything plan ID --json`.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "The version of this document's shape. It goes up when a key is removed or renamed, or a key changes its type. A new key does not change it."
+    },
+    "id": {
+      "type": "string",
+      "description": "The finding id."
+    },
+    "row": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The row of the advice table that applies. 0: the finding is already post-quantum."
+    },
+    "eligibility": {
+      "enum": [
+        "no-change",
+        "needs-classification",
+        "agent",
+        "agent-side-by-side",
+        "manual-only"
+      ],
+      "description": "Whether an agent may change the finding. Stop and ask the human on manual-only or needs-classification."
+    },
+    "stage": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "The migration stage. Null when it has none."
+    },
+    "dimension": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/dimension"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The dimension. Null when it has none."
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The steps to take."
+    },
+    "do_not_touch": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What not to change."
+    },
+    "blocked_on": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What must happen first."
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Questions for the human."
+    },
+    "libraries": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Libraries that offer the post-quantum algorithm."
+    },
+    "observed_by": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/observer"
+      },
+      "description": "The witnesses and probes that can see the change in a running service."
+    },
+    "raise": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "asset": {
+              "type": "string",
+              "description": "The asset."
+            },
+            "dimension": {
+              "$ref": "#/$defs/dimension",
+              "description": "The dimension."
+            },
+            "to": {
+              "$ref": "#/$defs/posture",
+              "description": "The new expectation."
+            }
+          },
+          "required": [
+            "asset",
+            "dimension",
+            "to"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The expectation to raise once the change is made. Null when there is none."
+    },
+    "probe": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/probe_line"
+      },
+      "description": "With `--probe` on row 3: what each endpoint of the asset uses. Absent otherwise."
+    },
+    "probe_note": {
+      "type": "string",
+      "description": "With `--probe`: why nothing was probed. Absent otherwise."
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "row",
+    "eligibility",
+    "stage",
+    "dimension",
+    "steps",
+    "do_not_touch",
+    "blocked_on",
+    "questions",
+    "libraries",
+    "observed_by",
+    "raise"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "posture": {
+      "enum": [
+        "classical",
+        "pq-offered",
+        "pq-preferred",
+        "pq-required"
+      ],
+      "description": "A post-quantum posture, from weakest to strongest: classical, pq-offered, pq-preferred, pq-required."
+    },
+    "dimension": {
+      "enum": [
+        "key_exchange",
+        "signature",
+        "stored_data"
+      ],
+      "description": "What the posture is about: key exchange, signatures, or stored data."
+    },
+    "observer": {
+      "enum": [
+        "handshake",
+        "client",
+        "file",
+        "command",
+        "tls-probe",
+        "ssh-probe"
+      ],
+      "description": "A witness kind or a probe that can see the finding in a running service."
+    },
+    "probe_line": {
+      "type": "object",
+      "description": "What `--probe` read from one endpoint.",
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "description": "The endpoint."
+        },
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The group of the handshake that offers both kinds, post-quantum first. Null when none was read."
+        },
+        "pqc": {
+          "type": "boolean",
+          "description": "True when that handshake chose a post-quantum group."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why the endpoint could not be read. Absent when it was read."
+        }
+      },
+      "required": [
+        "endpoint",
+        "group",
+        "pqc"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

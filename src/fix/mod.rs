@@ -12,11 +12,11 @@ use crate::model::{Finding, PathClass};
 use crate::ontology::HybridSetting;
 use crate::plan::{Eligibility, plan};
 use crate::report::cbom::check_output_target;
-use crate::report::text::escape;
+use crate::report::text::{escape, shown_path};
 use crate::rules::load_rules;
 use crate::scan::scan;
 use crate::tree::{Tree, overlay};
-use anyhow::{Context as _, anyhow, bail};
+use anyhow::{anyhow, bail};
 use codemods::{Codemod, Context, Edit, apply, codemod_for, group_for, warning};
 use serde::Serialize;
 use std::io::Write;
@@ -101,15 +101,16 @@ pub fn fix_with(
         _ => None,
     };
     let r = scan(tree, control, as_of);
-    let f = r
-        .findings
-        .iter()
-        .find(|f| f.id == id)
-        .ok_or_else(|| anyhow!("unknown id {}: run scan to list the ids", escape(id)))?;
+    let f = r.findings.iter().find(|f| f.id == id).ok_or_else(|| {
+        anyhow!(
+            "unknown id {}; run `pqc-anything scan` to list the ids",
+            escape(id)
+        )
+    })?;
     let p = escape(&f.path);
     let Some(c) = codemod_for(f) else {
         bail!(
-            "no codemod for rule {}: run plan {} for what to do",
+            "no codemod for rule {}; run `pqc-anything plan {}` for what to do",
             escape(&f.rule),
             escape(id)
         );
@@ -119,27 +120,32 @@ pub fn fix_with(
     match advice.eligibility {
         Eligibility::Agent | Eligibility::AgentSideBySide => {}
         Eligibility::NeedsClassification => {
-            bail!("{p}: declare the asset in .pqc-anything/config.yaml first")
+            bail!(
+                "{p}: no asset claims this path; declare the asset in .pqc-anything/config.yaml first"
+            )
         }
-        _ => bail!("{p}: plan {} says an agent may not change it", escape(id)),
+        _ => bail!(
+            "{p}: plan says an agent may not change it; follow `pqc-anything plan {}`",
+            escape(id)
+        ),
     }
     match control.path_class(&f.path) {
         PathClass::Product => {}
-        PathClass::Vendor => bail!("{p}: a vendor path comes from upstream: fix it there"),
-        _ => bail!("{p}: not a product path, so not debt to fix"),
+        PathClass::Vendor => bail!("{p}: a vendor path comes from upstream; fix it there"),
+        _ => bail!(
+            "{p}: not a product path, so not debt to fix; leave it, or class it under `paths` in config.yaml"
+        ),
     }
     if control.is_protected(&f.path) {
-        bail!("{p}: matches a `protected` glob: a human changes it");
+        bail!("{p}: matches a `protected` glob; a human changes it");
     }
     if is_loaded_control(&f.path) {
-        bail!("{p}: a control file: fix never edits one");
+        bail!("{p}: a control file, which fix never edits; edit it by hand");
     }
     check_path(root, &f.path)?;
-    let before = tree
-        .read(&f.path)
-        .with_context(|| format!("cannot read {p}"))?;
+    let before = tree.read(&f.path).map_err(|e| cannot_read(&p, &e))?;
     let text = std::str::from_utf8(&before)
-        .map_err(|_| anyhow!("{p}: the file is not UTF-8: edit it by hand"))?;
+        .map_err(|_| anyhow!("{p}: the file is not UTF-8; edit it by hand"))?;
     let asset = f
         .asset
         .as_deref()
@@ -184,13 +190,14 @@ pub fn fix_with(
         ));
         return Ok(report);
     }
-    let Some(e) = edit(c, f, text, &cx).map_err(|why| anyhow!("{p}: {}", escape(&why)))? else {
+    let refused = |why: String| anyhow!("{p}: {}", escape(&why)); // error-advice: inner
+    let Some(e) = edit(c, f, text, &cx).map_err(refused)? else {
         report.reasons.push(already_offers(f, control));
         return Ok(report);
     };
     if !text.is_char_boundary(e.at) {
         bail!(
-            "{p}: the edit's offset {} is outside the file or inside a character",
+            "{p}: the edit's offset {} is outside the file or inside a character; this is a bug, report it as SECURITY.md says",
             e.at
         );
     }
@@ -231,8 +238,12 @@ pub fn fix_with(
     report.patch = diff::unified(&f.path, text, &after);
     match (target, out) {
         (Target::File(_), Some(out)) => {
-            std::fs::write(&out, &report.patch)
-                .with_context(|| format!("cannot write {}", out.display()))?;
+            std::fs::write(&out, &report.patch).map_err(|e| {
+                anyhow!(
+                    "cannot write {}: {e}; check that you can write there",
+                    shown_path(&out)
+                )
+            })?;
             report.written = Some(out.display().to_string());
         }
         (Target::WorkingTree, _) => {
@@ -279,18 +290,17 @@ fn already_offers(f: &Finding, control: &Control) -> String {
 pub fn check_path(root: &Path, path: &str) -> anyhow::Result<()> {
     if path.chars().any(|c| c.is_control() || c == '"') {
         bail!(
-            "{}: the path holds a control character or a quote, which a patch cannot name",
+            "{}: the path holds a control character or a quote, which a patch cannot name; edit the file by hand",
             escape(path)
         );
     }
     let mut at = root.to_path_buf();
     for part in path.split('/') {
         at.push(part);
-        let m = std::fs::symlink_metadata(&at)
-            .with_context(|| format!("cannot read {}", escape(path)))?;
+        let m = std::fs::symlink_metadata(&at).map_err(|e| cannot_read(&escape(path), &e))?;
         if m.is_symlink() {
             bail!(
-                "{}: a symbolic link lies between the root and the file: fix never writes through one",
+                "{}: a symbolic link lies between the root and the file, and fix never writes through one; edit the file by hand",
                 escape(path)
             );
         }
@@ -303,25 +313,26 @@ pub fn check_path(root: &Path, path: &str) -> anyhow::Result<()> {
 pub fn write_checked(root: &Path, path: &str, before: &[u8], after: &[u8]) -> anyhow::Result<()> {
     let file = root.join(path);
     let p = escape(path);
-    let now = std::fs::read(&file).with_context(|| format!("cannot read {p}"))?;
+    let now = std::fs::read(&file).map_err(|e| cannot_read(&p, &e))?;
     if now != before {
-        bail!("{p} changed since it was read: run fix again");
+        bail!("{p} changed since it was read; run fix again");
     }
-    let name = file
-        .file_name()
-        .ok_or_else(|| anyhow!("{p}: not a file name"))?;
+    let name = file.file_name().ok_or_else(|| {
+        anyhow!("{p}: not a file name; this is a bug, report it as SECURITY.md says")
+    })?;
     let tmp = file.with_file_name(format!(".{}.pqc-anything-fix", name.to_string_lossy()));
     let perms = std::fs::metadata(&file)?.permissions();
     let mut w = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&tmp)
-        .with_context(|| {
-            let t = tmp.strip_prefix(root).unwrap_or(&tmp).to_string_lossy();
-            format!(
-                "cannot create {}: remove it if an earlier fix left it",
-                escape(&t)
-            )
+        .map_err(|e| {
+            let t = shown_path(tmp.strip_prefix(root).unwrap_or(&tmp));
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                anyhow!("cannot create {t}: it exists; remove it if an earlier fix left it")
+            } else {
+                anyhow!("cannot create {t}: {e}; check that you can write in that directory")
+            }
         })?;
     let done = w
         .write_all(after)
@@ -331,5 +342,9 @@ pub fn write_checked(root: &Path, path: &str, before: &[u8], after: &[u8]) -> an
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    done.with_context(|| format!("cannot write {p}"))
+    done.map_err(|e| anyhow!("cannot write {p}: {e}; check that you can write the file"))
+}
+
+fn cannot_read(p: &str, e: &std::io::Error) -> anyhow::Error {
+    anyhow!("cannot read {p}: {}", crate::tree::read_error(e)) // error-advice: inner
 }

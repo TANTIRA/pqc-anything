@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pqc-anything scan --check-targets --json",
+  "description": "The report of `pqc-anything scan --check-targets --json`: the keys of `scan --json`, then `targets`.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "The version of this document's shape. It goes up when a key is removed or renamed, or a key changes its type. A new key does not change it."
+    },
+    "as_of": {
+      "$ref": "scan.schema.json#/properties/as_of"
+    },
+    "findings": {
+      "$ref": "scan.schema.json#/properties/findings"
+    },
+    "not_assessed": {
+      "$ref": "scan.schema.json#/properties/not_assessed"
+    },
+    "screened_only": {
+      "$ref": "scan.schema.json#/properties/screened_only"
+    },
+    "agility": {
+      "$ref": "scan.schema.json#/properties/agility"
+    },
+    "stages": {
+      "$ref": "scan.schema.json#/properties/stages"
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/target"
+      },
+      "description": "One outcome for each target in config.yaml, in its order."
+    }
+  },
+  "required": [
+    "schema_version",
+    "as_of",
+    "findings",
+    "not_assessed",
+    "screened_only",
+    "agility",
+    "stages",
+    "targets"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "target": {
+      "type": "object",
+      "description": "The outcome for one target.",
+      "properties": {
+        "target": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The index of the target in `targets` in config.yaml, from 0."
+        },
+        "due": {
+          "type": "boolean",
+          "description": "True when the target date has passed on the scan date."
+        },
+        "missed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The in-scope assets below the target. Empty before the date."
+        },
+        "capable_only": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The assets that can meet the target but were not seen to. Empty before the date."
+        },
+        "left_out": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The in-scope assets that nothing in this release can observe."
+        }
+      },
+      "required": [
+        "target",
+        "due",
+        "missed",
+        "capable_only",
+        "left_out"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

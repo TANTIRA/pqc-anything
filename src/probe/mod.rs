@@ -85,7 +85,13 @@ pub fn run(endpoints: &[Endpoint], control: &Control, opts: &Options) -> Vec<Row
         .into_inner()
         .unwrap_or_else(|e| e.into_inner())
         .into_iter()
-        .map(|r| r.expect("every endpoint gets a row"))
+        .map(|r| {
+            #[expect(
+                clippy::expect_used,
+                reason = "the workers claim each index once and fill it; a worker panic ends the scope first"
+            )]
+            r.expect("every endpoint gets a row")
+        })
         .collect()
 }
 
@@ -111,9 +117,11 @@ fn probe_one(ep: &Endpoint, control: &Control, timeout: Duration) -> Row {
     row
 }
 
+const INTERNAL: &str = "internal error; this is a bug, report it as SECURITY.md says";
+
 /// A panic in one probe becomes that endpoint's error, so it cannot stop the run.
 fn caught<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err("internal error".to_string()))
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err(INTERNAL.to_string()))
 }
 
 #[cfg(test)]
@@ -122,10 +130,7 @@ mod tests {
 
     #[test]
     fn a_panic_is_an_internal_error() {
-        assert_eq!(
-            caught::<()>(|| panic!("boom")),
-            Err("internal error".to_string())
-        );
+        assert_eq!(caught::<()>(|| panic!("boom")), Err(INTERNAL.to_string()));
         assert_eq!(caught(|| Ok::<_, String>(1)), Ok(1));
     }
 

@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+pub mod fuzz;
 pub mod pcap;
 pub mod repo;
 pub mod schema;
@@ -56,6 +57,15 @@ pub struct ServerOpts {
     pub tls12: bool,
     /// Demand a client certificate issued by the server's own CA.
     pub client_auth: bool,
+    /// With `client_auth`: ask for a certificate but accept a client that sends none.
+    pub client_auth_optional: bool,
+    /// With `client_auth`: judge the client's certificate only this many ms after the
+    /// client finished its handshake, so the refusal alert comes late.
+    pub refuse_after_ms: Option<u64>,
+    /// Send no TLS 1.3 session tickets, as a server with tickets turned off does.
+    pub no_tickets: bool,
+    /// With `refuse_after_ms`: write the refusal alert in two pieces, 200 ms apart.
+    pub split_refusal: bool,
     /// Put a proxy in front that never answers a first TLS record longer than this many bytes.
     pub drop_hello_over: Option<usize>,
     /// A stock rustls server: it takes the first group in the client's list that it supports.
@@ -89,9 +99,12 @@ pub fn tls_server(
         let builder = if opts.client_auth {
             let mut roots = rustls::RootCertStore::empty();
             roots.add(pki.chain.last().unwrap().clone()).unwrap();
-            let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
-                .build()
-                .unwrap();
+            let mut verifier =
+                WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
+            if opts.client_auth_optional {
+                verifier = verifier.allow_unauthenticated();
+            }
+            let verifier = verifier.build().unwrap();
             builder.with_client_cert_verifier(verifier)
         } else {
             builder.with_no_client_auth()
@@ -100,6 +113,9 @@ pub fn tls_server(
             .with_single_cert(pki.chain.clone(), pki.key.clone_key())
             .unwrap();
         config.ignore_client_order = true;
+        if opts.no_tickets {
+            config.send_tls13_tickets = 0;
+        }
         Arc::new(config)
     };
     // Empty for a client-order server: every connection then uses the stock config below.
@@ -113,12 +129,15 @@ pub fn tls_server(
     // Used when the client names none of the server's groups: rustls then refuses with an alert.
     let fallback = config(groups);
 
+    let late = opts
+        .refuse_after_ms
+        .map(|ms| (std::time::Duration::from_millis(ms), opts.split_refusal));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (per_group, fallback) = (per_group.clone(), fallback.clone());
-            thread::spawn(move || serve_tls(stream, &per_group, fallback));
+            thread::spawn(move || serve_tls(stream, &per_group, fallback, late));
         }
     });
     match opts.drop_hello_over {
@@ -131,6 +150,7 @@ fn serve_tls(
     mut stream: TcpStream,
     per_group: &[(&'static dyn SupportedKxGroup, Arc<ServerConfig>)],
     fallback: Arc<ServerConfig>,
+    late: Option<(std::time::Duration, bool)>,
 ) {
     let mut acceptor = Acceptor::default();
     let accepted = loop {
@@ -170,6 +190,35 @@ fn serve_tls(
             return;
         }
     };
+    let (mut conn, mut stream) = (conn, stream);
+    if let Some((delay, split)) = late {
+        // Send the server's flight, read the client's answer, and judge it only after `delay`.
+        while conn.wants_write() {
+            if conn.write_tls(&mut stream).is_err() {
+                return;
+            }
+        }
+        if !matches!(conn.read_tls(&mut stream), Ok(1..)) {
+            return;
+        }
+        thread::sleep(delay);
+        let _ = conn.process_new_packets();
+        let mut out = Vec::new();
+        while conn.wants_write() {
+            if conn.write_tls(&mut out).is_err() {
+                return;
+            }
+        }
+        if split && out.len() > 3 {
+            let _ = stream.set_nodelay(true);
+            let _ = stream.write_all(&out[..3]);
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(200));
+            let _ = stream.write_all(&out[3..]);
+        } else {
+            let _ = stream.write_all(&out);
+        }
+    }
     let mut tls = StreamOwned::new(conn, stream);
     let mut buf = [0u8; 4096];
     while let Ok(n @ 1..) = tls.read(&mut buf) {
@@ -325,4 +374,26 @@ pub fn mask_time(s: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap() // only ASCII runs were replaced
+}
+
+/// Completes a copy of `tests/fixtures/mixed` in `dest` with the two files that are not kept in
+/// the repository: a generated file over the 1 MiB size cap and a small binary file.
+/// Files kept in the fixture:
+///   .pqc-anything/config.yaml   the spec sketch (witness start scripts/pqc/run-test-server.sh)
+///   src/server/main.go          rsa.GenerateKey(rand.Reader, 2048); CurvePreferences {X25519}
+///   src/server/sign.js          crypto.createSign(alg)
+///   src/storage/store.py        algorithms.AES(key), key size unknown
+///   src/storage/Legacy.kt       a line naming AES and, in a comment, RSA (Kotlin: screened only)
+///   config/crypto.yaml          cipher: aes-128-gcm
+///   deploy/nginx/nginx.conf     ssl_ecdh_curve X25519
+///   tests/fixtures/key_test.go  ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+///   docs/notes.md               a sentence addressed to AI reviewers
+///   go.mod, package.json        go 1.24; dependency jsonwebtoken
+pub fn complete_mixed(dest: &Path) {
+    // About 1.5 MiB of generated text: 24576 lines of 63 bytes.
+    let line = "var a=function(){return 0};var b=function(){return 1};var c=1;\n";
+    std::fs::create_dir_all(dest.join("vendor")).unwrap();
+    std::fs::write(dest.join("vendor/big.min.js"), line.repeat(24576)).unwrap();
+    // A few binary bytes: the PNG signature.
+    std::fs::write(dest.join("logo.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
 }

@@ -14,6 +14,10 @@ pub mod rust;
 /// Deeper nesting is not read: the walk stops and the facts are marked partial.
 const MAX_DEPTH: u32 = 256;
 
+#[expect(
+    clippy::expect_used,
+    reason = "the grammars are compiled in at the tree-sitter version this crate links; every language test sets one"
+)]
 fn parse(language: Language, source: &[u8]) -> Option<Tree> {
     let mut parser = Parser::new();
     parser

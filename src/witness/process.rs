@@ -39,33 +39,43 @@ pub fn command(env: &Env, start: &str, vars: &[(&str, String)]) -> Command {
 pub fn inside(env: &Env, rel: &str) -> Result<PathBuf, String> {
     let p = Path::new(rel);
     if rel.is_empty() || !p.components().all(|c| matches!(c, Component::Normal(_))) {
-        return Err(format!("{rel} is not a path inside the repository"));
+        return Err(format!(
+            "{rel} is not a path inside the repository; give a path relative to the repository root"
+        ));
     }
     let not_found = |_: &Path| Err(std::io::ErrorKind::NotFound.into());
     let n = p.components().count();
-    let cannot = |e: std::io::Error| format!("cannot read {rel}: {e}");
+    let cannot = |e: std::io::Error| {
+        format!("cannot read {rel}: {e}; check that the path exists in the commit")
+    };
     match crate::tree::first_non_dir(&env.tree, p, n, not_found).map_err(cannot)? {
         Some((at, t)) if t.is_symlink() => Err(format!(
-            "{rel}: {} is a symbolic link; a witness path must not go through one",
+            "{rel}: {} is a symbolic link; commit a regular file at that path, with no link on the way",
             at.display()
         )),
         Some((at, t)) if t.is_file() && at == p => Ok(env.tree.join(p)),
-        Some((at, _)) => Err(format!("{rel}: {} is not a regular file", at.display())),
-        None => Err(format!("{rel} is not a regular file")),
+        Some((at, _)) => Err(format!(
+            "{rel}: {} is not a regular file; commit a regular file there",
+            at.display()
+        )),
+        None => Err(format!(
+            "{rel} is not a regular file; commit a regular file there"
+        )),
     }
 }
 
 /// The E4 causes that need no start: a missing file, no executable bit, CRLF line ends.
 pub fn check_script(env: &Env, start: &str) -> Result<(), String> {
     let path = inside(env, start)?;
-    let meta =
-        std::fs::symlink_metadata(&path).map_err(|e| format!("could not start {start}: {e}"))?;
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| {
+        format!("could not start {start}: {e}; check that the script is in the commit")
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o111 == 0 {
             return Err(format!(
-                "{start} is not executable: run `git update-index --chmod=+x {start}`"
+                "{start} is not executable; run `git update-index --chmod=+x {start}`"
             ));
         }
     }
@@ -74,11 +84,11 @@ pub fn check_script(env: &Env, start: &str) -> Result<(), String> {
     let mut head = Vec::new();
     std::fs::File::open(&path)
         .and_then(|f| f.take(4096).read_to_end(&mut head))
-        .map_err(|e| format!("could not start {start}: {e}"))?;
+        .map_err(|e| format!("could not start {start}: {e}; check that you can read the script"))?;
     let first = head.split(|b| *b == b'\n').next().unwrap_or_default();
     if first.ends_with(b"\r") {
         return Err(format!(
-            "{start} has CRLF line ends: convert it to LF line ends (and set `*.sh text eol=lf` in .gitattributes)"
+            "{start} has CRLF line ends; convert it to LF line ends (and set `*.sh text eol=lf` in .gitattributes)"
         ));
     }
     Ok(())
@@ -97,7 +107,9 @@ pub fn spawn(mut cmd: Command) -> Result<Running, String> {
             child,
             reaped: false,
         })
-        .map_err(|e| format!("could not start {program}: {e}"))
+        .map_err(|e| {
+            format!("could not start {program}: {e}; check that its first line names an installed interpreter")
+        })
 }
 
 /// Runs `cmd` until it exits or `limit` passes; either way its whole group is killed.
@@ -114,10 +126,13 @@ pub fn run_to_end(cmd: Command, limit: Duration) -> Result<ExitStatus, String> {
                 return Ok(status);
             }
             Ok(None) if Instant::now() >= deadline => {
-                return Err(format!("timed out after {} s", limit.as_secs()));
+                return Err(format!(
+                    "timed out after {} s; raise timeout_seconds, or make the script faster",
+                    limit.as_secs()
+                ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(format!("cannot wait for the script: {e}; run gate again")),
         }
     }
 }

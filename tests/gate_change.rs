@@ -36,6 +36,8 @@ fn edit_add_delete_rename_and_mode_change_are_each_reported_once() {
     )
     .unwrap();
     r.write("new/name.txt", &lines(20).replace("line 7", "seven"));
+    // Windows has no file modes: there, tool.sh does not change.
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let p = r.dir.path().join("tool.sh");
@@ -44,7 +46,7 @@ fn edit_add_delete_rename_and_mode_change_are_each_reported_once() {
     let head = r.commit("head");
 
     let files = changed_files(r.dir.path(), &base, &head).unwrap();
-    assert_eq!(files.len(), 5, "{files:?}");
+    assert_eq!(files.len(), if cfg!(unix) { 5 } else { 4 }, "{files:?}");
     let e = one(&files, "edit.txt");
     assert_eq!(e.status, Status::Modified);
     assert_eq!(
@@ -66,12 +68,14 @@ fn edit_add_delete_rename_and_mode_change_are_each_reported_once() {
     let n = one(&files, "new/name.txt");
     assert_eq!(n.status, Status::Renamed);
     assert_eq!(n.old_path.as_deref(), Some("old/name.txt"));
-    let m = one(&files, "tool.sh");
-    assert_eq!(m.status, Status::Modified);
-    assert_eq!(
-        (m.old_mode.as_deref(), m.new_mode.as_deref()),
-        (Some("100755"), Some("100644"))
-    );
+    if cfg!(unix) {
+        let m = one(&files, "tool.sh");
+        assert_eq!(m.status, Status::Modified);
+        assert_eq!(
+            (m.old_mode.as_deref(), m.new_mode.as_deref()),
+            (Some("100755"), Some("100644"))
+        );
+    }
 
     let map = renames(&files);
     assert_eq!(map.len(), 1);
@@ -79,6 +83,7 @@ fn edit_add_delete_rename_and_mode_change_are_each_reported_once() {
     assert_eq!(RENAME_THRESHOLD, 50);
 }
 
+#[cfg(unix)] // a symbolic link
 #[test]
 fn a_type_change_is_type_changed() {
     let r = Repo::new();
@@ -211,9 +216,12 @@ fn resolve_in_a_shallow_clone_names_fetch_depth() {
     r.commit("two");
     let into = tempfile::tempdir().unwrap();
     let clone = into.path().join("clone");
+    // A file URL has `/` separators and a path that starts with `/`, before a Windows drive too.
+    let dir = r.dir.path().display().to_string().replace('\\', "/");
+    let slash = if dir.starts_with('/') { "" } else { "/" };
     let out = Command::new("git")
         .args(["clone", "-q", "--depth", "1"])
-        .arg(format!("file://{}", r.dir.path().display()))
+        .arg(format!("file://{slash}{dir}"))
         .arg(&clone)
         .output()
         .unwrap();
@@ -287,6 +295,7 @@ fn git_ok(dir: &Path, args: &[&str]) {
     );
 }
 
+#[cfg(unix)] // file modes and symbolic links
 #[test]
 fn export_writes_the_commit_not_the_working_tree_and_keeps_mode_and_links() {
     use std::os::unix::fs::PermissionsExt;
@@ -502,10 +511,16 @@ fn export_never_writes_through_a_link_it_wrote() {
     let into = tempfile::tempdir().unwrap();
     let res = export(r.dir.path(), &c, into.path());
     assert!(is_empty_dir(&target), "wrote outside the target directory");
-    if folds_case(into.path()) {
+    if cfg!(windows) {
+        let err = res.unwrap_err().to_string();
+        assert!(err.contains("links cannot be exported"), "{err}");
+    } else if folds_case(into.path()) {
         let err = res.unwrap_err().to_string();
         assert!(err.contains("collides with"), "{err}");
-        assert!(err.contains("the commit cannot be exported here"), "{err}");
+        assert!(
+            err.contains("run gate on a case-sensitive filesystem"),
+            "{err}"
+        );
     } else {
         res.unwrap();
         assert_eq!(

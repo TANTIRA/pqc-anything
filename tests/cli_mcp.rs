@@ -287,6 +287,42 @@ fn scan_refuses_unknown_arguments() {
     }
 }
 
+/// C-1: a long name is cut after it is escaped, never inside an escape, and keeps both quotes.
+/// With 117 `x` the cut falls before `\u{1}`; with 112 the escape fits whole, and `'` stays
+/// unescaped, as `{:?}` writes a string.
+#[test]
+fn a_long_shown_name_keeps_its_quotes_and_whole_escapes() {
+    let d = fixture();
+    for (n, whole) in [
+        (117, None),
+        (112, Some(format!("{}\\u{{1}}'", "x".repeat(112)))),
+    ] {
+        let key = format!("{}\u{1}'yyy", "x".repeat(n));
+        let mut args = serde_json::Map::new();
+        args.insert(key, json!(1));
+        let (out, _, _) = session(d.path(), &[call(1, Value::Object(args))]);
+        let (err, msg) = result(&out, 0);
+        assert!(err);
+        let msg = msg.as_str().unwrap();
+        assert!(msg.chars().count() < 200, "{msg}");
+        let quoted = msg
+            .strip_prefix("unknown argument \"")
+            .and_then(|m| m.split_once("\"; remove it"))
+            .unwrap_or_else(|| panic!("both quotes: {msg}"))
+            .0;
+        for (i, _) in quoted.match_indices("\\u") {
+            assert!(
+                quoted[i..].starts_with("\\u{") && quoted[i..].contains('}'),
+                "broken escape: {msg}"
+            );
+        }
+        match &whole {
+            Some(w) => assert_eq!(quoted, w, "{msg}"),
+            None => assert_eq!(quoted, "x".repeat(117), "{msg}"),
+        }
+    }
+}
+
 #[test]
 fn bad_input_gets_protocol_errors() {
     let d = fixture();
@@ -510,6 +546,8 @@ fn git(dir: &Path, args: &[&str]) {
         .arg("-C")
         .arg(dir)
         .args(args)
+        .env("GIT_CONFIG_GLOBAL", "")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
     assert!(
@@ -533,6 +571,9 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
 fn repo(branch: &str) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     git(d.path(), &["init", "-q", "-b", branch]);
+    // No background `git maintenance` may change .git while a test snapshots it.
+    git(d.path(), &["config", "maintenance.auto", "false"]);
+    git(d.path(), &["config", "gc.auto", "0"]);
     git(d.path(), &["config", "user.name", "test"]);
     git(d.path(), &["config", "user.email", "test@example.invalid"]);
     git(d.path(), &["config", "commit.gpgsign", "false"]);

@@ -10,7 +10,7 @@ use crate::config::Control;
 use crate::model::Dimension;
 use crate::probe::DEFAULT_TIMEOUT_MS;
 use crate::probe::offer::{Group, groups, offers, scheme_of, schemes};
-use anyhow::{Context, anyhow};
+use anyhow::anyhow;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair,
     PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_44, PKCS_ML_DSA_65, PKCS_ML_DSA_87,
@@ -119,9 +119,15 @@ pub fn start(
     };
     let (kx, key_dim) = (dim == Dimension::KeyExchange, dim == Dimension::Signature);
     if !kx && !key_dim {
-        return Err(anyhow!("the client witness does not read {dim:?}"));
+        return Err(anyhow!(
+            "the client witness does not read {dim:?}; set `dimension` to key_exchange or signature"
+        ));
     }
-    let no_pqc = |what: &str| anyhow!("no {what} counts as PQC at category {min_category}");
+    let no_pqc = |what: &str| {
+        anyhow!(
+            "no {what} counts as PQC at category {min_category}; lower min_category for this asset"
+        )
+    };
 
     // The other dimension is left open: both kinds, in the client's order.
     let group_list: Vec<Group> = match &o.kx {
@@ -164,7 +170,9 @@ pub fn start(
     .with_no_client_auth()
     .with_cert_resolver(resolver.clone());
 
-    let listener = TcpListener::bind("127.0.0.1:0").context("cannot bind 127.0.0.1:0")?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| {
+        anyhow!("cannot bind 127.0.0.1:0: {e}; check that this machine allows local TCP servers")
+    })?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
     let shared = Arc::new(Shared {
@@ -242,7 +250,11 @@ fn chain(scheme: SignatureScheme, provider: &CryptoProvider) -> anyhow::Result<C
         SignatureScheme::ML_DSA_65 => &PKCS_ML_DSA_65,
         SignatureScheme::ML_DSA_87 => &PKCS_ML_DSA_87,
         SignatureScheme::ECDSA_NISTP256_SHA256 => &PKCS_ECDSA_P256_SHA256,
-        other => return Err(anyhow!("no test chain for {other:?}")),
+        other => {
+            return Err(anyhow!(
+                "no test chain for {other:?}; this is a bug, report it as SECURITY.md says"
+            ));
+        }
     };
     let name = scheme_of(scheme).map_or("?", |s| s.ontology_name);
     let mut params = CertificateParams::new(Vec::<String>::new())?;

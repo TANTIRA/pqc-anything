@@ -80,11 +80,13 @@ pub fn accept(e: &Expected, pairs: &[Pair], d: &Decision) -> Result<(), Vec<Stri
             p.state == State::Same || added_by_fix(p)
         };
         if !ok {
-            let f = p
-                .head
-                .as_ref()
-                .or(p.base.as_ref())
-                .expect("a pair has a side");
+            let Some(f) = p.head.as_ref().or(p.base.as_ref()) else {
+                out.push(format!(
+                    "{} a pair without a finding: not part of this fix",
+                    word(p)
+                ));
+                continue;
+            };
             out.push(format!(
                 "{} {} {}:{} ({}): not part of this fix",
                 word(p),

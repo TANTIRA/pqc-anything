@@ -1,0 +1,47 @@
+name: Bug report
+description: A wrong finding, a missed finding, a crash, or a command that does not do what the README says.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste a private key, a token, a password, private code or private configuration.**
+        Cut the example down to the smallest file that still shows the problem, and replace
+        names and values that are yours. Issues are public.
+
+        For a security problem, do not open an issue. Follow [SECURITY.md](https://github.com/TANTIRA/pqc-anything/blob/main/SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you see, and what did you expect to see?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The smallest file or steps that show the problem. For a wrong or missed finding, give the file and the finding as printed.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Output of pqc-anything --version
+      placeholder: pqc-anything 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: The command you ran
+      placeholder: pqc-anything scan . --json
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and how you installed
+      placeholder: macOS 15, npm install -g pqc-anything
+    validations:
+      required: false

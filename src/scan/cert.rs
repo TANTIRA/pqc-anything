@@ -77,10 +77,13 @@ pub fn cert_findings(path: &str, bytes: &[u8], ont: &Ontology) -> Outcome {
         ssh_finding(path, bytes, ont)
     } else {
         let mut acc = Acc::default();
-        if bytes.windows(10).any(|w| w == b"-----BEGIN") {
+        // A DER certificate can hold the bytes `-----BEGIN` (in a name, or in data after it), so
+        // DER that parses is read as DER; a PEM header is looked for only when it does not.
+        let der = cert_read(bytes, ont);
+        if der.is_none() && bytes.windows(10).any(|w| w == b"-----BEGIN") {
             pem_blocks(bytes, ont, &mut acc);
         } else {
-            acc.add(1, "certificate", cert_read(bytes, ont));
+            acc.add(1, "certificate", der);
             // shortcut: DER certificates after the first are noted, not read; loop if bundles appear.
             if parse_x509_certificate(bytes).is_ok_and(|(rest, _)| !rest.is_empty()) {
                 acc.unreadable
@@ -435,9 +438,55 @@ mod tests {
         assert!(one.unreadable.is_empty(), "{:?}", one.unreadable);
     }
 
+    /// An RSA-2048 DER certificate, built in memory; no private key leaves this function.
+    fn rsa_der(subject: Option<&str>) -> Vec<u8> {
+        let key =
+            rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)
+                .unwrap();
+        let mut params =
+            rcgen::CertificateParams::new(vec!["pem-marker.example".to_string()]).unwrap();
+        if let Some(name) = subject {
+            let mut dn = rcgen::DistinguishedName::new();
+            dn.push(rcgen::DnType::CommonName, name);
+            params.distinguished_name = dn;
+        }
+        params.self_signed(&key).unwrap().der().to_vec()
+    }
+
+    #[test]
+    fn a_der_certificate_that_holds_a_pem_marker_is_still_read_as_der() {
+        // A DER certificate can hold the bytes `-----BEGIN` (in a name, or in data after it).
+        // It must be read as DER, not sent down the PEM path, where it yields no finding at all.
+        let mut tail = rsa_der(None);
+        tail.extend_from_slice(b" -----BEGIN junk\n");
+        let o = cert_findings("tail.der", &tail, &Ontology::embedded());
+        assert_eq!(o.findings.len(), 1, "{:?}", o.unreadable);
+        assert_eq!(o.findings[0].kind, Kind::LegacyUse);
+        assert_eq!(o.findings[0].algorithm.as_deref(), Some("RSA"));
+        assert_eq!(
+            o.unreadable,
+            ["file: data after the first certificate not read"]
+        );
+
+        // The same marker inside the subject name is enough to trigger it too.
+        let named = cert_findings(
+            "cn.der",
+            &rsa_der(Some("-----BEGIN")),
+            &Ontology::embedded(),
+        );
+        assert!(named.unreadable.is_empty(), "{:?}", named.unreadable);
+        assert_eq!(named.findings.len(), 1);
+        assert_eq!(named.findings[0].algorithm.as_deref(), Some("RSA"));
+    }
+
     #[test]
     fn private_keys_are_not_read() {
-        let pem = b"-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY-----\n";
+        // Split, so that scripts/check-secrets.sh finds no key block in this file.
+        let pem = concat!(
+            "-----BEGIN ",
+            "PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY-----\n"
+        )
+        .as_bytes();
         let o = on(pem);
         assert!(o.findings.is_empty());
         assert_eq!(o.unreadable, ["block 1: private key, not read"]);
@@ -446,7 +495,13 @@ mod tests {
     #[test]
     fn a_private_key_beside_a_certificate_leaves_the_certificate_read() {
         let mut b = fixture("rsa2048-leaf.crt");
-        b.extend(b"-----BEGIN PRIVATE KEY-----\nbm90IGEga2V5\n-----END PRIVATE KEY-----\n");
+        b.extend(
+            concat!(
+                "-----BEGIN ",
+                "PRIVATE KEY-----\nbm90IGEga2V5\n-----END PRIVATE KEY-----\n"
+            )
+            .as_bytes(),
+        );
         let o = on(&b);
         assert_eq!(o.findings.len(), 1);
         assert_eq!(o.unreadable, ["block 2: private key, not read"]);

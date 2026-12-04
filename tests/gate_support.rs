@@ -121,11 +121,11 @@ fn repo_and_peer_work() {
     assert_eq!(git_out(&repo, &["rev-parse", &format!("{merge}^2")]), tip);
     assert_eq!(git_out(&repo, &["rev-parse", "HEAD"]), merge);
 
-    // A script is executable once committed.
+    // A script is executable once committed (Windows has no file modes).
     repo.script("tools/run.sh", "echo hi\n");
     repo.commit("script");
     let staged = git_out(&repo, &["ls-files", "-s", "tools/run.sh"]);
-    assert!(staged.starts_with("100755"), "{staged}");
+    assert!(staged.starts_with("100755") || !cfg!(unix), "{staged}");
     repo.remove("tools/run.sh");
     repo.commit("remove script");
     assert!(git_out(&repo, &["ls-files", "tools"]).is_empty());

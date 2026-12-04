@@ -45,6 +45,8 @@ fn support_servers_answer() {
 use pqc_anything::ontology::Ontology;
 use pqc_anything::probe::offer::{Offers, offers};
 use pqc_anything::probe::tls::{Outcome, handshake, roots};
+
+const CLIENT_CERT_DEMANDED: &str = "not probed: the server demands a client certificate; probe sends none, so read this endpoint another way, such as a capture";
 use pqc_anything::probe::{Endpoint, Protocol};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -68,6 +70,10 @@ fn ep(addr: SocketAddr) -> Endpoint {
 }
 
 const T: Duration = Duration::from_secs(5);
+
+/// The longest one connection to a closed port may take. Windows tries a refused loopback
+/// connection again for about two seconds before it reports the refusal; still under `T`.
+const REFUSED: Duration = Duration::from_millis(if cfg!(windows) { 4000 } else { 1000 });
 
 fn run(addr: SocketAddr, trust: &Pki, offer: &pqc_anything::probe::offer::Offer) -> Outcome {
     let r = roots(Some(trust.ca_pem.as_bytes())).unwrap();
@@ -181,6 +187,85 @@ fn client_certificate_demand_is_reported() {
         run(addr, &p, &nist().kx.unwrap()[1]),
         Outcome::ClientCertDemanded
     );
+}
+
+#[test]
+fn required_client_cert_is_demanded() {
+    let p = ec();
+    let opts = ServerOpts {
+        client_auth: true,
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519], &p, opts);
+    let err = probe_tls(&trusted(addr, &p), &Control::defaults(), T).unwrap_err();
+    assert_eq!(err, CLIENT_CERT_DEMANDED);
+}
+
+#[test]
+fn late_refusal_is_still_demanded() {
+    let p = ec();
+    let opts = ServerOpts {
+        client_auth: true,
+        refuse_after_ms: Some(300),
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519], &p, opts);
+    let start = Instant::now();
+    let err = probe_tls(&trusted(addr, &p), &Control::defaults(), T).unwrap_err();
+    assert_eq!(err, CLIENT_CERT_DEMANDED);
+    assert!(start.elapsed() >= Duration::from_millis(300));
+}
+
+#[test]
+fn optional_client_cert_costs_one_wait() {
+    let p = ec();
+    let opts = ServerOpts {
+        client_auth: true,
+        client_auth_optional: true,
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519MLKEM768, kx_group::X25519], &p, opts);
+    let timeout = Duration::from_millis(2000);
+    let start = Instant::now();
+    let r = probe_tls(&trusted(addr, &p), &Control::defaults(), timeout).unwrap();
+    let took = start.elapsed();
+    assert!(r.key_exchange.posture.is_some(), "{r:?}");
+    // Before the fix: one full timeout in each of about nine handshakes.
+    assert!(took < 2 * timeout, "{took:?}");
+}
+
+#[test]
+fn a_server_without_tickets_costs_one_wait_not_one_per_handshake() {
+    let p = ec();
+    let opts = ServerOpts {
+        client_auth: true,
+        client_auth_optional: true,
+        no_tickets: true,
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519MLKEM768, kx_group::X25519], &p, opts);
+    let timeout = Duration::from_millis(1000);
+    let start = Instant::now();
+    let r = probe_tls(&trusted(addr, &p), &Control::defaults(), timeout).unwrap();
+    let took = start.elapsed();
+    assert!(r.key_exchange.posture.is_some(), "{r:?}");
+    // With the memory: one wait of about 1 s. Without it: one wait in each of about seven
+    // handshakes.
+    assert!(took < 3 * timeout, "{took:?}");
+}
+
+#[test]
+fn a_refusal_alert_that_arrives_in_two_pieces_is_still_demanded() {
+    let p = ec();
+    let opts = ServerOpts {
+        client_auth: true,
+        refuse_after_ms: Some(0),
+        split_refusal: true,
+        ..Default::default()
+    };
+    let addr = tls_server(vec![kx_group::X25519], &p, opts);
+    let err = probe_tls(&trusted(addr, &p), &Control::defaults(), T).unwrap_err();
+    assert_eq!(err, CLIENT_CERT_DEMANDED);
 }
 
 #[test]
@@ -462,7 +547,7 @@ fn a_dead_host_is_an_error_after_one_retry() {
     let r = probe_tls(&trusted(dead_addr(), &ec()), &Control::defaults(), T);
     let err = r.unwrap_err();
     assert!(err.starts_with("cannot connect: "), "{err}");
-    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(start.elapsed() < REFUSED * 2);
 }
 
 #[test]
@@ -470,7 +555,10 @@ fn a_silent_host_is_an_error_after_four_timeouts() {
     let t = Duration::from_millis(200);
     let start = Instant::now();
     let r = probe_tls(&trusted(silent_server(), &ec()), &Control::defaults(), t);
-    assert_eq!(r.unwrap_err(), "no reply");
+    assert_eq!(
+        r.unwrap_err(),
+        "no reply; check that the endpoint serves TLS on this port"
+    );
     // Four timeouts are 800 ms; nine handshakes with retries would be 3.6 s.
     assert!(
         start.elapsed() < Duration::from_millis(2500),
@@ -581,11 +669,17 @@ fn ssh_silent_or_refused_server_is_an_error_within_one_deadline() {
         &Control::defaults(),
         Duration::from_millis(300),
     );
-    assert_eq!(silent, Err("no reply before the deadline".to_string()));
+    assert_eq!(
+        silent,
+        Err(
+            "no reply before the deadline; check that the endpoint serves SSH on this port"
+                .to_string()
+        )
+    );
     assert!(start.elapsed() < Duration::from_millis(900));
     let start = Instant::now();
     assert!(probe_ssh(&ssh_ep(dead_addr()), &Control::defaults(), T).is_err());
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < REFUSED);
 }
 
 // ---- Task 9: running many endpoints concurrently ----

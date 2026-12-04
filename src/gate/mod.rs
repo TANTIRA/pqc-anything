@@ -83,12 +83,17 @@ pub type Runner<'a> = dyn Fn(&Asset, &Witness, &Control, &Env) -> WitnessResult 
 
 /// Never panics to the caller: an internal failure is an `error` report.
 pub fn gate(o: &Options) -> Report {
-    gate_with(o, &crate::witness::run_witness)
+    // On Windows the head is not even exported for a witness, so no export error hides why.
+    judge(o, &crate::witness::run_witness, !cfg!(windows))
 }
 
-/// `gate` with another witness runner.
+/// `gate` with another witness runner, which runs on every system.
 pub fn gate_with(o: &Options, run: &Runner) -> Report {
-    catch_unwind(AssertUnwindSafe(|| assemble(o, run))).unwrap_or_else(|p| {
+    judge(o, run, true)
+}
+
+fn judge(o: &Options, run: &Runner, witnesses_run_here: bool) -> Report {
+    catch_unwind(AssertUnwindSafe(|| assemble(o, run, witnesses_run_here))).unwrap_or_else(|p| {
         let why = p
             .downcast_ref::<&str>()
             .map(|s| s.to_string())
@@ -170,7 +175,7 @@ fn default_base(repo: &Path, head: &str) -> Result<String, String> {
     let branch = tree::default_branch(repo).map_err(|e| format!("{e:#}"))?;
     tree::merge_base(repo, head, &branch).map_err(|e| {
         let tail = if shallow(repo) { SHALLOW } else { "" };
-        format!("no merge base with {branch}: {e:#}{tail}")
+        format!("no merge base with {branch}: {e:#}{tail}") // error-advice: inner
     })
 }
 
@@ -231,7 +236,13 @@ fn expectations(c: &Control) -> BTreeMap<String, BTreeMap<Dimension, Posture>> {
 
 /// Every witness of `control`, on a fresh export of the head in a temporary directory that is
 /// removed on every path (decisions 9 and 10). A panic of one witness is its E4.
-fn run_witnesses(repo: &Path, head: &str, control: &Control, run: &Runner) -> Vec<WitnessResult> {
+fn run_witnesses(
+    repo: &Path,
+    head: &str,
+    control: &Control,
+    run: &Runner,
+    witnesses_run_here: bool,
+) -> Vec<WitnessResult> {
     let list: Vec<(&Asset, &Witness)> = control
         .assets
         .iter()
@@ -245,6 +256,9 @@ fn run_witnesses(repo: &Path, head: &str, control: &Control, run: &Runner) -> Ve
             })
             .collect()
     };
+    if !witnesses_run_here {
+        return fail_all(crate::witness::NOT_ON_WINDOWS);
+    }
     let tmp = match tempfile::TempDir::new() {
         Ok(t) => t,
         Err(e) => return fail_all(&format!("no temporary directory: {e}")),
@@ -268,10 +282,12 @@ fn run_witnesses(repo: &Path, head: &str, control: &Control, run: &Runner) -> Ve
     };
     let prepared = std::fs::create_dir(&env.scratch)
         .and_then(|_| std::fs::create_dir(&env.home))
-        .map_err(|e| format!("cannot prepare the witness directories: {e}"))
+        .map_err(|e| {
+            format!("cannot prepare the witness directories: {e}; check that you can write the temporary directory")
+        })
         .and_then(|_| {
             change::export(repo, head, &env.tree)
-                .map_err(|e| format!("the head could not be exported: {e:#}"))
+                .map_err(|e| format!("the head could not be exported: {e:#}")) // error-advice: inner
         });
     if let Err(why) = prepared {
         return fail_all(&scrub(&why));
@@ -527,7 +543,7 @@ fn function_lister<'a>(
     }
 }
 
-fn assemble(o: &Options, run: &Runner) -> Report {
+fn assemble(o: &Options, run: &Runner, witnesses_run_here: bool) -> Report {
     let repo = o.repo.as_path();
     let e1 = |base: &str, head: &str, text: String| {
         error(o, base, head, vec![reason(Code::E1, text, vec![])])
@@ -539,9 +555,10 @@ fn assemble(o: &Options, run: &Runner) -> Report {
         Err(e) => return e1("", "", format!("head: {e}")),
     };
     let base = match o.base.as_deref() {
-        Some(b) => change::resolve(repo, b).map_err(|e| format!("base: {e}")),
-        None => default_base(repo, &head).map_err(|e| format!("base: {e}")),
-    };
+        Some(b) => change::resolve(repo, b),
+        None => default_base(repo, &head),
+    }
+    .map_err(|e| format!("base: {e}")); // error-advice: inner
     let base = match base {
         Ok(b) => b,
         Err(e) => return e1("", &head, e),
@@ -585,6 +602,7 @@ fn assemble(o: &Options, run: &Runner) -> Report {
     // E3: both controls must load.
     let load = |t: &dyn Tree, side: &str| {
         load_checked_control(t, None).map_err(|e| {
+            // error-advice: inner
             reason(
                 Code::E3,
                 format!("the {side} control files are invalid: {e:#}"),
@@ -690,7 +708,7 @@ fn assemble(o: &Options, run: &Runner) -> Report {
             None => witnesses = not_run(&base_c, NOT_YET),
             Some(c) if same_commit || !touched_mode || relevant => {
                 if !witness_map(c).is_empty() {
-                    witnesses = run_witnesses(repo, &head, c, run);
+                    witnesses = run_witnesses(repo, &head, c, run, witnesses_run_here);
                 }
             }
             Some(c) => {
@@ -896,7 +914,7 @@ pub fn check(repo: &Path, id: &str, as_of: &str) -> anyhow::Result<CheckReport> 
     )?;
     let Some(first) = mine.iter().find(|p| has(p, true)).or(mine.first()) else {
         anyhow::bail!(
-            "no finding with id {} in the working tree or at the merge base {}",
+            "no finding with id {} in the working tree or at the merge base {}; run `pqc-anything scan` to list the ids",
             crate::report::text::escape(id),
             base.chars().take(12).collect::<String>()
         );
@@ -991,7 +1009,11 @@ pub fn check_trees(
         // an error, never an empty file.
         let read = |t: &dyn Tree| match t.entries().iter().any(|e| e.path == path) {
             true => t.read(path).map_err(|e| {
-                anyhow::anyhow!("cannot read {}: {e}", crate::report::text::escape(path))
+                anyhow::anyhow!(
+                    "cannot read {}: {}", // error-advice: inner
+                    crate::report::text::escape(path),
+                    crate::tree::read_error(&e)
+                )
             }),
             false => Ok(vec![]),
         };

@@ -1,5 +1,7 @@
 //! The witness runner and the `handshake` witness (decisions 9, 10, 11).
 //! Private keys live under a system temp dir, never in the fixture repository.
+//! Unix only: witnesses do not run on Windows (decision 3 of Plan 8).
+#![cfg(unix)]
 
 mod support;
 
@@ -211,7 +213,7 @@ fn a_script_without_the_executable_bit_says_how_to_fix_it() {
     let r = f.run(1);
     assert_eq!(
         failed(&r),
-        format!("{SCRIPT} is not executable: run `git update-index --chmod=+x {SCRIPT}`")
+        format!("{SCRIPT} is not executable; run `git update-index --chmod=+x {SCRIPT}`")
     );
 }
 

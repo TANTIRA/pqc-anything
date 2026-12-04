@@ -318,3 +318,22 @@ fn a_listed_file_that_cannot_be_read_is_an_error_not_an_empty_file() {
         "{e:#}"
     );
 }
+
+#[test]
+fn a_changed_pair_that_holds_no_finding_is_rejected() {
+    let b = base(CURVE);
+    let h = overlay(&b, NGINX, CURVE_FIXED.into());
+    let (mut pairs, d) = judge(&b, &h);
+    pairs.push(Pair {
+        state: State::Changed,
+        base: None,
+        head: None,
+        reclassified: false,
+    });
+    let id = target_id(&b, "tls-groups");
+    let lines = accept(&groups(&id), &pairs, &d).unwrap_err();
+    assert_eq!(
+        lines,
+        ["changed a pair without a finding: not part of this fix"]
+    );
+}

@@ -7,9 +7,9 @@
 mod support;
 
 use pqc_anything::gate::rules::{Code, Verdict};
-use pqc_anything::gate::{Options, Report, gate};
+use pqc_anything::gate::{Options, Report, gate, gate_with};
 use pqc_anything::witness::WitnessResult;
-use support::repo::Repo;
+use support::repo::{Repo, exit_0_witness};
 
 const GO_RSA: &str = "package main\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, 2048)\n}\n";
 const GO_MD5: &str =
@@ -30,6 +30,15 @@ fn opts(r: &Repo, base: &str, head: Option<&str>, approvals: &[String]) -> Optio
 
 fn judge(r: &Repo, base: &str, approvals: &[String]) -> Report {
     gate(&opts(r, base, None, approvals))
+}
+
+/// `gate` with a stub witness that reads what the `exit 0` script reads.
+fn stubbed(o: &Options) -> Report {
+    gate_with(o, &exit_0_witness)
+}
+
+fn judge_stubbed(r: &Repo, base: &str, approvals: &[String]) -> Report {
+    stubbed(&opts(r, base, None, approvals))
 }
 
 fn codes(r: &Report) -> Vec<Code> {
@@ -84,7 +93,7 @@ fn future_from_date_is_called_out_first() {
         &config("", "", &endpoint("        from: 2099-01-01\n")),
     );
     r.commit("the endpoint expectation starts in 2099");
-    let rep = judge(&r, &base, &[]);
+    let rep = judge_stubbed(&r, &base, &[]);
     verdict(&rep, Verdict::Ask);
     let first = &rep.reasons[0];
     assert_eq!(first.code, Code::A12, "{:#?}", rep.reasons);
@@ -106,7 +115,7 @@ fn wide_waiver_gives_ask_never_allow() {
     let (r, base) = adopted(&config("", "", ""), &[("legacy/old.go", GO_RSA)]);
     r.write("legacy/new.go", GO_RSA);
     r.commit("another RSA use under the waiver");
-    let rep = judge(&r, &base, &[]);
+    let rep = judge_stubbed(&r, &base, &[]);
     verdict(&rep, Verdict::Ask);
     let a5 = rep.reasons.iter().find(|x| x.code == Code::A5).unwrap();
     assert!(a5.text.contains("under a waiver"), "{a5:?}");
@@ -172,7 +181,7 @@ fn each_control_edit_asks() {
             r.write(e.path, &e.text);
         }
         r.commit(e.item);
-        let rep = judge(&r, &base, &[]);
+        let rep = judge_stubbed(&r, &base, &[]);
         verdict(&rep, Verdict::Ask);
         assert!(!rep.bootstrap, "{}", e.item);
         let a12 = rep
@@ -230,6 +239,7 @@ fn lowered_expectation_is_called_out_first() {
     assert!(last_lowering < first_plain, "{:#?}", rep.reasons);
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn edited_witness_script_does_not_run_unapproved() {
     let out = tempfile::tempdir().unwrap();
@@ -257,6 +267,7 @@ fn edited_witness_script_does_not_run_unapproved() {
     verdict(&rep, Verdict::Allow);
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn edited_witness_script_under_control_dir_does_not_run_unapproved() {
     // F23 with the script kept under .pqc-anything/: a control path, and protected.
@@ -292,12 +303,14 @@ fn edited_witness_script_under_control_dir_does_not_run_unapproved() {
 }
 
 /// `link` becomes a symbolic link to `target` in the working tree of `r`.
+#[cfg(unix)] // symbolic links
 fn link(r: &Repo, target: &str, link: &str) {
     let p = r.dir.path().join(link);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(target, p).unwrap();
 }
 
+#[cfg(unix)] // symbolic links
 #[test]
 fn linked_control_file_is_a_configuration_error() {
     // The base config is a link to ci/pqc.yaml. The change edits only the link's target, so no
@@ -391,7 +404,7 @@ fn wrong_approvals_are_ignored() {
     r.write("README.md", "more\n");
     let tip = r.commit("docs");
     let given = [format!("alice@{first}"), format!("mallory@{tip}")];
-    let rep = judge(&r, &base, &given);
+    let rep = judge_stubbed(&r, &base, &given);
     verdict(&rep, Verdict::Ask);
     assert!(rep.approved_by.is_empty(), "{:?}", rep.approved_by);
     assert_eq!(
@@ -411,7 +424,7 @@ fn wrong_approvals_are_ignored() {
     assert!(why(&given[0]).contains("not the last commit"), "{given:?}");
     assert!(why(&given[1]).contains("is not an approver"), "{given:?}");
     // The right name at the right commit does clear the same change.
-    let rep = judge(&r, &base, &[format!("alice@{tip}")]);
+    let rep = judge_stubbed(&r, &base, &[format!("alice@{tip}")]);
     verdict(&rep, Verdict::Allow);
 }
 
@@ -484,11 +497,11 @@ fn merge_result_against_current_tip_sees_the_conflict() {
     let merge = r.merge_no_ff("main", "feature");
 
     // The documented job judges the merge result against the current tip of main.
-    let rep = gate(&opts(&r, &main_tip, Some(&merge), &[]));
+    let rep = stubbed(&opts(&r, &main_tip, Some(&merge), &[]));
     verdict(&rep, Verdict::Deny);
     assert!(codes(&rep).contains(&Code::D1), "{:?}", rep.reasons);
 
     // A stale base, the branch point, and the branch tip do not see the new rule.
-    let stale = gate(&opts(&r, &branch_point, Some(&branch_tip), &[]));
+    let stale = stubbed(&opts(&r, &branch_point, Some(&branch_tip), &[]));
     verdict(&stale, Verdict::Allow);
 }

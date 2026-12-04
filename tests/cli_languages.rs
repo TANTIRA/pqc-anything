@@ -194,12 +194,16 @@ fn csharp_global_usings_reach_every_file() {
     assert_eq!(rules_found(t.path()), found(&[("csharp-md5", 5)]));
 }
 
-/// Every `// expect: <rule>` label under `dir` as (path relative to `dir`, line, rule).
+/// Every label under `dir` as (path relative to `dir`, line, rule): a trailing `// expect: <rule>`
+/// or, in Python, `# expect: <rule>`; one line may name several rules, separated by commas.
 fn labels(dir: &Path, base: &Path, out: &mut Vec<(String, u32, String)>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         if p.is_dir() {
             labels(&p, base, out);
+            continue;
+        }
+        if !is_source(&p) {
             continue;
         }
         let rel = p
@@ -208,59 +212,122 @@ fn labels(dir: &Path, base: &Path, out: &mut Vec<(String, u32, String)>) {
             .to_string_lossy()
             .replace('\\', "/");
         for (i, l) in std::fs::read_to_string(&p).unwrap().lines().enumerate() {
-            if let Some((_, rule)) = l.split_once("// expect: ") {
-                out.push((rel.clone(), i as u32 + 1, rule.trim().to_string()));
+            let tail = l
+                .split_once("// expect: ")
+                .or_else(|| l.split_once("# expect: "));
+            for rule in tail.map_or("", |(_, r)| r).split(',') {
+                if !rule.trim().is_empty() {
+                    out.push((rel.clone(), i as u32 + 1, rule.trim().to_string()));
+                }
             }
         }
     }
 }
 
+/// A corpus source file: not a stray `.DS_Store` or editor file.
+fn is_source(p: &Path) -> bool {
+    let ext = p.extension().and_then(|e| e.to_str());
+    matches!(
+        ext,
+        Some("go" | "py" | "js" | "mjs" | "ts" | "rs" | "java" | "c" | "cpp" | "cs")
+    )
+}
+
+/// Recall per language and in total; each row must stand in `docs/recall.md` as computed.
 #[test]
 fn recall_on_the_labelled_corpus() {
-    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/corpus");
-    let (mut found_all, mut labelled_all) = (0, 0);
-    for lang in ["java", "c", "csharp"] {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let corpus = root.join("tests/fixtures/corpus");
+    let (mut files_all, mut found_all, mut labelled_all, mut extra_all) = (0, 0, 0, 0);
+    let mut rows = Vec::new();
+    let row = |name: &str, dir: &str, files, found, labelled, extra| {
+        let pct = 100.0 * found as f64 / labelled as f64;
+        format!("| {name} | {dir} | {files} | {labelled} | {found} | {pct:.1}% | {extra} |")
+    };
+    for (lang, name) in [
+        ("go", "Go"),
+        ("python", "Python"),
+        ("javascript", "JavaScript and TypeScript"),
+        ("rust", "Rust"),
+        ("java", "Java"),
+        ("c", "C and C++"),
+        ("csharp", "C#"),
+    ] {
         let t = tempfile::tempdir().unwrap();
         copy_dir(&corpus.join(lang), t.path());
+        let files = std::fs::read_dir(t.path())
+            .unwrap()
+            .filter(|e| is_source(&e.as_ref().unwrap().path()))
+            .count();
         let mut want = Vec::new();
         labels(t.path(), t.path(), &mut want);
         want.sort();
         let v = scan_json(t.path());
-        let got: Vec<(String, u32, String)> = findings(&v)
-            .iter()
-            .map(|f| {
-                (
-                    f["path"].as_str().unwrap().to_string(),
-                    f["line"].as_u64().unwrap() as u32,
-                    f["rule"].as_str().unwrap().to_string(),
-                )
-            })
-            .collect();
-        let misses: Vec<_> = want.iter().filter(|w| !got.contains(w)).collect();
-        let found = want.len() - misses.len();
-        println!(
-            "recall {lang}: {found}/{} ({:.1}%)",
-            want.len(),
-            100.0 * found as f64 / want.len() as f64
-        );
-        for (p, l, r) in &misses {
-            println!("  miss {p}:{l} {r}");
-        }
-        for f in findings(&v) {
-            let key = (
+        let key = |f: &Value| {
+            (
                 f["path"].as_str().unwrap().to_string(),
                 f["line"].as_u64().unwrap() as u32,
                 f["rule"].as_str().unwrap().to_string(),
-            );
-            if (f["kind"] == "legacy-use" || f["kind"] == "pqc-use") && !want.contains(&key) {
-                println!("  unlabelled {}:{} {}", key.0, key.1, key.2);
+            )
+        };
+        let got: Vec<_> = findings(&v).iter().map(key).collect();
+        let misses: Vec<_> = want.iter().filter(|w| !got.contains(w)).collect();
+        let found = want.len() - misses.len();
+        for (p, l, r) in &misses {
+            println!("  miss {lang}/{p}:{l} {r}");
+        }
+        let mut extra = 0;
+        for f in findings(&v) {
+            let (p, l, r) = key(f);
+            if !want.contains(&(p.clone(), l, r.clone())) {
+                println!("  unlabelled {lang}/{p}:{l} {r} ({})", f["kind"]);
+                extra += 1;
             }
         }
+        rows.push(row(
+            name,
+            &format!("`{lang}`"),
+            files,
+            found,
+            want.len(),
+            extra,
+        ));
+        files_all += files;
         found_all += found;
         labelled_all += want.len();
+        extra_all += extra;
     }
+    rows.push(row(
+        "Total",
+        "",
+        files_all,
+        found_all,
+        labelled_all,
+        extra_all,
+    ));
+    for r in &rows {
+        println!("{r}");
+    }
+    // The table is the only place docs/recall.md gives the numbers: its rows must be exactly these.
+    let doc = std::fs::read_to_string(root.join("docs/recall.md"))
+        .expect("docs/recall.md is missing; write it with the rows printed above");
+    let names: Vec<String> = rows
+        .iter()
+        .map(|r| r.split(" | ").next().unwrap().to_string())
+        .collect();
+    let published: Vec<&str> = doc
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| names.iter().any(|n| l.starts_with(&format!("{n} |"))))
+        .collect();
+    assert_eq!(
+        published, rows,
+        "the table in docs/recall.md differs from the computed rows"
+    );
     let pct = 100.0 * found_all as f64 / labelled_all as f64;
-    println!("recall total: {found_all}/{labelled_all} ({pct:.1}%)");
+    let total = format!("{found_all} of the {labelled_all} uses that its rules cover ({pct:.1}%)");
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    assert!(readme.contains(&total), "README.md does not say: {total}");
     assert!(pct >= 95.0, "recall {pct:.1}% is below 95%");
 }
 

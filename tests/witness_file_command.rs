@@ -1,6 +1,8 @@
 //! The `file` and `command` witnesses (decisions 11, 13, 16).
 //! Certificates are made in memory with rcgen; only certificates are written, and only under the
 //! test's scratch directory or temporary repository. No private key is written anywhere.
+//! Unix only: witnesses do not run on Windows (decision 3 of Plan 8).
+#![cfg(unix)]
 
 mod support;
 

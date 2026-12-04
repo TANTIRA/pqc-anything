@@ -551,7 +551,7 @@ fn no_endpoints_says_where_to_list_them() {
     assert_eq!(code(&o), 3, "{}{}", stdout(&o), stderr(&o));
     assert!(
         stderr(&o).contains(
-            "no endpoints to probe: type host:port, give --targets <file>, or list endpoints \
+            "no endpoints to probe; type host:port, give --targets <file>, or list endpoints \
 under an asset in .pqc-anything/config.yaml"
         ),
         "{}",

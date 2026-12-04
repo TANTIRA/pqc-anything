@@ -41,34 +41,31 @@ fn config_use(f: Finding, rule: &str) -> Finding {
     }
 }
 
-/// The text of a file that is valid UTF-8, without its BOM, and the BOM's length. `None` for any
-/// other file: the scan reads such a file as Latin-1, whose offsets are not the file's.
-fn utf8_body(bytes: &[u8]) -> Option<(&str, usize)> {
-    let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    Some((std::str::from_utf8(body).ok()?, bytes.len() - body.len()))
+/// The text of a file without its BOM, and the BOM's length in bytes.
+fn without_bom(text: &str) -> (&str, usize) {
+    text.strip_prefix('\u{feff}')
+        .map_or((text, 0), |body| (body, text.len() - body.len()))
 }
 
-/// `nginx_directives` of a file's bytes, with spans that are offsets into the file as stored (the
-/// BOM counted). `None` when the file is not UTF-8: it has no spans.
-pub(crate) fn nginx_directives_in_file(
-    bytes: &[u8],
-) -> Option<(Vec<Directive>, Vec<Option<String>>, bool)> {
-    let (text, bom) = utf8_body(bytes)?;
+/// `nginx_directives` of the text of a UTF-8 file, with spans that are offsets into the file as
+/// stored (the BOM counted).
+pub(crate) fn nginx_directives_in_file(text: &str) -> (Vec<Directive>, Vec<Option<String>>, bool) {
+    let (text, bom) = without_bom(text);
     let (mut d, names, stopped) = nginx_directives(text);
     for s in d.iter_mut().flat_map(|d| d.spans.iter_mut()) {
         *s = s.start + bom..s.end + bom;
     }
-    Some((d, names, stopped))
+    (d, names, stopped)
 }
 
-/// `sshd_entries` of a file's bytes, with the same file offsets and the same `None`.
-pub(crate) fn sshd_entries_in_file(bytes: &[u8]) -> Option<Vec<SshdEntry>> {
-    let (text, bom) = utf8_body(bytes)?;
+/// `sshd_entries` of the text of a UTF-8 file, with the same file offsets.
+pub(crate) fn sshd_entries_in_file(text: &str) -> Vec<SshdEntry> {
+    let (text, bom) = without_bom(text);
     let mut e = sshd_entries(text);
     for x in &mut e {
         x.span = x.span.start + bom..x.span.end + bom;
     }
-    Some(e)
+    e
 }
 
 /// One directive: its words, the byte span of each word (a quoted word's span holds its quotes),
@@ -643,21 +640,18 @@ mod tests {
     fn file_spans_are_offsets_into_the_bytes_as_stored() {
         let bom = "\u{feff}";
         let nginx_file = format!("{bom}server {{\r\n\tssl_ecdh_curve \"X25519\";\r\n}}");
-        let (d, _, _) = nginx_directives_in_file(nginx_file.as_bytes()).unwrap();
+        let (d, _, _) = nginx_directives_in_file(&nginx_file);
         let d = d.iter().find(|d| d.words[0] == "ssl_ecdh_curve").unwrap();
         assert_eq!(&nginx_file.as_bytes()[d.spans[1].clone()], b"\"X25519\"");
         let sshd_file = format!("{bom}# c\r\nKexAlgorithms a,b\r\n");
-        let e = sshd_entries_in_file(sshd_file.as_bytes()).unwrap();
+        let e = sshd_entries_in_file(&sshd_file);
         let k = e.iter().find(|e| e.key == "KexAlgorithms").unwrap();
         assert_eq!(&sshd_file.as_bytes()[k.span.clone()], b"a,b");
     }
 
     #[test]
-    fn a_file_that_is_not_utf8_has_no_spans() {
+    fn a_file_that_is_not_utf8_is_still_read_as_latin_1() {
         let bytes = b"ssl_ecdh_curve X25519; # caf\xe9\n";
-        assert!(nginx_directives_in_file(bytes).is_none());
-        assert!(sshd_entries_in_file(b"KexAlgorithms a,b # \xe9\n").is_none());
-        // The findings are still read, from the Latin-1 text, and carry no offsets.
         let o = Ontology::embedded();
         let text = crate::scan::screen::decode(bytes).unwrap();
         let f = nginx_findings("nginx.conf", &text, &o, o.policy("nist").unwrap(), 1).findings;

@@ -95,3 +95,9 @@ The owner asked for no approval stops inside this goal.
   starts from the earlier one, so work does not wait for a merge.
 - Three things still wait for the owner: a merge to `main`, a release to
   crates.io or npm, and any real API key.
+
+## After GA
+
+Not part of the eleven capabilities. The owner decided each of these on the date given.
+
+- **Tailscale observer** (2026-12-04). Tailscale v1.106.3 adds ML-KEM-768 to WireGuard handshakes between peers on v1.106 or later, and v1.106.4 makes it visible: `tailscale status --json` reports `"Protocol": "wg-v1-ts-pqh-v1"` for such a connection, and `tailscale status --verbose` shows `hybrid-pq` ([changelog](https://tailscale.com/changelog#2026-12-02)). `probe` reads that output on the local machine and reports a posture per peer. It contacts no network. Open before a plan: the real shape of the JSON, and what a peer with no active connection reports.

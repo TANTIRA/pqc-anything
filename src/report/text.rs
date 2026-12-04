@@ -34,6 +34,15 @@ pub fn escape(s: &str) -> String {
         .collect()
 }
 
+/// A path the user gave, for a message: `/` on every platform, then `escape`.
+pub fn shown_path(p: &std::path::Path) -> String {
+    escape(
+        &p.display()
+            .to_string()
+            .replace(std::path::MAIN_SEPARATOR, "/"),
+    )
+}
+
 fn or_dash(n: Option<u8>) -> String {
     n.map_or("-".to_string(), |n| n.to_string())
 }
@@ -323,6 +332,13 @@ pub(crate) fn unread(c: &Counts) -> Vec<(u64, String)> {
             format!(
                 "streams were longer than {} KiB before the handshake ended",
                 STREAM_CAP / 1024
+            ),
+        ),
+        (
+            c.streams_refused,
+            format!(
+                "streams were refused: the capture has more open connections than the {} MiB buffer limit holds",
+                MAX_BUFFERED / (1024 * 1024)
             ),
         ),
     ]

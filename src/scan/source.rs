@@ -33,14 +33,22 @@ pub fn source_findings<'a>(
     let c_like = matches!(lang, Lang::C | Lang::Cpp);
     for (i, u) in facts.uses.iter().enumerate() {
         let import = u.kind == UseKind::Import;
-        let patterns = |r: &'a Rule| if import { &r.imports } else { &r.symbols };
+        // An imported name (`from hashlib import md5`) is also held to the symbols of a rule that
+        // needs no argument to name its algorithm.
+        let patterns = |r: &'a Rule| {
+            let by_name = !import || (r.arg.is_none() && r.selector_arg.is_none());
+            let imports = if import { &r.imports[..] } else { &[] };
+            imports
+                .iter()
+                .chain(if by_name { &r.symbols[..] } else { &[] })
+        };
         // The use's name: the first of symbol and `also` that some rule pattern matches.
         let name = std::iter::once(&u.symbol)
             .chain(&u.also)
             .find(|s| {
                 rules
                     .for_lang(lang)
-                    .any(|r| patterns(r).iter().any(|p| symbol_matches(p, s)))
+                    .any(|r| patterns(r).any(|p| symbol_matches(p, s)))
             })
             .unwrap_or(&u.symbol)
             .as_str();
@@ -52,7 +60,6 @@ pub fn source_findings<'a>(
             .for_lang(lang)
             .filter_map(|r| {
                 let len = patterns(r)
-                    .iter()
                     .filter(|p| symbol_matches(p, name))
                     .map(|p| p.len())
                     .max()?;
@@ -334,6 +341,19 @@ mod tests {
         assert_eq!((&a[0].rule, &a[0].matched), (&b[0].rule, &b[0].matched));
     }
 
+    /// A re-exported name is a finding where it is imported; a used one is found at the call.
+    #[test]
+    fn an_imported_name_that_names_the_algorithm() {
+        let f = py("from hashlib import md5 as legacy_digest\n__all__ = ['legacy_digest']\n");
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!((f[0].rule.as_str(), f[0].line), ("python-hashlib-md5", 1));
+        let f = py("from hashlib import md5 as h\nh(b'x')\n");
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].line, 2);
+        // A name whose rule needs an argument says nothing on its own.
+        assert!(js("import { createHash } from 'crypto';\nexport { createHash };\n").is_empty());
+    }
+
     #[test]
     fn key_size_is_not_in_the_matched_text() {
         let a = &go(&GO_RSA.replace("BITS", "2048"))[0];
@@ -358,6 +378,17 @@ mod tests {
         assert_eq!(f[0].algorithm.as_deref(), Some("AES"));
         assert_eq!(f[0].key_size, Some(KeySize::Unknown));
         assert_eq!(f[0].primitive, Primitive::SymmetricCipher);
+    }
+
+    #[test]
+    fn node_sign_with_the_openssl_name() {
+        let f =
+            js("const { createSign } = require('crypto');\ncreateSign('sha256WithRSAEncryption');");
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(
+            (f[0].rule.as_str(), f[0].algorithm.as_deref()),
+            ("js-node-sign-rsa", Some("RSA"))
+        );
     }
 
     #[test]
@@ -469,9 +500,11 @@ mod tests {
 
     #[test]
     fn matched_text_holds_no_literal() {
-        let f = js(
-            "const crypto = require('crypto');\nconst s = crypto.createSign('RSA-SHA256').update(d).sign('-----BEGIN PRIVATE KEY-----abc');",
-        );
+        // Split, so that scripts/check-secrets.sh finds no key block in this file.
+        let f = js(concat!(
+            "const crypto = require('crypto');\nconst s = crypto.createSign('RSA-SHA256').update(d).sign('-----BEGIN ",
+            "PRIVATE KEY-----abc');",
+        ));
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].matched, "crypto.createSign");
         let all = serde_json::to_string(&f).unwrap();
@@ -647,23 +680,38 @@ mod scale {
         (t.elapsed(), r)
     }
 
+    /// Four times the input may take about four times as long, on any machine. The code this
+    /// guards against took sixteen times as long (about 3 s for the full size in a debug build).
+    fn assert_linear(what: &str, quarter: std::time::Duration, full: std::time::Duration) {
+        let limit = quarter * 8 + std::time::Duration::from_millis(100);
+        assert!(
+            full < limit,
+            "{what}: {quarter:?} for a quarter, {full:?} for all"
+        );
+    }
+
     #[test]
     fn many_uses_strings_imports_and_fields_stay_linear() {
-        // Before the fix, N = 10,000 took about 3 s for Python in a debug build; after, a few ms.
         const N: usize = 10_000;
         // Every call is matched and holds a literal; every import matches a rule and no use.
-        let py = "import hashlib as h\n".to_string()
-            + &"import cryptography.hazmat.primitives.asymmetric.rsa\n".repeat(N)
-            + &"h.md5(\"\")\n".repeat(N);
-        let (spent, r) = timed(Lang::Python, &py, &[]);
+        let py = |n: usize| {
+            "import hashlib as h\n".to_string()
+                + &"import cryptography.hazmat.primitives.asymmetric.rsa\n".repeat(n)
+                + &"h.md5(\"\")\n".repeat(n)
+        };
+        let (quarter, _) = timed(Lang::Python, &py(N / 4), &[]);
+        let (full, r) = timed(Lang::Python, &py(N), &[]);
         assert_eq!(r.claimed_strings.len(), N);
-        assert!(spent.as_millis() < 1000, "python: {spent:?}");
-        // Each line gives one field and two references; none is a group-list field. Before the
-        // fix, 15,000 lines took about 3 s.
-        let go = "package a\nimport \"crypto/tls\"\nfunc f() {\n".to_string()
-            + &"_ = tls.Config{A: tls.B}\n".repeat(N + N / 2)
-            + "}\n";
-        let (spent, _) = timed(Lang::Go, &go, crate::scan::groups::GO_GROUP_FIELDS);
-        assert!(spent.as_millis() < 1000, "go: {spent:?}");
+        assert_linear("python", quarter, full);
+        // Each line gives one field and two references; none is a group-list field.
+        let go = |n: usize| {
+            "package a\nimport \"crypto/tls\"\nfunc f() {\n".to_string()
+                + &"_ = tls.Config{A: tls.B}\n".repeat(n)
+                + "}\n"
+        };
+        let fields = crate::scan::groups::GO_GROUP_FIELDS;
+        let (quarter, _) = timed(Lang::Go, &go((N + N / 2) / 4), fields);
+        let (full, _) = timed(Lang::Go, &go(N + N / 2), fields);
+        assert_linear("go", quarter, full);
     }
 }
