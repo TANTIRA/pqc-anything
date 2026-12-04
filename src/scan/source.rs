@@ -647,23 +647,38 @@ mod scale {
         (t.elapsed(), r)
     }
 
+    /// Four times the input may take about four times as long, on any machine. The code this
+    /// guards against took sixteen times as long (about 3 s for the full size in a debug build).
+    fn assert_linear(what: &str, quarter: std::time::Duration, full: std::time::Duration) {
+        let limit = quarter * 8 + std::time::Duration::from_millis(100);
+        assert!(
+            full < limit,
+            "{what}: {quarter:?} for a quarter, {full:?} for all"
+        );
+    }
+
     #[test]
     fn many_uses_strings_imports_and_fields_stay_linear() {
-        // Before the fix, N = 10,000 took about 3 s for Python in a debug build; after, a few ms.
         const N: usize = 10_000;
         // Every call is matched and holds a literal; every import matches a rule and no use.
-        let py = "import hashlib as h\n".to_string()
-            + &"import cryptography.hazmat.primitives.asymmetric.rsa\n".repeat(N)
-            + &"h.md5(\"\")\n".repeat(N);
-        let (spent, r) = timed(Lang::Python, &py, &[]);
+        let py = |n: usize| {
+            "import hashlib as h\n".to_string()
+                + &"import cryptography.hazmat.primitives.asymmetric.rsa\n".repeat(n)
+                + &"h.md5(\"\")\n".repeat(n)
+        };
+        let (quarter, _) = timed(Lang::Python, &py(N / 4), &[]);
+        let (full, r) = timed(Lang::Python, &py(N), &[]);
         assert_eq!(r.claimed_strings.len(), N);
-        assert!(spent.as_millis() < 1000, "python: {spent:?}");
-        // Each line gives one field and two references; none is a group-list field. Before the
-        // fix, 15,000 lines took about 3 s.
-        let go = "package a\nimport \"crypto/tls\"\nfunc f() {\n".to_string()
-            + &"_ = tls.Config{A: tls.B}\n".repeat(N + N / 2)
-            + "}\n";
-        let (spent, _) = timed(Lang::Go, &go, crate::scan::groups::GO_GROUP_FIELDS);
-        assert!(spent.as_millis() < 1000, "go: {spent:?}");
+        assert_linear("python", quarter, full);
+        // Each line gives one field and two references; none is a group-list field.
+        let go = |n: usize| {
+            "package a\nimport \"crypto/tls\"\nfunc f() {\n".to_string()
+                + &"_ = tls.Config{A: tls.B}\n".repeat(n)
+                + "}\n"
+        };
+        let fields = crate::scan::groups::GO_GROUP_FIELDS;
+        let (quarter, _) = timed(Lang::Go, &go((N + N / 2) / 4), fields);
+        let (full, _) = timed(Lang::Go, &go(N + N / 2), fields);
+        assert_linear("go", quarter, full);
     }
 }
