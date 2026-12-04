@@ -1,0 +1,102 @@
+name: mcp-registry
+
+# Publishes server.json of a release tag to the MCP Registry. The release workflow calls it after
+# the npm packages are out. A manual run publishes a tag that is already released.
+# The registry gives the namespace io.github.TANTIRA only to a GitHub Actions OIDC token of this
+# repository; a browser login cannot read the owner's organisation role.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'A released tag, such as v0.1.2'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag }}
+      PUBLISHER_VERSION: '1.8.21'
+      PUBLISHER_SHA256: ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag }}
+          # The whole history, so that the next step can see origin/main.
+          fetch-depth: 0
+      # Only a tag of a commit on main: a manual run cannot publish an unreviewed commit.
+      - name: tag
+        id: tag
+        run: |
+          set -euo pipefail
+          if ! git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+            echo "::error::$TAG is not a tag of this repository; give a released tag such as v0.1.2"
+            exit 1
+          fi
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse "refs/tags/$TAG^{commit}")" ]; then
+            echo "::error::the checkout is not the commit of the tag $TAG; give a tag, not a branch"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "refs/tags/$TAG" origin/main; then
+            echo "::error::the tag $TAG is not on main; tag a commit of main"
+            exit 1
+          fi
+          name=$(jq -r .name server.json)
+          version=$(jq -r .version server.json)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::server.json at $TAG has version $version; the tag must be v$version"
+            exit 1
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # A re-run is safe: a version that the registry already has is skipped.
+      - name: published
+        id: published
+        env:
+          NAME: ${{ steps.tag.outputs.name }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /dev/null -w '%{http_code}' \
+            "https://registry.modelcontextprotocol.io/v0/servers/${NAME/\//%2F}/versions/$VERSION")
+          case "$code" in
+            200)
+              echo "::notice::$NAME $VERSION is already in the MCP Registry; skipping it"
+              echo skip=true >> "$GITHUB_OUTPUT" ;;
+            404) echo skip=false >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::the MCP Registry answered HTTP $code; run this job again later"
+              exit 1 ;;
+          esac
+      - name: publisher
+        if: steps.published.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          curl -sSfL -o publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v$PUBLISHER_VERSION/mcp-publisher_linux_amd64.tar.gz"
+          echo "$PUBLISHER_SHA256  publisher.tar.gz" | sha256sum -c -
+          tar -xzf publisher.tar.gz mcp-publisher
+      - name: publish
+        if: steps.published.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

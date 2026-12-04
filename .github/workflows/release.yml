@@ -249,3 +249,14 @@ jobs:
             # "./" makes it a folder: npm reads a bare "a/b" as the GitHub repository a/b.
             npm publish --provenance --access public "./$dir"
           done
+
+  # server.json names the npm package, so the registry entry comes after it.
+  mcp:
+    needs: [check, npm]
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/mcp-registry.yml
+    with:
+      tag: ${{ github.ref_name }}
