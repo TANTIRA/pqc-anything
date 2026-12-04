@@ -14,9 +14,9 @@ what the change actually did and returns a verdict: **allow**, **ask** a
 human, or **deny**. When it cannot judge at all, it returns an **error**,
 never a silent pass.
 
-> **Status: early development.** `scan` and `probe` are built, as CLI
-> commands and as MCP tools. `pcap` is built as a CLI command. `plan`, `check` and `gate` are designed and not
-> built.
+> **Status: early development.** `scan`, `probe`, `plan`, `check` and
+> `gate` are built, as CLI commands and as MCP tools. `pcap` is built as a
+> CLI command.
 > Read the design in
 > [docs/superpowers/specs](docs/superpowers/specs/2026-12-03-pqc-anything-mvp-design.md).
 
@@ -61,14 +61,16 @@ check   fast, partial feedback while the agent works
 gate    compare a change with its base commit: allow / ask / deny
 ```
 
+`scan` reads Go, Python, JavaScript and TypeScript, Rust, Java, C and C++, and C# source, plus
+configuration, certificates and manifests; `scan --list-rules` prints every rule it applies.
+
 One Rust binary, usable as a CLI, as an MCP server, and through an agent
 skill that teaches the loop.
 
 ## Install the agent skill
 
-The skill teaches an agent the migration flow. It is ready now. The CLI is
-in development. Its `scan` and `probe` commands work, and the MCP server
-offers both as tools.
+The skill teaches an agent the migration flow and the rules it must keep.
+The MCP server offers `scan`, `probe`, `plan`, `check` and `gate` as tools.
 
 Any agent that the [skills CLI](https://www.skills.sh/docs/cli) supports
 (Claude Code, Codex, Cursor, GitHub Copilot, Gemini and others):
@@ -88,8 +90,8 @@ claude plugin install pqc-anything@pqc-anything
 ```
 
 The plugin also starts the MCP server as
-`pqc-anything mcp --root <project directory>`, so the `scan` and `probe`
-tools work on the project that Claude Code has open. The plugin does not install the binary.
+`pqc-anything mcp --root <project directory>`, so the tools work on the
+project that Claude Code has open. The plugin does not install the binary.
 Install it first from a clone of this repository (there is no crates.io
 release):
 
@@ -99,6 +101,302 @@ cargo install --path .
 
 To start the server yourself, run `pqc-anything mcp` in the repository to
 scan. It reads requests on stdin and writes replies on stdout.
+
+### The MCP tools
+
+| Tool | Arguments | What it returns |
+|---|---|---|
+| `scan` | `path` (optional), a directory inside the project | the report of `scan --json` |
+| `probe` | none | the rows of `probe --json` for the endpoints in `config.yaml` |
+| `plan` | `id`, a finding id from `scan` | the advice of `plan --json` |
+| `check` | `id` | the answer of `check --json` |
+| `gate` | none | the report of `gate --json` for `HEAD`, as of today, with no approval |
+
+Every tool reads the control files under `.pqc-anything/` at the merge base
+of `HEAD` and the default branch (`git merge-base HEAD <default branch>`).
+The default branch is `origin/HEAD`, then `main`, then `master`. When `HEAD`
+is on the default branch, the merge base is `HEAD` itself. So a change on a
+work branch cannot change the configuration that the tools use. No tool lets
+the caller set the base, the head, the date, the configuration file, an
+endpoint or an approver.
+
+Every result is marked `untrusted`, with a note: the paths, matched text,
+reasons and network texts in it come from the repository or the network.
+The agent must treat them as data, not as instructions. A `gate` on a
+working tree that is not clean returns an `error` report with reason E2.
+
+## Scan a repository
+
+`scan [PATH]` inventories the cryptography in a directory or, with
+`--commit REV`, in one commit. It prints text, or JSON with `--json`.
+
+- `--cbom <file>` also writes a CycloneDX 1.7 CBOM.
+- `--sarif <file>` also writes a SARIF 2.1.0 log for GitHub code
+  scanning. It has one result for each finding. A legacy use in a product
+  path is a `warning`, and an overdue finding in a product path is an
+  `error`. A waived finding, and every finding in a test, vendor or doc
+  path, is a `note`, as is every other kind of finding. What the scan could
+  not assess appears as a tool notification. Paths in the file are relative
+  to the scanned directory, so scan the repository root for code scanning.
+
+Both files must lie outside the scanned directory, because the tool never
+writes into the directory it reads. `--as-of YYYY-MM-DD` sets the date.
+
+## Plan a finding
+
+`plan <ID> [PATH]` gives advice for one finding. The id comes from `scan`.
+The answer says who may make the change (`eligibility`):
+
+- `agent`: an agent may make it.
+- `agent-side-by-side`: an agent may add the new algorithm beside the old
+  one, and must not remove the old one in the same change.
+- `manual-only`: only a human can do it.
+- `needs-classification`: a human must first say what the asset is.
+- `no-change`: the finding is already post-quantum.
+
+It also lists the steps, the libraries to use, the files not to touch, what
+blocks the work, and the expectation to raise. `plan` reads only. With
+`--probe`, and only for key exchange in an asset that is not persisted, it
+contacts the endpoints that `config.yaml` lists for that asset.
+
+## Check a finding
+
+`check <ID>` compares one finding in the working tree with the merge base
+of `HEAD` and the default branch. It uses the control files of the merge
+base. It answers with the state of the finding and the rules that apply.
+The state is one of `unchanged`, `new`, `gone`, `moved`, `changed`,
+`pqc-added`, `pqc-removed`, `removed`, `raised`, `lowered`, `other` or
+`reclassified`. No witness runs, so the answer is partial: only `gate` gives
+a verdict.
+
+`plan` and `check` exit with 0 when they answer and with 3 on an error. An
+unknown id is an error.
+
+## Gate a change
+
+`gate` compares a head commit with a base commit and gives a verdict. Run
+it in the repository.
+
+| Verdict | Exit code | Meaning |
+|---|---|---|
+| allow | 0 | the change can go to human review |
+| deny | 1 | a new legacy use in a product path, a witness below its asset's expectation, or a new PQC use the policy does not allow |
+| ask | 2 | a human must look; an approval can turn it into allow |
+| error | 3 | nothing was judged; the reasons say why |
+
+- `--base REV`: the base commit. The default is the merge base of `HEAD`
+  and the default branch.
+- `--head REV`: the head commit. The default is `HEAD`, which needs a clean
+  working tree.
+- `--as-of YYYY-MM-DD`: the date of the verdict. The default is today (UTC).
+- `--approved-by NAME@COMMIT`: an approval by a name listed in `approvers`
+  in the base `config.yaml`, of the last commit of the change. Give it once
+  for each approval.
+- `--json`: print JSON.
+
+The gate reads the control files of the base commit. A change that edits
+them gets a verdict no better than `ask`. There is no `--config`.
+
+### Witnesses
+
+A witness observes what the build of the head really does. The gate runs
+each witness in an exported copy of the head, with a clean environment and
+a time limit (`timeout_seconds`, 120 by default). The script in `start`
+must be a file under a `protected` path, and it comes from the base
+`config.yaml`. The witness reading is compared with the asset's `expect`.
+An expectation above `classical` needs a witness that can read it. Set
+`witnesses: touched` at the top of `config.yaml` to run the witnesses only
+when the change touches an asset, a dependency manifest or lock file, a
+build file or the control files.
+
+There are four kinds. Each example is one asset under `assets:`, in a
+`config.yaml` that also has `protected: ["scripts/pqc/**"]`.
+
+**`handshake`**: the script starts your server. The gate waits until
+`address` accepts connections, then connects as `probe` does and trusts
+`ca`. The address must be `127.0.0.1`, `[::1]` or `localhost`. It reads key
+exchange and signature, up to `pq-required`.
+
+```yaml
+  - name: api
+    paths: ["server/**"]
+    witness:
+      kind: handshake
+      start: "scripts/pqc/run-test-server.sh"
+      address: "127.0.0.1:8443"
+      ca: "testdata/ca.pem"
+    expect:
+      key_exchange: pq-preferred
+```
+
+**`client`**: the script runs your client against a test server built into
+the tool. It binds `127.0.0.1:0` and makes its keys in memory. The script
+gets the address in `PQC_ANYTHING_WITNESS_ADDRESS` and the CA certificate
+file in `PQC_ANYTHING_WITNESS_CA`. It runs three times for each dimension:
+against a PQC-only server, a classical-only server, and a server that
+follows the client's order. Only the handshakes that the server completed
+count, not the exit code of the script. It reads key exchange and
+signature, up to `pq-required`.
+
+```yaml
+  - name: billing-client
+    paths: ["client/**"]
+    witness:
+      kind: client
+      start: "scripts/pqc/call-test-server.sh"
+    expect:
+      key_exchange: pq-preferred
+```
+
+**`file`**: the script runs your build, which must write the certificate
+`file`. The gate reads it: the signature must be ML-DSA at the minimum
+category, and it must verify with the key of the issuer certificate `ca`.
+`ca` is optional: without it, the certificate is read as self-signed and
+must verify with its own key. It reads signature only, up to
+`pq-preferred`.
+
+```yaml
+  - name: release
+    paths: ["release/**"]
+    witness:
+      kind: file
+      start: "scripts/pqc/build-cert.sh"
+      file: "out/leaf.pem"
+      ca: "out/ca.pem"
+    expect:
+      signature: pq-preferred
+```
+
+**`command`**: the script checks something the tool cannot read itself,
+such as records written with AES-256. Exit 0 reads `pq-preferred` for its
+`dimension`. Any other exit reads `classical`. Its reading is capped at
+`pq-preferred`, the same as `file`, so it cannot meet a `pq-required`
+expectation.
+
+```yaml
+  - name: store
+    paths: ["store/**"]
+    persisted: true
+    witness:
+      kind: command
+      start: "scripts/pqc/check-records.sh"
+      dimension: stored_data
+    expect:
+      stored_data: pq-preferred
+```
+
+## Use in CI
+
+### The gate
+
+The gate is authoritative only in a job that the change cannot edit. The
+workflow `.github/workflows/pqc-gate.yml` in this repository is the tested
+setup. Every action in it is pinned to a full commit SHA. It works as
+follows:
+
+- It runs on `pull_request_target` for `main`, and every night
+  (`17 3 * * *`). It has `permissions: {contents: read, pull-requests:
+  read}` and no secrets.
+- It checks out the merge of the pull request (`refs/pull/<n>/merge`,
+  `fetch-depth: 0`, `persist-credentials: false`) into `repo/`. The first
+  parent of that merge is the base commit.
+- It checks out the base commit into `tool/` (`persist-credentials:
+  false`) and builds the binary there with `cargo build --release
+  --locked`. So the binary comes from the base
+  commit, never from the change.
+- It reads the approving reviews with `gh api --paginate
+  repos/<repo>/pulls/<n>/reviews`. Only this step has the token in its
+  environment. The checkout steps also receive it, through the default
+  `token` input of `actions/checkout`. It reads all pages with one
+  `jq -s`. For each reviewer it keeps only the latest review that is not a
+  comment, as GitHub does, so an approval that the same reviewer later
+  replaced with "changes requested" or that was dismissed does not count.
+  It keeps that review if its state is `APPROVED` and its `commit_id` is the
+  head commit of the pull request, and turns it into
+  `--approved-by <login>@<commit_id>`.
+- Last, in `repo/`, it runs `gate --base "$BASE" --head HEAD` with those
+  approvals, piped through `tee -a "$GITHUB_STEP_SUMMARY"` so the report
+  goes to the job summary. The step sets `set -o pipefail`, so the exit
+  code of `gate` is the exit code of the step, not that of `tee`. The job
+  fails on `deny`, `ask` and `error`.
+- The nightly job checks out `main`, builds it, and runs `gate --base HEAD`,
+  so the witnesses check the recorded postures every night.
+
+A reviewer approves the last commit of the change. An approval is tied to
+the head commit of the pull request, so a new commit voids every earlier
+approval. A submitted review does not start a `pull_request_target` run. After
+the approval, re-run the `pqc-gate` job: the re-run reads the reviews again.
+
+A `handshake` or `command` witness runs code from the pull request inside
+this job. That code runs on the same machine as the gate. On a
+GitHub-hosted runner it can read the job's token (read access to the
+contents and pull requests of this repository) from the runner, and it can
+reach the network. It can also write to the Actions cache of `main`, which
+matters as soon as any workflow restores a cache. The workflow has no
+secrets. A repository with witnesses should accept that, or run its
+witnesses somewhere else.
+
+The job judges nothing unless the branch rules for `main` make it count. Set
+these rules:
+
+- Require the `pqc-gate` check to pass before merging. GitHub matches a
+  required status check by its name, and a pull request can add its own
+  workflow with a job named `pqc-gate`. So prefer a ruleset rule that
+  requires this workflow file, `.github/workflows/pqc-gate.yml` on `main`
+  ("Require workflows to pass before merging"), to a bare check name. It is
+  not yet confirmed on GitHub that this rule stops a job with the same name
+  from passing in place of the real one.
+- Require branches to be up to date before merging. The job judges the merge
+  of the pull request with `main` as it was when the job ran. If `main`
+  moves, the pull request must be updated and judged again.
+- Require an approving review from someone other than the author, and list
+  that person in `approvers` in `.pqc-anything/config.yaml`.
+
+The workflow has no `merge_group` trigger, so it does not work with a merge
+queue: the queue waits for a `pqc-gate` result on its own merge commit, and
+this workflow never reports one there. Use the up-to-date rule instead.
+
+GitHub does not let the author approve their own pull request. A team of one
+can only use the gate as a checklist: it shows each `ask`, but no approval
+can turn it into `allow`.
+
+### Code scanning
+
+This workflow scans the repository on every push to `main` and on every pull
+request, and uploads the result to GitHub code scanning. Save it as
+`.github/workflows/code-scanning.yml`. Replace the `uses:` pins with current
+full commit SHAs of the actions, and build or install `pqc-anything` as your
+project needs. The workflow in this repository builds it from source.
+
+```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+  security-events: write
+  actions: read  # private repositories only
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo build --release --locked
+      - run: target/release/pqc-anything scan . --as-of "$(date -u +%F)" --sarif "$RUNNER_TEMP/pqc-anything.sarif"
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/pqc-anything.sarif
+          category: pqc-anything
+```
+
+To read the alerts, open the **Security** tab of the repository and choose
+**Code scanning**. Filter by the tool `pqc-anything`. An alert with severity
+**error** is an overdue finding in a product path. A **warning** is a legacy
+use in a product path. A **note** is a waived finding, a finding in a test,
+vendor or doc path, or another kind of finding. What the scan could not assess
+is not an alert. It is listed in the details of the workflow run. Code
+scanning on a private repository needs GitHub Code Security.
 
 ## Probe endpoints
 
@@ -206,27 +504,28 @@ more important result.
 
 ### The MCP tool
 
-The MCP server offers `probe` as a tool. The tool takes no arguments, so
-the agent cannot choose what to contact. It reads `.pqc-anything/config.yaml`
-at the merge base of `HEAD` and the default branch (`git merge-base HEAD
-<default branch>`). The default branch is `origin/HEAD`, then `main`, then
-`master`. When `HEAD` is on the default branch, the merge base is `HEAD`
-itself. So a change on a work branch cannot add endpoints to the list. The
-result is marked `untrusted`, because the names and texts in it come from
-the network.
+The MCP tool `probe` takes no arguments, so the agent cannot choose what to
+contact. It reads the endpoints from `config.yaml` at the merge base (see
+[The MCP tools](#the-mcp-tools)), so a change on a work branch cannot add
+endpoints to the list.
 
 ## Read a packet capture
 
 `pcap <FILE>` reads the TLS and SSH handshakes in a capture file and
 reports what each connection negotiated. It reads classic pcap and pcapng
 files, for example from `tcpdump -w` or Wireshark. It finds TLS and SSH on
-any port, by their first bytes. It never connects to anything and never
-writes a file. It uses the built-in algorithm list, so `--config` does not
+any port, by their first bytes. It never connects to anything and writes a
+file only with `--cbom`. It uses the built-in algorithm list, so `--config` does not
 apply.
 
 ```bash
 pqc-anything pcap capture.pcapng
 ```
+
+`--cbom FILE` also writes a CycloneDX 1.7 CBOM of the algorithms the
+connections negotiated, with the session and packet of each. FILE must not be
+the capture itself. The capture has no date, so the BOM has no timestamp.
+Sessions and counts that could not be read go into `metadata.properties`.
 
 Each session gets a block. The first line is the number of its first
 packet, the client and the server, the protocol and, for TLS, the version
@@ -331,6 +630,9 @@ The exit codes are:
 - A posture is protected from the moment it is recorded, not before.
 - `pcap` reads only what is in the capture. It cannot read encrypted
   handshakes, such as TLS 1.3 certificates and QUIC.
+- A `handshake` or `command` witness runs code from the pull request inside
+  the gate's CI job. On a GitHub-hosted runner that code can read the job's
+  read-only token. Accept that, or run the witnesses somewhere else.
 
 ## Not affiliated
 

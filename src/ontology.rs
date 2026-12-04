@@ -182,6 +182,10 @@ impl Ontology {
         &self.data.algorithms
     }
 
+    pub fn libraries(&self) -> &[Library] {
+        &self.data.libraries
+    }
+
     pub fn policy(&self, name: &str) -> Option<&Policy> {
         self.data.policies.iter().find(|p| p.name == name)
     }

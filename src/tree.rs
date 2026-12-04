@@ -7,6 +7,30 @@ use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Looks at the first `n` components of `rel` under `root` one at a time with `symlink_metadata`,
+/// so no link is ever followed. Returns the first that exists and is not a real directory (a link,
+/// a file), as the part of `rel` up to it with its type. `missing` handles a component that does
+/// not exist: create it, or return an error.
+pub(crate) fn first_non_dir(
+    root: &Path,
+    rel: &Path,
+    n: usize,
+    mut missing: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<Option<(PathBuf, std::fs::FileType)>> {
+    let parts: Vec<_> = rel.components().take(n).collect();
+    let mut at = root.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_dir() => {}
+            Ok(m) => return Ok(Some((parts[..=i].iter().collect(), m.file_type()))),
+            Err(e) if e.kind() == ErrorKind::NotFound => missing(&at)?,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
 pub const SIZE_CAP: u64 = 1_048_576;
 /// A link target is a path; a longer link blob in a commit is not read.
 const LINK_CAP: u64 = 4096;
@@ -190,9 +214,15 @@ fn control_children(root: &Path, dir: &str) -> Result<Vec<Entry>> {
         if e.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
+        // A link is marked as one: `load_control` refuses a control file that is a link.
+        let link = e.file_type().is_ok_and(|t| t.is_symlink());
         out.push(Entry {
             path: format!("{dir}/{}", e.file_name().to_string_lossy()),
-            kind: EntryKind::File,
+            kind: if link {
+                EntryKind::LinkInside
+            } else {
+                EntryKind::File
+            },
             // Not followed: a link's target is checked by `read`, which also caps the size.
             size: e.metadata().map_or(0, |m| m.len()),
         });
@@ -208,6 +238,14 @@ pub fn open_on_demand(root: &Path) -> Result<Box<dyn Tree>> {
         bail!("{} is not a directory", root.display());
     }
     let mut entries = control_children(&root, ".pqc-anything")?;
+    // `read_dir` follows a linked control directory; list the link so the loader refuses it.
+    if std::fs::symlink_metadata(root.join(".pqc-anything")).is_ok_and(|m| m.is_symlink()) {
+        entries.push(Entry {
+            path: ".pqc-anything".to_string(),
+            kind: EntryKind::LinkInside,
+            size: 0,
+        });
+    }
     entries.extend(control_children(&root, ".pqc-anything/rules")?);
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Box::new(OnDemand { root, entries }))
@@ -264,7 +302,7 @@ impl Tree for OnDemand {
 const NO_GIT: &str = "cannot run git";
 
 /// Runs git without a shell and returns stdout. See `git_run`.
-fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(git_run(dir, args, &[])?.stdout)
 }
 
@@ -272,6 +310,17 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
 /// not run commands, and the caller's `GIT_*` variables must not point git at another repository.
 /// The C locale keeps git's messages in English: `open_dir` matches some of them.
 fn git_run(dir: &Path, args: &[&str], input: &[u8]) -> Result<std::process::Output> {
+    let mut cmd = git_command(dir, args);
+    let out = if input.is_empty() {
+        cmd.output().context(NO_GIT)?
+    } else {
+        git_with_input(cmd, input)?
+    };
+    git_output(out, args)
+}
+
+/// The hardened git command of `git_run`, not yet started.
+pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
@@ -294,29 +343,33 @@ fn git_run(dir: &Path, args: &[&str], input: &[u8]) -> Result<std::process::Outp
     ] {
         cmd.env_remove(v);
     }
-    let out = if input.is_empty() {
-        cmd.output().context(NO_GIT)?
-    } else {
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn().context(NO_GIT)?;
-        let mut stdin = child.stdin.take().context(NO_GIT)?;
-        let input = input.to_vec();
-        // Written from a thread: git answers while it reads, and a full pipe would block both.
-        let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &input));
-        let out = child.wait_with_output().context(NO_GIT)?;
-        let written = writer
-            .join()
-            .map_err(|_| anyhow::anyhow!("git input writer failed"))?;
-        // When git failed, its own message below says why; a broken pipe would not.
-        if out.status.success() {
-            written?;
-        }
-        out
-    };
+    cmd
+}
+
+fn git_with_input(mut cmd: Command, input: &[u8]) -> Result<std::process::Output> {
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().context(NO_GIT)?;
+    let mut stdin = child.stdin.take().context(NO_GIT)?;
+    let input = input.to_vec();
+    // Written from a thread: git answers while it reads, and a full pipe would block both.
+    let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &input));
+    let out = child.wait_with_output().context(NO_GIT)?;
+    let written = writer
+        .join()
+        .map_err(|_| anyhow::anyhow!("git input writer failed"))?;
+    // When git failed, its own message says why; a broken pipe would not.
+    if out.status.success() {
+        written?;
+    }
+    Ok(out)
+}
+
+/// `out` when git succeeded, else an error with git's message: one line, bounded, escaped,
+/// because the message can quote text from the repository.
+pub(crate) fn git_output(out: std::process::Output, args: &[&str]) -> Result<std::process::Output> {
     if !out.status.success() {
-        // git's message can quote text from the repository: one line, bounded, escaped.
         let why = String::from_utf8_lossy(&out.stderr);
         let why: String = crate::report::text::escape(why.trim())
             .chars()
@@ -512,6 +565,24 @@ fn resolve_lexical(link_path: &str, target: &str) -> Option<String> {
     } else {
         Some(parts.join("/"))
     }
+}
+
+/// The top of the work tree that holds `dir`. `gate` and `check` work from it, so that a path
+/// means the same in every scan and every `git diff`, wherever the command runs.
+pub fn repo_root(dir: &Path) -> Result<PathBuf> {
+    let out = git(dir, &["rev-parse", "--show-toplevel"]).map_err(|_| {
+        anyhow::anyhow!(
+            "{} is not inside a git work tree; run this command in the repository",
+            dir.display()
+        )
+    })?;
+    let root = String::from_utf8_lossy(&out)
+        .trim_end_matches('\n')
+        .to_string();
+    if root.is_empty() {
+        bail!("{} is not inside a git work tree", dir.display());
+    }
+    Ok(PathBuf::from(root))
 }
 
 /// The target of refs/remotes/origin/HEAD; else "main"; else "master", if that ref exists.

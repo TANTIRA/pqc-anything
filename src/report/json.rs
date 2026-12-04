@@ -48,3 +48,22 @@ pub fn render_pcap(file: &str, a: &Analysis) -> String {
     serde_json::to_string_pretty(&Pcap { file, analysis: a }).expect("an analysis serializes")
         + "\n"
 }
+
+/// The `gate` report as serde writes it: strings from the tree stay as they are.
+pub fn render_gate_json(r: &crate::gate::Report) -> String {
+    pretty(r)
+}
+
+/// The `check` answer as JSON.
+pub fn render_check_json(c: &crate::gate::CheckReport) -> String {
+    pretty(c)
+}
+
+/// The `plan` answer as JSON.
+pub fn render_plan_json(r: &crate::plan::Report) -> String {
+    pretty(r)
+}
+
+fn pretty<T: Serialize>(x: &T) -> String {
+    serde_json::to_string_pretty(x).expect("a report serializes") + "\n"
+}

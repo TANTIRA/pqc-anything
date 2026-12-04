@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 pub mod pcap;
+pub mod repo;
+pub mod schema;
 
 pub struct Pki {
     pub ca_pem: String,

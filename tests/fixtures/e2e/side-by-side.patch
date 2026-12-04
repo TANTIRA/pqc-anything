@@ -1,0 +1,23 @@
+diff --git a/.pqc-anything/config.yaml b/.pqc-anything/config.yaml
+index f7cae15..ba6fa36 100644
+--- a/.pqc-anything/config.yaml
++++ b/.pqc-anything/config.yaml
+@@ -3,6 +3,7 @@ protected: ["scripts/pqc/**"]
+ assets:
+   - name: web
+     paths: ["deploy/**"]
++    expect: {key_exchange: pq-preferred}
+     witness:
+       kind: handshake
+       start: "scripts/pqc/serve.sh"
+diff --git a/deploy/nginx.conf b/deploy/nginx.conf
+index e8e443f..5cd01d6 100644
+--- a/deploy/nginx.conf
++++ b/deploy/nginx.conf
+@@ -1,5 +1,5 @@
+ server {
+   listen 443 ssl;
+   server_name web.example.test;
+-  ssl_ecdh_curve X25519;
++  ssl_ecdh_curve X25519MLKEM768:X25519;
+ }

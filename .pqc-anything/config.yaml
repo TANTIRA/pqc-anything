@@ -1,0 +1,3 @@
+policy: nist
+approvers: [rade-nugroho]
+protected: [".github/workflows/**"]

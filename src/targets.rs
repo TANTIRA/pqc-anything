@@ -115,6 +115,7 @@ pub fn add_not_assessed(result: &mut ScanResult, control: &Control, checked: &[T
                 closes_with: "a witness or probe of a later release that observes this \
                               dimension of the running service"
                     .to_string(),
+                unreadable: false,
             });
         }
     }
@@ -309,7 +310,7 @@ mod tests {
 
     #[test]
     fn what_cannot_be_observed_is_left_out() {
-        // `ssh` only has an ssh-kex finding; `api-tls` is met, so the target is not a miss.
+        // `ssh` only has a finding nothing observes; `api-tls` is met, so the target is not a miss.
         let mut api = asset("api-tls");
         api.endpoints = vec![endpoint(Posture::PqPreferred)];
         let c = control(vec![api, asset("ssh")], kx_target());
@@ -325,7 +326,7 @@ mod tests {
             Kind::LegacyUse,
             Primitive::KeyEstablishment,
             "ssh/sshd_config",
-            &[Observer::SshProbe],
+            &[],
         );
         let t = check(&c, &result(vec![seen, ssh]));
         assert_eq!(t.left_out, ["ssh"]);
@@ -378,7 +379,7 @@ mod tests {
             Kind::LegacyUse,
             Primitive::KeyEstablishment,
             "ssh/sshd_config",
-            &[Observer::SshProbe],
+            &[],
         );
         let mut r = result(vec![ssh]);
         let checked = check_targets(&r, &c, LATER);

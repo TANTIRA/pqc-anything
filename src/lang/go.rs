@@ -24,7 +24,8 @@ pub fn extract(source: &[u8]) -> SourceFacts {
     };
     ex.collect_imports(root, 0);
     ex.walk(root, &None, None, 0);
-    ex.facts.partial |= ex.too_deep.get();
+    ex.facts.too_deep = ex.too_deep.get();
+    ex.facts.partial |= ex.facts.too_deep;
     ex.facts
 }
 
@@ -222,6 +223,7 @@ impl<'a> Ex<'a> {
                     Some(t) => format!("{t}.{nm}"),
                     None => nm,
                 });
+                self.facts.functions.extend(f.clone());
                 for c in named(n) {
                     self.walk(c, &f, None, d + 1);
                 }
@@ -527,5 +529,19 @@ func (s *Server) Start() {
         assert_eq!(lang_of("a.tsx"), Some(Lang::TypeScript));
         assert_eq!(lang_of("a.mjs"), Some(Lang::JavaScript));
         assert_eq!(lang_of("a.txt"), None);
+    }
+
+    #[test]
+    fn functions_use_the_spelling_of_use_function() {
+        let src = "package p\nfunc A() {}\nfunc (s *Server) Start() { f := func() {}; _ = f }\nfunc B() {}\n";
+        let f = extract(Lang::Go, src.as_bytes());
+        let want: std::collections::BTreeSet<String> = ["A", "Server.Start", "B"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(f.functions, want);
+        assert!(extract(Lang::Go, b"").functions.is_empty());
+        assert_eq!(crate::lang::functions("a.txt", src.as_bytes()), None);
+        assert_eq!(crate::lang::functions("a.go", src.as_bytes()), Some(want));
     }
 }

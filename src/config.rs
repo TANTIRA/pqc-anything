@@ -5,7 +5,7 @@
 use crate::model::{Dimension, PathClass, Posture};
 use crate::ontology::{CATEGORIES, Ontology, Policy};
 use crate::scan::chooses_in::{MAX_DEPTH, too_deep};
-use crate::tree::{SIZE_CAP, Tree};
+use crate::tree::{EntryKind, SIZE_CAP, Tree};
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
@@ -38,7 +38,7 @@ pub enum Exposure {
     Internal,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WitnessKind {
     Handshake,
@@ -56,7 +56,17 @@ pub struct Witness {
     pub address: Option<String>,
     #[serde(default)]
     pub ca: Option<String>,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub dimension: Option<Dimension>,
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
 }
+
+/// The time limit of a witness that sets none, in seconds.
+pub const DEFAULT_WITNESS_TIMEOUT: u64 = 120;
+const MAX_WITNESS_TIMEOUT: u64 = 3600;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -272,13 +282,88 @@ pub fn witness_max(kind: &WitnessKind) -> Posture {
     }
 }
 
-pub fn witness_covers(kind: &WitnessKind, dim: Dimension) -> bool {
-    match kind {
+/// The dimensions a witness can observe: `file` reads a signature, `command` only its own `dimension`.
+pub fn witness_covers(w: &Witness, dim: Dimension) -> bool {
+    match w.kind {
         WitnessKind::Handshake | WitnessKind::Client => {
             matches!(dim, Dimension::KeyExchange | Dimension::Signature)
         }
-        WitnessKind::File | WitnessKind::Command => dim == Dimension::StoredData,
+        WitnessKind::File => dim == Dimension::Signature,
+        WitnessKind::Command => w.dimension.as_ref() == Some(&dim),
     }
+}
+
+/// `127.0.0.1:<port>`, `[::1]:<port>` or `localhost:<port>`; nothing else.
+pub fn is_loopback(address: &str) -> bool {
+    let Some((host, port)) = address.rsplit_once(':') else {
+        return false;
+    };
+    port.parse::<u16>().is_ok()
+        && (host == "127.0.0.1" || host == "[::1]" || host.eq_ignore_ascii_case("localhost"))
+}
+
+/// A GitHub login: `^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`.
+fn is_approver_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=39).contains(&b.len())
+        && b[0].is_ascii_alphanumeric()
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+}
+
+/// Checks that `w` has the fields its kind needs and none it does not use.
+fn check_witness_fields(
+    file: &str,
+    f: &dyn Fn(&str) -> String,
+    w: &Witness,
+) -> Result<(), ConfigError> {
+    use WitnessKind::*;
+    let (kind, needs, allows): (&str, &[&str], &[&str]) = match w.kind {
+        Handshake => ("handshake", &["address", "ca"], &["address", "ca"]),
+        Client => ("client", &[], &[]),
+        File => ("file", &["file"], &["file", "ca"]),
+        Command => ("command", &["dimension"], &["dimension"]),
+    };
+    let given = [
+        ("address", w.address.is_some()),
+        ("ca", w.ca.is_some()),
+        ("file", w.file.is_some()),
+        ("dimension", w.dimension.is_some()),
+    ];
+    for (name, present) in given {
+        if present && !allows.contains(&name) {
+            return Err(err(
+                file,
+                f(&format!("witness.{name}")),
+                format!("a {kind} witness does not use `{name}`: remove it"),
+            ));
+        }
+        if !present && needs.contains(&name) {
+            return Err(err(
+                file,
+                f(&format!("witness.{name}")),
+                format!("a {kind} witness needs `{name}`: add it"),
+            ));
+        }
+    }
+    if let Some(a) = w.address.as_deref().filter(|a| !is_loopback(a)) {
+        return Err(err(
+            file,
+            f("witness.address"),
+            format!(
+                "{a:?} must be a loopback address: 127.0.0.1:<port>, [::1]:<port> or localhost:<port>"
+            ),
+        ));
+    }
+    if w.timeout_seconds
+        .is_some_and(|t| !(1..=MAX_WITNESS_TIMEOUT).contains(&t))
+    {
+        return Err(err(
+            file,
+            f("witness.timeout_seconds"),
+            format!("must be 1 to {MAX_WITNESS_TIMEOUT} seconds"),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Default)]
@@ -320,6 +405,7 @@ enum Src<'a> {
 }
 
 const TOO_LARGE: &str = "larger than the 1 MiB size cap: not read";
+const NOT_A_LINK: &str = "a control file must be a regular file, not a link";
 
 impl Src<'_> {
     /// `Ok(None)` when the file does not exist. Returns (name for messages, text). A file over the
@@ -344,6 +430,10 @@ impl Src<'_> {
                 let path = format!(".pqc-anything/{name}");
                 match t.entries().iter().find(|e| e.path == path) {
                     None => return Ok(None),
+                    // A link would let a change to its target edit the control unseen.
+                    Some(e) if matches!(e.kind, EntryKind::LinkInside | EntryKind::LinkOutside) => {
+                        return Err(err(&path, "(file)", NOT_A_LINK));
+                    }
                     // The size the tree recorded: a huge file is refused before it is read.
                     Some(e) if e.size > SIZE_CAP => return Err(err(&path, "(file)", TOO_LARGE)),
                     Some(_) => {}
@@ -510,6 +600,17 @@ pub fn address_key(address: &str) -> String {
     }
 }
 
+/// A file `load_control` reads from a tree. Other files under `.pqc-anything/` are scanned.
+pub fn is_loaded_control(path: &str) -> bool {
+    match path.strip_prefix(".pqc-anything/") {
+        Some("config.yaml" | "waivers.yaml" | "ontology.yaml") => true,
+        Some(p) => p
+            .strip_prefix("rules/")
+            .is_some_and(|n| !n.contains('/') && n.ends_with(".yaml")),
+        None => false,
+    }
+}
+
 pub fn load_control(
     tree: &dyn Tree,
     config_override: Option<&Path>,
@@ -525,6 +626,19 @@ pub fn load_control(
         },
         None => Src::Tree(tree),
     };
+    // The control directories hold no entry of their own unless they are a link (or a file).
+    if let Src::Tree(t) = &src
+        && let Some(e) = t
+            .entries()
+            .iter()
+            .find(|e| e.path == ".pqc-anything" || e.path == ".pqc-anything/rules")
+    {
+        return Err(err(
+            &e.path,
+            "(file)",
+            "a control directory must be a directory, not a link",
+        ));
+    }
 
     let mut ontology = Ontology::embedded();
     if let Some((file, text)) = src.read("ontology.yaml")? {
@@ -591,6 +705,13 @@ pub fn load_control(
     glob_set(&file, "paths.vendor", &path_globs.vendor)?;
     glob_set(&file, "paths.doc", &path_globs.doc)?;
     let protected_set = glob_set(&file, "protected", &raw.protected)?;
+    if let Some(i) = raw.approvers.iter().position(|a| !is_approver_name(a)) {
+        return Err(err(
+            &file,
+            format!("approvers[{i}]"),
+            "must be a GitHub login: letters, digits and hyphens, 1 to 39 characters, not starting with a hyphen",
+        ));
+    }
 
     let mut names = HashSet::new();
     let mut address_owner: std::collections::HashMap<String, &str> = Default::default();
@@ -613,13 +734,7 @@ pub fn load_control(
         glob_set(&file, &f("chooses_in"), &a.chooses_in)?;
 
         if let Some(w) = &a.witness {
-            if w.kind == WitnessKind::Command {
-                return Err(err(
-                    &file,
-                    f("witness.kind"),
-                    "witness kind command is planned for Release 2 and is not supported yet",
-                ));
-            }
+            check_witness_fields(&file, &f, w)?;
             if !protected_set.is_match(&w.start) {
                 return Err(err(
                     &file,
@@ -629,7 +744,7 @@ pub fn load_control(
             }
             for (d, p) in a.expect.iter().filter(|(_, p)| **p > Posture::Classical) {
                 let field = f(&format!("expect.{}", dim_name(d)));
-                if !witness_covers(&w.kind, d.clone()) {
+                if !witness_covers(w, d.clone()) {
                     return Err(err(
                         &file,
                         field,
@@ -766,6 +881,11 @@ impl Control {
         }
     }
 
+    /// True when `path` matches a `protected` glob.
+    pub fn is_protected(&self, path: &str) -> bool {
+        matches_any(&self.protected, path)
+    }
+
     /// The first asset, in file order, whose paths contain `path`.
     pub fn asset_of(&self, path: &str) -> Option<&Asset> {
         self.assets.iter().find(|a| matches_any(&a.paths, path))
@@ -820,8 +940,30 @@ impl Asset {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tree::{Entry, EntryKind};
+    use crate::tree::Entry;
     use std::collections::HashMap;
+
+    #[test]
+    fn loaded_control_files_are_only_those_the_loader_reads() {
+        for p in [
+            ".pqc-anything/config.yaml",
+            ".pqc-anything/waivers.yaml",
+            ".pqc-anything/ontology.yaml",
+            ".pqc-anything/rules/x.yaml",
+        ] {
+            assert!(is_loaded_control(p), "{p}");
+        }
+        for p in [
+            ".pqc-anything/tools/sign.go",
+            ".pqc-anything/witness.sh",
+            ".pqc-anything/rules/deeper/y.yaml",
+            ".pqc-anything/rules/x.yml",
+            ".pqc-anything/other.yaml",
+            "src/.pqc-anything/config.yaml",
+        ] {
+            assert!(!is_loaded_control(p), "{p}");
+        }
+    }
 
     const SKETCH: &str = include_str!("../tests/fixtures/config/sketch.yaml");
 
@@ -1048,10 +1190,6 @@ mod tests {
                 "assets[0].witness.start",
             ),
             (
-                edit("kind: handshake", "kind: command"),
-                "assets[0].witness.kind",
-            ),
-            (
                 edit("- name: customer-records", "- name: api-tls"),
                 "assets[1].name",
             ),
@@ -1069,10 +1207,6 @@ mod tests {
             assert_eq!(e.file, ".pqc-anything/config.yaml");
             assert!(e.to_string().contains(field));
         }
-        let e = load(&edit("kind: handshake", "kind: command"))
-            .err()
-            .unwrap();
-        assert!(e.message.contains("Release 2"), "{e}");
     }
 
     #[test]
@@ -1178,6 +1312,18 @@ mod tests {
         assert!(e.file.ends_with("rules"), "{e}");
     }
 
+    fn w(kind: WitnessKind) -> Witness {
+        Witness {
+            kind,
+            start: "scripts/pqc/w.sh".into(),
+            address: None,
+            ca: None,
+            file: None,
+            dimension: None,
+            timeout_seconds: None,
+        }
+    }
+
     #[test]
     fn witness_limits() {
         use WitnessKind::*;
@@ -1186,15 +1332,186 @@ mod tests {
         assert_eq!(witness_max(&File), Posture::PqPreferred);
         assert_eq!(witness_max(&Command), Posture::PqPreferred);
         for k in [Handshake, Client] {
-            assert!(witness_covers(&k, Dimension::KeyExchange));
-            assert!(witness_covers(&k, Dimension::Signature));
-            assert!(!witness_covers(&k, Dimension::StoredData));
+            assert!(witness_covers(&w(k.clone()), Dimension::KeyExchange));
+            assert!(witness_covers(&w(k.clone()), Dimension::Signature));
+            assert!(!witness_covers(&w(k), Dimension::StoredData));
         }
-        for k in [File, Command] {
-            assert!(witness_covers(&k, Dimension::StoredData));
-            assert!(!witness_covers(&k, Dimension::KeyExchange));
+        let f = w(File);
+        assert!(witness_covers(&f, Dimension::Signature));
+        assert!(!witness_covers(&f, Dimension::KeyExchange));
+        assert!(!witness_covers(&f, Dimension::StoredData));
+        for d in [
+            Dimension::KeyExchange,
+            Dimension::Signature,
+            Dimension::StoredData,
+        ] {
+            let mut c = w(Command);
+            assert!(!witness_covers(&c, d.clone()), "no dimension covers none");
+            c.dimension = Some(d.clone());
+            for other in [
+                Dimension::KeyExchange,
+                Dimension::Signature,
+                Dimension::StoredData,
+            ] {
+                assert_eq!(witness_covers(&c, other.clone()), other == d);
+            }
         }
         assert!(is_date("2028-02-29") && !is_date("2027-02-29") && !is_date("2030-13-01"));
         assert!(!is_date("2030-1-01") && !is_date("soon"));
+    }
+
+    /// One asset with a witness made of `block` (the witness lines after `start`).
+    fn mini(block: &str, expect: &str) -> String {
+        format!(
+            "protected: [\"scripts/**\"]\nassets:\n  - name: a\n    witness:\n      start: \"scripts/pqc/w.sh\"\n{block}    expect: {expect}\n"
+        )
+    }
+
+    fn with_witness(block: &str) -> String {
+        mini(block, "{}")
+    }
+
+    fn field_of(yaml: &str) -> ConfigError {
+        load(yaml).err().unwrap_or_else(|| panic!("loaded: {yaml}"))
+    }
+
+    #[test]
+    fn a_command_witness_loads() {
+        let c = load(&with_witness(
+            "      kind: command\n      dimension: stored_data\n      timeout_seconds: 3600\n",
+        ))
+        .unwrap();
+        let wit = c.assets[0].witness.as_ref().unwrap();
+        assert_eq!(wit.kind, WitnessKind::Command);
+        assert_eq!(wit.dimension, Some(Dimension::StoredData));
+        assert_eq!(wit.timeout_seconds, Some(3600));
+        assert_eq!(DEFAULT_WITNESS_TIMEOUT, 120);
+    }
+
+    #[test]
+    fn the_witness_kinds_need_their_own_fields() {
+        // (witness lines, expected field)
+        let cases = [
+            ("      kind: command\n", "assets[0].witness.dimension"),
+            ("      kind: file\n", "assets[0].witness.file"),
+            (
+                "      kind: handshake\n      ca: \"testdata/ca.pem\"\n",
+                "assets[0].witness.address",
+            ),
+            (
+                "      kind: handshake\n      address: \"127.0.0.1:8443\"\n",
+                "assets[0].witness.ca",
+            ),
+            (
+                "      kind: client\n      address: \"127.0.0.1:8443\"\n",
+                "assets[0].witness.address",
+            ),
+            (
+                "      kind: command\n      dimension: signature\n      file: \"a.pem\"\n",
+                "assets[0].witness.file",
+            ),
+        ];
+        for (block, field) in cases {
+            let e = field_of(&with_witness(block));
+            assert_eq!(e.field, field, "{e}");
+            assert_eq!(e.file, ".pqc-anything/config.yaml");
+        }
+        // the minimal forms load
+        for block in [
+            "      kind: client\n",
+            "      kind: file\n      file: \"out/cert.pem\"\n",
+            "      kind: file\n      file: \"out/cert.pem\"\n      ca: \"out/ca.pem\"\n",
+            "      kind: handshake\n      address: \"[::1]:8443\"\n      ca: \"ca.pem\"\n",
+            "      kind: handshake\n      address: \"localhost:8443\"\n      ca: \"ca.pem\"\n",
+        ] {
+            load(&with_witness(block)).unwrap_or_else(|e| panic!("{block}: {e}"));
+        }
+    }
+
+    #[test]
+    fn a_handshake_address_must_be_loopback() {
+        for bad in [
+            "10.0.0.1:443",
+            "example.com:443",
+            "127.0.0.1",
+            "127.0.0.1:x",
+            "[::1]",
+        ] {
+            let e = field_of(&with_witness(&format!(
+                "      kind: handshake\n      address: \"{bad}\"\n      ca: \"ca.pem\"\n"
+            )));
+            assert_eq!(e.field, "assets[0].witness.address", "{bad}: {e}");
+            assert!(e.message.contains("must be a loopback address"), "{e}");
+        }
+        for good in ["127.0.0.1:1", "[::1]:443", "localhost:8443"] {
+            assert!(is_loopback(good), "{good}");
+        }
+        for bad in [
+            "10.0.0.1:443",
+            "127.0.0.2:443",
+            "localhost.example.com:443",
+            "::1:443",
+            "localhost",
+            "localhost:",
+            "localhost:99999",
+            "",
+        ] {
+            assert!(!is_loopback(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_witness_time_limit_is_one_to_3600_seconds() {
+        for bad in ["0", "3601"] {
+            let e = field_of(&with_witness(&format!(
+                "      kind: client\n      timeout_seconds: {bad}\n"
+            )));
+            assert_eq!(e.field, "assets[0].witness.timeout_seconds", "{e}");
+            assert!(e.message.contains("1 to 3600"), "{e}");
+        }
+        for ok in ["1", "3600"] {
+            load(&with_witness(&format!(
+                "      kind: client\n      timeout_seconds: {ok}\n"
+            )))
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_file_witness_cannot_read_a_high_posture() {
+        let file = "      kind: file\n      file: \"out/cert.pem\"\n";
+        let e = field_of(&mini(file, "{ signature: pq-required }"));
+        assert_eq!(e.field, "assets[0].expect.signature");
+        assert!(e.message.contains("cannot read a posture this high"), "{e}");
+        load(&mini(file, "{ signature: pq-preferred }")).unwrap();
+        // a file witness no longer covers stored data
+        let e = field_of(&mini(file, "{ stored_data: pq-preferred }"));
+        assert_eq!(e.field, "assets[0].expect.stored_data");
+        assert!(e.message.contains("does not cover"), "{e}");
+    }
+
+    #[test]
+    fn approver_names_are_github_logins() {
+        let with =
+            |a: &str| SKETCH.replacen("approvers: [alice, bob]", &format!("approvers: [{a}]"), 1);
+        assert!(SKETCH.contains("approvers: [alice, bob]"), "sketch changed");
+        let long = "a".repeat(40);
+        for bad in ["\"a@b\"", "\"-a\"", "alice, \"b c\"", "\"\"", long.as_str()] {
+            let e = field_of(&with(bad));
+            assert!(e.field.starts_with("approvers["), "{bad}: {e}");
+        }
+        assert_eq!(field_of(&with("\"a@b\"")).field, "approvers[0]");
+        assert_eq!(field_of(&with("alice, \"b c\"")).field, "approvers[1]");
+        let ok = "a".repeat(39);
+        let c = load(&with(&format!("A1, a-b, {ok}"))).unwrap();
+        assert_eq!(c.approvers.len(), 3);
+    }
+
+    #[test]
+    fn protected_paths_follow_the_globs() {
+        let c = load(SKETCH).unwrap();
+        assert!(c.is_protected("scripts/pqc/run-test-server.sh"));
+        assert!(!c.is_protected("src/main.rs"));
+        assert!(!Control::defaults().is_protected("scripts/pqc/run-test-server.sh"));
     }
 }

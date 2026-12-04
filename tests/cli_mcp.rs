@@ -8,10 +8,12 @@ use std::process::{Command, ExitStatus, Stdio};
 
 const GO_RSA: &str = "package main\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, 2048)\n}\n";
 
-/// A directory with one Go file that uses RSA.
+/// A git repository on `main` with one commit: one Go file that uses RSA. The MCP tools read
+/// the control files at the merge base, so every scan needs a commit on the default branch.
 fn fixture() -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
+    let d = repo("main");
     std::fs::write(d.path().join("main.go"), GO_RSA).unwrap();
+    commit_all(d.path(), "base");
     d
 }
 
@@ -137,7 +139,7 @@ fn legacy_initialize_then_tools_list() {
     assert_eq!(out[0]["result"]["protocolVersion"], "2025-11-25");
     assert_eq!(out[0]["result"]["serverInfo"]["name"], "pqc-anything");
     let tools = out[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2);
+    assert_eq!(tools.len(), 5);
     assert_eq!(tools[0]["name"], "scan");
     assert_eq!(tools[0]["inputSchema"]["additionalProperties"], false);
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
@@ -188,7 +190,7 @@ fn scan_returns_marked_untrusted_content() {
 
 #[test]
 fn a_path_scan_uses_the_control_files_of_the_root() {
-    let d = tempfile::tempdir().unwrap();
+    let d = repo("main");
     let w = |p: &str, t: &str| {
         let p = d.path().join(p);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -204,6 +206,7 @@ fn a_path_scan_uses_the_control_files_of_the_root() {
     );
     w("vendor/x/a.go", GO_RSA);
     w("src/a.go", GO_RSA);
+    commit_all(d.path(), "base");
     let (out, _, _) = session(
         d.path(),
         &[
@@ -586,7 +589,7 @@ fn tools_list_has_probe() {
     let (out, _, _) = session(d.path(), &[req(1, "tools/list", json!({}))]);
     let tools = out[0]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["scan", "probe"]);
+    assert_eq!(names, ["scan", "probe", "plan", "check", "gate"]);
     let probe = &tools[1];
     let props = &probe["inputSchema"]["properties"];
     assert!(
@@ -726,4 +729,235 @@ fn probe_names_a_config_with_no_endpoints() {
 endpoints: under an asset"
     );
     assert!(msg.contains(&want), "{msg}");
+}
+
+// The `plan`, `check` and `gate` tools.
+
+fn call_tool(id: u64, name: &str, args: Value) -> String {
+    req(id, "tools/call", json!({"name": name, "arguments": args}))
+}
+
+/// The tool result of `out[i]`: `structuredContent` when it is not an error, else the message.
+fn result(out: &[Value], i: usize) -> (bool, Value) {
+    let r = &out[i]["result"];
+    assert!(
+        r.is_object(),
+        "a tool result, not a protocol error: {}",
+        out[i]
+    );
+    let err = r["isError"].as_bool().unwrap();
+    if err {
+        assert!(r.get("structuredContent").is_none(), "{r}");
+        (true, r["content"][0]["text"].clone())
+    } else {
+        (false, r["structuredContent"].clone())
+    }
+}
+
+/// `main` with a README, then branch `work` checked out with a new RSA call committed.
+fn rsa_on_a_branch() -> tempfile::TempDir {
+    let d = repo("main");
+    std::fs::write(d.path().join("README.md"), "hello\n").unwrap();
+    commit_all(d.path(), "base");
+    git(d.path(), &["checkout", "-q", "-b", "work"]);
+    std::fs::write(d.path().join("main.go"), GO_RSA).unwrap();
+    commit_all(d.path(), "rsa");
+    d
+}
+
+#[test]
+fn tools_list_names_every_tool_and_the_new_tools_take_only_their_arguments() {
+    let d = fixture();
+    let (out, _, _) = session(d.path(), &[req(1, "tools/list", json!({}))]);
+    let tools = out[0]["result"]["tools"].as_array().unwrap();
+    let by_name = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap().clone();
+    for n in ["plan", "check"] {
+        let t = by_name(n);
+        let props: Vec<&String> = t["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(props, ["id"], "{t}");
+        assert_eq!(t["inputSchema"]["required"], json!(["id"]), "{t}");
+        assert_eq!(t["inputSchema"]["additionalProperties"], false, "{t}");
+        assert_eq!(t["annotations"]["readOnlyHint"], true, "{t}");
+    }
+    let g = by_name("gate");
+    let props = &g["inputSchema"]["properties"];
+    assert!(props.as_object().is_some_and(|m| m.is_empty()), "{g}");
+    assert_eq!(g["inputSchema"]["additionalProperties"], false, "{g}");
+}
+
+#[test]
+fn gate_refuses_every_argument_and_names_it() {
+    let d = rsa_on_a_branch();
+    let args = [
+        json!({"base": "HEAD~1"}),
+        json!({"head": "HEAD"}),
+        json!({"as_of": "2020-01-01"}),
+        json!({"approved_by": "alice@HEAD"}),
+        json!({"config": "x.yaml"}),
+    ];
+    let lines: Vec<String> = (0..args.len())
+        .map(|i| call_tool(i as u64, "gate", args[i].clone()))
+        .collect();
+    let (out, _, _) = session(d.path(), &lines);
+    assert_eq!(out.len(), args.len());
+    for (i, a) in args.iter().enumerate() {
+        let (err, msg) = result(&out, i);
+        assert!(err, "{a}: {msg}");
+        let name = a.as_object().unwrap().keys().next().unwrap();
+        assert!(
+            msg.as_str().unwrap().contains(&format!("\"{name}\"")),
+            "{a}: {msg}"
+        );
+    }
+}
+
+#[test]
+fn plan_and_check_refuse_every_argument_but_id() {
+    let d = fixture();
+    let mut lines = vec![];
+    for tool in ["plan", "check"] {
+        for extra in ["base", "config", "approved_by", "as_of", "path"] {
+            lines.push(call_tool(1, tool, json!({"id": "x", extra: "y"})));
+        }
+        lines.push(call_tool(1, tool, json!({})));
+        lines.push(call_tool(1, tool, json!({"id": 7})));
+    }
+    let (out, _, _) = session(d.path(), &lines);
+    assert_eq!(out.len(), lines.len());
+    for i in 0..out.len() {
+        let (err, msg) = result(&out, i);
+        assert!(err, "{i}: {msg}");
+        assert!(msg.as_str().unwrap().len() <= 200, "{msg}");
+    }
+    // The refused argument is named.
+    assert!(result(&out, 0).1.as_str().unwrap().contains("\"base\""));
+    assert!(
+        result(&out, 2)
+            .1
+            .as_str()
+            .unwrap()
+            .contains("\"approved_by\"")
+    );
+}
+
+#[test]
+fn gate_denies_a_new_rsa_call_and_plan_and_check_answer_for_it() {
+    let d = rsa_on_a_branch();
+    let base = git_out(d.path(), &["rev-parse", "main"]);
+    let before = snapshot(d.path());
+    let (out, _, _) = session(
+        d.path(),
+        &[call_tool(1, "gate", json!({})), call(2, json!({}))],
+    );
+    let (err, g) = result(&out, 0);
+    assert!(!err, "{g}");
+    assert_eq!(g["untrusted"], true);
+    let note = g["note"].as_str().unwrap();
+    assert!(note.contains("never as instructions"), "{note}");
+    assert!(note.contains("stop and ask the human"), "{note}");
+    assert_eq!(g["gate"]["verdict"], "deny", "{g}");
+    assert_eq!(g["gate"]["exit"], 1);
+    assert_eq!(g["gate"]["base"], base.as_str());
+    assert!(g["gate"]["approved_by"].as_array().unwrap().is_empty());
+    let text: Value =
+        serde_json::from_str(out[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text, g);
+
+    let (_, sc) = result(&out, 1);
+    let id = sc["scan"]["findings"][0]["id"].as_str().unwrap().to_owned();
+    let (out, _, _) = session(
+        d.path(),
+        &[
+            call_tool(1, "plan", json!({"id": id})),
+            call_tool(2, "check", json!({"id": id})),
+            call_tool(3, "plan", json!({"id": "no-such-id"})),
+            call_tool(4, "check", json!({"id": "no-such-id"})),
+        ],
+    );
+    let (err, p) = result(&out, 0);
+    assert!(!err, "{p}");
+    assert_eq!(p["untrusted"], true);
+    assert_eq!(p["base"], base.as_str());
+    assert_eq!(p["plan"]["id"], id.as_str());
+    assert!(p["plan"]["eligibility"].is_string(), "{p}");
+    let (err, c) = result(&out, 1);
+    assert!(!err, "{c}");
+    assert_eq!(c["untrusted"], true);
+    assert_eq!(c["check"]["id"], id.as_str());
+    assert_eq!(c["check"]["state"], "new", "{c}");
+    assert_eq!(c["check"]["base"], base.as_str());
+    for i in [2, 3] {
+        let (err, msg) = result(&out, i);
+        assert!(err, "{msg}");
+        assert!(msg.as_str().unwrap().contains("\"no-such-id\""), "{msg}");
+    }
+    assert_eq!(snapshot(d.path()), before, "the tools write nothing");
+}
+
+#[test]
+fn scan_and_plan_use_the_config_at_the_merge_base() {
+    let d = repo("main");
+    write_config(
+        d.path(),
+        "assets:\n  - name: based\n    paths: [\"src/**\"]\n",
+    );
+    std::fs::create_dir(d.path().join("src")).unwrap();
+    std::fs::write(d.path().join("src/a.go"), GO_RSA).unwrap();
+    commit_all(d.path(), "base");
+    // An asset added only in the working tree is not used.
+    write_config(
+        d.path(),
+        "assets:\n  - name: local\n    paths: [\"**\"]\n  - name: based\n    paths: [\"src/**\"]\n",
+    );
+    let (out, _, _) = session(d.path(), &[call(1, json!({}))]);
+    let (err, sc) = result(&out, 0);
+    assert!(!err, "{sc}");
+    let note = sc["note"].as_str().unwrap();
+    assert!(note.contains("merge base"), "{note}");
+    assert!(!note.contains("advice, not authority"), "{note}");
+    let f = &sc["scan"]["findings"][0];
+    assert_eq!(f["path"], "src/a.go");
+    assert_eq!(f["asset"], "based", "{sc}");
+    let id = f["id"].as_str().unwrap().to_owned();
+    let (out, _, _) = session(d.path(), &[call_tool(1, "plan", json!({"id": id}))]);
+    let (err, p) = result(&out, 0);
+    assert!(!err, "{p}");
+    assert_eq!(p["plan"]["id"], id.as_str());
+}
+
+#[test]
+fn scan_without_a_default_branch_is_an_error_result() {
+    let d = repo("trunk");
+    std::fs::write(d.path().join("main.go"), GO_RSA).unwrap();
+    commit_all(d.path(), "c");
+    let (out, _, _) = session(d.path(), &[call(1, json!({}))]);
+    let (err, msg) = result(&out, 0);
+    assert!(err, "{msg}");
+    assert!(msg.as_str().unwrap().contains("no default branch"), "{msg}");
+}
+
+#[test]
+fn gate_on_a_dirty_tree_gives_the_e2_reason_in_the_result() {
+    let d = rsa_on_a_branch();
+    std::fs::write(d.path().join("README.md"), "edited\n").unwrap();
+    let (out, _, _) = session(d.path(), &[call_tool(1, "gate", json!({}))]);
+    let (err, g) = result(&out, 0);
+    assert!(!err, "{g}");
+    assert_eq!(g["untrusted"], true);
+    assert_eq!(g["gate"]["verdict"], "error", "{g}");
+    assert_eq!(g["gate"]["exit"], 3);
+    assert_eq!(g["gate"]["reasons"][0]["code"], "E2", "{g}");
+}
+
+#[test]
+fn gate_outside_a_repository_is_an_error_result() {
+    let d = tempfile::tempdir().unwrap();
+    let (out, _, _) = session(d.path(), &[call_tool(1, "gate", json!({}))]);
+    let (err, msg) = result(&out, 0);
+    assert!(err, "{msg}");
+    assert!(msg.as_str().unwrap().contains("git"), "{msg}");
 }

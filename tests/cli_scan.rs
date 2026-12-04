@@ -1,3 +1,5 @@
+mod support;
+
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -207,14 +209,14 @@ fn what_was_not_assessed_is_listed() {
     assert!(names(not_assessed(&v, "too large"), "vendor/big.min.js"));
     assert!(names(not_assessed(&v, "binary"), "logo.png"));
     assert!(names(
-        not_assessed(&v, "only screened: Java"),
-        "src/storage/Legacy.java"
+        not_assessed(&v, "only screened: Kotlin"),
+        "src/storage/Legacy.kt"
     ));
     for n in v["not_assessed"].as_array().unwrap() {
         assert!(!n["closes_with"].as_str().unwrap().is_empty(), "{n}");
     }
     let screened = v["screened_only"].as_array().unwrap();
-    assert!(screened.iter().any(|p| p == "src/storage/Legacy.java"));
+    assert!(screened.iter().any(|p| p == "src/storage/Legacy.kt"));
 
     drop_endpoints(t.path());
     let v = scan_json(t.path(), &[]);
@@ -784,4 +786,78 @@ fn cbom_bytes_are_pinned() {
         std::fs::read(&file).unwrap(),
         std::fs::read(golden).unwrap()
     );
+}
+
+fn cbom_of(dir: &Path, args: &[&str]) -> Value {
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("b.json");
+    let mut all = vec!["--as-of", "2026-12-03", "--cbom", file.to_str().unwrap()];
+    all.extend(args);
+    let o = run(dir, &all);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap()
+}
+
+fn valid(b: &Value) {
+    if let Err(e) = support::schema::validate_cbom(b) {
+        panic!("not a valid CycloneDX 1.7 BOM: {e:#?}\n{b:#}");
+    }
+}
+
+#[test]
+fn cbom_of_the_mixed_fixture_validates() {
+    let t = fixture();
+    valid(&cbom_of(t.path(), &[]));
+}
+
+#[test]
+fn cbom_of_an_empty_directory_has_no_components_and_validates() {
+    let t = tempfile::tempdir().unwrap();
+    let b = cbom_of(t.path(), &[]);
+    assert_eq!(b["components"], serde_json::json!([]));
+    valid(&b);
+}
+
+#[test]
+fn one_algorithm_in_two_files_is_one_component_with_two_occurrences() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "a.txt", "x = \"RSA-2048\"\n");
+    write(t.path(), "b/c.txt", "y = \"RSA-2048\"\n");
+    let b = cbom_of(t.path(), &[]);
+    valid(&b);
+    let cs = b["components"].as_array().unwrap();
+    let rsa: Vec<&Value> = cs.iter().filter(|c| c["name"] == "RSA").collect();
+    assert_eq!(rsa.len(), 1, "{b:#}");
+    assert_eq!(occurrences(rsa[0]).len(), 2);
+    let mut refs: Vec<&str> = cs.iter().map(|c| c["bom-ref"].as_str().unwrap()).collect();
+    refs.sort();
+    refs.dedup();
+    assert_eq!(refs.len(), cs.len());
+}
+
+#[test]
+fn an_algorithm_added_by_the_user_ontology_gets_its_class_and_level() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        ".pqc-anything/ontology.yaml",
+        "algorithms: [{name: FrodoKEM-976, primitive: key-establishment, quantum_vulnerable: false, category: 3}]\n",
+    );
+    write(t.path(), "a.txt", "kem = \"FrodoKEM-976\"\n");
+    let b = cbom_of(t.path(), &[]);
+    valid(&b);
+    let c = b["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "FrodoKEM-976")
+        .unwrap_or_else(|| panic!("no FrodoKEM-976: {b:#}"));
+    let p = &c["cryptoProperties"]["algorithmProperties"];
+    assert_eq!(p["primitive"], "kem");
+    assert_eq!(p["nistQuantumSecurityLevel"], 3);
 }

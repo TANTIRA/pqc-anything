@@ -4,8 +4,11 @@ use pqc_anything::config::is_date;
 use pqc_anything::probe::list::{ListInput, endpoints};
 use pqc_anything::probe::{self, check};
 use pqc_anything::record::today;
-use pqc_anything::report::cbom::{cbom, check_cbom_target, probe_cbom};
-use pqc_anything::report::{json, text};
+use pqc_anything::report::cbom::{
+    cbom, check_output_target, check_pcap_output_target, pcap_cbom, probe_cbom,
+};
+use pqc_anything::report::{json, sarif::sarif, text};
+use pqc_anything::rules;
 use pqc_anything::scan::{load_checked_control, scan};
 use pqc_anything::targets::{add_not_assessed, check_targets};
 use pqc_anything::tree::{open_commit, open_dir, open_on_demand};
@@ -42,9 +45,15 @@ enum Cmd {
         /// Also write a CycloneDX 1.7 CBOM to FILE, which must lie outside the scanned tree.
         #[arg(long, value_name = "FILE")]
         cbom: Option<PathBuf>,
+        /// Also write a SARIF 2.1.0 log to FILE, which must lie outside the scanned tree.
+        #[arg(long, value_name = "FILE")]
+        sarif: Option<PathBuf>,
         /// Exit 1 when a target date has passed and its target is missed.
         #[arg(long)]
         check_targets: bool,
+        /// Print every rule (id, source, kind, algorithm) instead of scanning.
+        #[arg(long, conflicts_with_all = ["cbom", "check_targets"])]
+        list_rules: bool,
     },
     /// Connect to TLS or SSH endpoints and read the key exchange and signature they use.
     Probe {
@@ -92,8 +101,60 @@ enum Cmd {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
+        /// Also write a CycloneDX 1.7 CBOM of the negotiated algorithms to FILE, which must not
+        /// be the capture itself.
+        #[arg(long, value_name = "FILE")]
+        cbom: Option<PathBuf>,
     },
-    /// Serve the scan and probe tools over MCP on stdin and stdout.
+    /// Judge a head commit against a base commit: allow (exit 0), deny (1), ask (2) or error (3).
+    Gate {
+        /// The base commit (default: the merge base with the default branch).
+        #[arg(long, value_name = "REV")]
+        base: Option<String>,
+        /// The head commit (default: HEAD, which needs a clean working tree).
+        #[arg(long, value_name = "REV")]
+        head: Option<String>,
+        /// The date the verdict is for, YYYY-MM-DD (default: today, UTC).
+        #[arg(long, value_name = "DATE")]
+        as_of: Option<String>,
+        /// An approval by a name in the base config.yaml, of the last commit of the change.
+        #[arg(long, value_name = "NAME@COMMIT")]
+        approved_by: Vec<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The state of one finding in the working tree against the merge base. Partial: no witness runs.
+    Check {
+        /// The finding id, as `scan` prints it.
+        #[arg(value_name = "ID")]
+        id: String,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Advice for one finding: whether an agent should touch it, and how. Reads only.
+    Plan {
+        /// The finding id, as `scan` prints it.
+        #[arg(value_name = "ID")]
+        id: String,
+        /// The tree to scan: a git working tree or any directory.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// A config.yaml kept outside the tree.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+        /// The date the scan is for, YYYY-MM-DD (default: today, UTC).
+        #[arg(long, value_name = "DATE")]
+        as_of: Option<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+        /// Row 3 only: probe the asset's endpoints listed in config.yaml for a PQC group.
+        #[arg(long)]
+        probe: bool,
+    },
+    /// Serve the scan, probe, plan, check and gate tools over MCP on stdin and stdout.
     Mcp {
         /// The repository the tool scans (default: the directory the server starts in).
         #[arg(long, value_name = "DIR", default_value = ".")]
@@ -125,8 +186,8 @@ impl<R: std::io::Read> std::io::Read for Watched<R> {
     }
 }
 
-/// `pcap`: reads one named file with the embedded ontology; never connects, never writes.
-fn run_pcap(file: &Path, as_json: bool) -> Result<ExitCode> {
+/// `pcap`: reads one named file with the embedded ontology; never connects; writes a file only with `--cbom`.
+fn run_pcap(file: &Path, as_json: bool, cbom_file: Option<&Path>) -> Result<ExitCode> {
     let shown = file.display().to_string();
     let cannot = |e: &std::io::Error| {
         anyhow::anyhow!(
@@ -134,12 +195,16 @@ fn run_pcap(file: &Path, as_json: bool) -> Result<ExitCode> {
             text::escape(&shown)
         )
     };
+    if let Some(out) = cbom_file {
+        check_pcap_output_target(file, out)?;
+    }
     let f = std::fs::File::open(file).map_err(|e| cannot(&e))?;
     let mut r = Watched {
         inner: f,
         error: None,
     };
-    let a = pqc_anything::pcap::analyze(&mut r, &pqc_anything::ontology::Ontology::embedded());
+    let ont = pqc_anything::ontology::Ontology::embedded();
+    let a = pqc_anything::pcap::analyze(&mut r, &ont);
     // A read error after some packets: print what was read, then the error (exit 3).
     if r.error.is_none() || a.counts.packets > 0 {
         let out = if as_json {
@@ -148,6 +213,12 @@ fn run_pcap(file: &Path, as_json: bool) -> Result<ExitCode> {
             text::render_pcap(&shown, &a)
         };
         emit(&mut std::io::stdout(), &out)?;
+    }
+    if let Some(out) = cbom_file
+        && (r.error.is_none() || a.counts.packets > 0)
+    {
+        let text = serde_json::to_string_pretty(&pcap_cbom(&a, &ont))? + "\n";
+        std::fs::write(out, text).with_context(|| format!("cannot write {}", out.display()))?;
     }
     if let Some(e) = &r.error {
         return Err(cannot(e));
@@ -163,13 +234,138 @@ fn as_of_or_today(as_of: Option<String>) -> Result<String> {
     }
 }
 
+/// `plan`: scans PATH as `scan` does and advises on one finding. Writes nothing. `--probe`
+/// contacts only the endpoints config.yaml lists for the finding's own asset, on row 3 only.
+fn run_plan(
+    id: &str,
+    path: &Path,
+    config: Option<&Path>,
+    as_of: Option<String>,
+    as_json: bool,
+    with_probe: bool,
+) -> Result<ExitCode> {
+    use pqc_anything::plan::{self, PROBE_NO_ENDPOINTS, PROBE_NOT_ROW_3, probe_line};
+    let as_of = as_of_or_today(as_of)?;
+    let tree = open_dir(path)?;
+    let control = load_checked_control(tree.as_ref(), config)?;
+    let set = rules::load_rules(&control.user_rules_yaml, &control.ontology)?;
+    let r = scan(tree.as_ref(), &control, &as_of);
+    let Some(f) = r.findings.iter().find(|f| f.id == id) else {
+        bail!(
+            "no finding with id {} in {}; run `pqc-anything scan` to list the ids",
+            text::escape(id),
+            text::escape(&path.display().to_string())
+        );
+    };
+    let advice = plan::plan(f, &control, &set);
+    let (mut probe_rows, mut probe_note) = (None, None);
+    if with_probe && advice.row != 3 {
+        probe_note = Some(PROBE_NOT_ROW_3.to_string());
+    } else if with_probe {
+        let listed: Vec<String> = control
+            .assets
+            .iter()
+            .filter(|a| f.asset.as_deref() == Some(a.name.as_str()))
+            .flat_map(|a| a.endpoints.iter().map(|e| e.address.clone()))
+            .collect();
+        // An empty list would make `endpoints` take every asset's endpoints: never call it so.
+        if listed.is_empty() {
+            probe_rows = Some(Vec::new());
+            probe_note = Some(PROBE_NO_ENDPOINTS.to_string());
+        } else {
+            let input = ListInput {
+                typed: &listed,
+                targets: None,
+                ssh: false,
+                ca: None,
+            };
+            let eps = endpoints(&input, &control, tree.as_ref())?;
+            let opts = probe::Options {
+                jobs: probe::DEFAULT_JOBS,
+                timeout: Duration::from_millis(probe::DEFAULT_TIMEOUT_MS),
+            };
+            probe_rows = Some(
+                probe::run(&eps, &control, &opts)
+                    .iter()
+                    .map(probe_line)
+                    .collect(),
+            );
+        }
+    }
+    let report = plan::Report {
+        advice,
+        probe: probe_rows,
+        probe_note,
+    };
+    let out = if as_json {
+        json::render_plan_json(&report)
+    } else {
+        text::render_plan(&report)
+    };
+    emit(&mut std::io::stdout(), &out)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     if let Cmd::Mcp { root } = &cli.command {
         pqc_anything::mcp::serve(root, std::io::stdin().lock(), std::io::stdout().lock())?;
         return Ok(ExitCode::SUCCESS);
     }
-    if let Cmd::Pcap { file, json } = &cli.command {
-        return run_pcap(file, *json);
+    if let Cmd::Gate {
+        base,
+        head,
+        as_of,
+        approved_by,
+        json: as_json,
+    } = cli.command
+    {
+        if let Some(bad) = approved_by.iter().find(|a| !a.contains('@')) {
+            bail!("--approved-by {}: expected NAME@COMMIT", text::escape(bad));
+        }
+        let o = pqc_anything::gate::Options {
+            repo: pqc_anything::tree::repo_root(Path::new("."))?,
+            base,
+            head,
+            as_of: as_of_or_today(as_of)?,
+            approvals: approved_by,
+            witnesses: true,
+        };
+        let r = pqc_anything::gate::gate(&o);
+        let out = if as_json {
+            json::render_gate_json(&r)
+        } else {
+            text::render_gate(&r)
+        };
+        emit(&mut std::io::stdout(), &out)?;
+        return Ok(ExitCode::from(r.exit));
+    }
+    if let Cmd::Check { id, json: as_json } = &cli.command {
+        let c = pqc_anything::gate::check(
+            &pqc_anything::tree::repo_root(Path::new("."))?,
+            id,
+            &today(),
+        )?;
+        let out = if *as_json {
+            json::render_check_json(&c)
+        } else {
+            text::render_check(&c)
+        };
+        emit(&mut std::io::stdout(), &out)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Cmd::Plan {
+        id,
+        path,
+        config,
+        as_of,
+        json: as_json,
+        probe: with_probe,
+    } = cli.command
+    {
+        return run_plan(&id, &path, config.as_deref(), as_of, as_json, with_probe);
+    }
+    if let Cmd::Pcap { file, json, cbom } = &cli.command {
+        return run_pcap(file, *json, cbom.as_deref());
     }
     if let Cmd::Probe {
         endpoints: typed,
@@ -193,7 +389,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         // Read on demand: no walk of the directory, no git, git-ignored files visible.
         let tree = open_on_demand(Path::new("."))?;
         if let Some(file) = &cbom_file {
-            check_cbom_target(Path::new("."), file)?;
+            check_output_target(Path::new("."), file, "--cbom")?;
         }
         // The tree lists the control files, so they load as `scan` loads them, links checked.
         let control = load_checked_control(tree.as_ref(), config.as_deref())?;
@@ -211,7 +407,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         let mut rows = probe::run(&list, &control, &opts);
         check::add_checks(&mut rows, &control, &as_of);
         if let Some(file) = &cbom_file {
-            let text = serde_json::to_string_pretty(&probe_cbom(&rows, &as_of))? + "\n";
+            let text =
+                serde_json::to_string_pretty(&probe_cbom(&rows, &as_of, &control.ontology))? + "\n";
             std::fs::write(file, text)
                 .with_context(|| format!("cannot write {}", file.display()))?;
         }
@@ -231,23 +428,45 @@ fn run(cli: Cli) -> Result<ExitCode> {
         as_of,
         json: as_json,
         cbom: cbom_file,
+        sarif: sarif_file,
         check_targets: check,
+        list_rules,
     } = cli.command
     else {
-        unreachable!("`mcp`, `pcap` and `probe` returned above")
+        unreachable!("`gate`, `check`, `mcp`, `pcap`, `plan` and `probe` returned above")
     };
     let as_of = as_of_or_today(as_of)?;
     let tree = match &commit {
         Some(rev) => open_commit(&path, rev)?,
         None => open_dir(&path)?,
     };
-    if let Some(file) = &cbom_file {
-        check_cbom_target(&path, file)?;
+    let cbom_target = match &cbom_file {
+        Some(file) => Some(check_output_target(&path, file, "--cbom")?),
+        None => None,
+    };
+    let sarif_target = match &sarif_file {
+        Some(file) => Some(check_output_target(&path, file, "--sarif")?),
+        None => None,
+    };
+    if cbom_target.is_some() && cbom_target == sarif_target {
+        bail!("--cbom and --sarif name the same file; give each its own file");
     }
     let control = load_checked_control(tree.as_ref(), config.as_deref())?;
+    if list_rules {
+        let set = rules::load_rules(&control.user_rules_yaml, &control.ontology)?;
+        emit(
+            &mut std::io::stdout(),
+            &rules::render_list(&rules::list(&set), as_json),
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut r = scan(tree.as_ref(), &control, &as_of);
     if let Some(file) = &cbom_file {
-        let text = serde_json::to_string_pretty(&cbom(&r))? + "\n";
+        let text = serde_json::to_string_pretty(&cbom(&r, &control.ontology))? + "\n";
+        std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))?;
+    }
+    if let Some(file) = &sarif_file {
+        let text = serde_json::to_string_pretty(&sarif(&r))? + "\n";
         std::fs::write(file, text).with_context(|| format!("cannot write {}", file.display()))?;
     }
     if !check {
@@ -259,7 +478,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         emit(&mut std::io::stdout(), &out)?;
         return Ok(ExitCode::SUCCESS);
     }
-    // Written after the CBOM, so that the flag changes only what is printed.
+    // Written after the CBOM and SARIF files, so that the flag changes only what is printed.
     let checked = check_targets(&r, &control, &as_of);
     add_not_assessed(&mut r, &control, &checked);
     if as_json {

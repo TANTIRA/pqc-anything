@@ -4,9 +4,11 @@ pub mod chooses_in;
 pub mod config_packs;
 pub mod deps;
 pub mod groups;
+pub mod k8s;
 pub mod screen;
 pub mod source;
 pub mod stack;
+pub mod terraform;
 
 use crate::classify::{RELEASE_OBSERVERS, classify};
 use crate::config::{Control, Counterparty, Exposure, matches_any};
@@ -34,6 +36,9 @@ pub struct NotAssessed {
     pub what: String,
     pub paths: Vec<String>,
     pub closes_with: String,
+    /// The paths have rules but could not be read (gate rule A9). Not part of the JSON output.
+    #[serde(skip)]
+    pub unreadable: bool,
 }
 
 /// The `product` files of an asset that name an algorithm of one primitive, `chooses_in` aside.
@@ -75,14 +80,7 @@ pub struct ScanResult {
 
 /// Languages with no syntax rules, by file extension: their files are only screened.
 const SCREENED_LANGS: &[(&str, &str)] = &[
-    ("java", "Java"),
     ("kt", "Kotlin"),
-    ("c", "C"),
-    ("h", "C"),
-    ("cc", "C++"),
-    ("cpp", "C++"),
-    ("hpp", "C++"),
-    ("cs", "C#"),
     ("rb", "Ruby"),
     ("php", "PHP"),
     ("swift", "Swift"),
@@ -100,18 +98,68 @@ const PRIMITIVES: [Primitive; 6] = [
     Primitive::Protocol,
 ];
 
+/// The not-assessed text of a binary file that was not read; the gate keys rule A9 on it.
+pub const BINARY_NOT_READ: &str = "binary file: not read";
+
 const BY_HAND: &str = "a review by hand, or a witness or probe that observes the running service";
+
+/// The global usings of every `.cs` and `.csproj` file in the tree, first seen first.
+fn csharp_global_usings(tree: &dyn Tree) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for e in tree.entries() {
+        let p = e.path.as_str();
+        if !(p.ends_with(".cs") || p.ends_with(".csproj"))
+            || e.size > SIZE_CAP
+            || !matches!(e.kind, EntryKind::File | EntryKind::LinkInside)
+        {
+            continue;
+        }
+        let Ok(bytes) = tree.read(p) else { continue };
+        for n in crate::lang::csharp::global_usings(p, &String::from_utf8_lossy(&bytes)) {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
 
 /// Adds `path` to the entry `what`, which is made on first use.
 fn note(list: &mut Vec<NotAssessed>, what: impl Into<String>, path: &str, closes_with: &str) {
+    note_as(list, what, path, closes_with, false);
+}
+
+/// `note` for a file that has rules and could not be read (too large, not read, partly parsed,
+/// not parsed): the gate asks a human about a change to it (A9).
+fn note_unreadable(
+    list: &mut Vec<NotAssessed>,
+    what: impl Into<String>,
+    path: &str,
+    closes_with: &str,
+) {
+    note_as(list, what, path, closes_with, true);
+}
+
+fn note_as(
+    list: &mut Vec<NotAssessed>,
+    what: impl Into<String>,
+    path: &str,
+    closes_with: &str,
+    unreadable: bool,
+) {
     let what = what.into();
     match list.iter_mut().find(|n| n.what == what) {
-        Some(n) if n.paths.iter().any(|p| p == path) => {}
-        Some(n) => n.paths.push(path.to_string()),
+        Some(n) => {
+            n.unreadable |= unreadable;
+            if !n.paths.iter().any(|p| p == path) {
+                n.paths.push(path.to_string());
+            }
+        }
         None => list.push(NotAssessed {
             what,
             paths: vec![path.to_string()],
             closes_with: closes_with.to_string(),
+            unreadable,
         }),
     }
 }
@@ -164,6 +212,9 @@ fn group_literals(lang: Lang, facts: &SourceFacts) -> Vec<usize> {
                     out.extend(hit);
                 }
             }
+            Lang::C | Lang::Cpp if groups::C_GROUP_CALLS.contains(&u.symbol.as_str()) => {
+                out.extend((0..facts.strings.len()).filter(|&n| facts.strings[n].in_use == Some(i)))
+            }
             Lang::Python if u.symbol.ends_with(".set_ecdh_curve") => {
                 out.extend((0..facts.strings.len()).filter(|&n| facts.strings[n].in_use == Some(i)))
             }
@@ -210,9 +261,10 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
     // Files read by a rule (steps 3 to 7): a `doc` glob does not make their findings docs.
     let mut ruled: HashSet<String> = HashSet::new();
     let mut go_tls = false;
+    let cs_globals = csharp_global_usings(tree);
     for e in tree.entries() {
         let p = e.path.as_str();
-        if p.starts_with(".pqc-anything/") {
+        if crate::config::is_loaded_control(p) {
             continue; // control files: `load_control` reads them, nothing scans them
         }
         match e.kind {
@@ -247,13 +299,13 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
         let large = "too large (over the 1 MiB size cap): not read";
         let large_close = "a review by hand, or a smaller file";
         if e.size > SIZE_CAP {
-            note(&mut na, kind(large), p, large_close);
+            note_unreadable(&mut na, kind(large), p, large_close);
             continue;
         }
         let bytes = match tree.read(p) {
             Ok(b) => b,
             Err(err) => {
-                note(
+                note_unreadable(
                     &mut na,
                     format!("not read: {err}"),
                     p,
@@ -263,7 +315,7 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
             }
         };
         if bytes.len() as u64 > SIZE_CAP {
-            note(&mut na, kind(large), p, large_close);
+            note_unreadable(&mut na, kind(large), p, large_close);
             continue;
         }
         let in_asset_min = control.min_category_for(control.asset_of(p));
@@ -271,7 +323,7 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
         if !store && cert::is_cert_or_key(p, &bytes) {
             let out = cert::cert_findings(p, &bytes, ont);
             for u in out.unreadable {
-                note(
+                note_unreadable(
                     &mut na,
                     format!("certificate or key: {u}"),
                     p,
@@ -288,14 +340,14 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
             } else {
                 BY_HAND
             };
-            note(&mut na, kind("binary file: not read"), p, close);
+            note_unreadable(&mut na, kind(BINARY_NOT_READ), p, close);
             continue;
         };
         let name = p.rsplit('/').next().unwrap_or(p);
         if control.assets.iter().any(|a| matches_any(&a.chooses_in, p)) {
             let out = chooses_in::chooses_in_findings(p, &text, ont);
             for u in out.unreadable {
-                note(
+                note_unreadable(
                     &mut na,
                     format!("chooses_in file: {u}"),
                     p,
@@ -315,7 +367,7 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
             } else {
                 match deps::direct_dependencies(p, &text) {
                     Ok(d) => deps.extend(d),
-                    Err(why) => note(
+                    Err(why) => note_unreadable(
                         &mut na,
                         format!("manifest: {why}"),
                         p,
@@ -323,6 +375,30 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
                     ),
                 }
             }
+        } else if matches!(p.rsplit_once('.'), Some((_, "yaml" | "yml")))
+            && k8s::is_kubernetes(&text)
+        {
+            let out = k8s::k8s_findings(p, &text, ont, policy, in_asset_min);
+            for u in out.unreadable {
+                note(
+                    &mut na,
+                    format!("Kubernetes file: {u}"),
+                    p,
+                    "a document that parses, with values its API reference documents",
+                );
+            }
+            findings.extend(out.findings);
+        } else if p.ends_with(".tf") {
+            let out = terraform::terraform_findings(p, &text, ont);
+            for u in out.unreadable {
+                note(
+                    &mut na,
+                    format!("Terraform file: {u}"),
+                    p,
+                    "a string literal with a value the AWS documentation lists",
+                );
+            }
+            findings.extend(out.findings);
         } else if config_packs::is_nginx(p) || config_packs::is_sshd(p) {
             let (pack, out) = if config_packs::is_nginx(p) {
                 let out = config_packs::nginx_findings(p, &text, ont, policy, in_asset_min);
@@ -332,7 +408,7 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
                 ("sshd", out)
             };
             for u in out.unreadable {
-                note(
+                note_unreadable(
                     &mut na,
                     format!("{pack} file: {u}"),
                     p,
@@ -341,7 +417,10 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
             }
             findings.extend(out.findings);
         } else if let Some(lang) = lang_of(p) {
-            let facts = extract(lang, &bytes);
+            let facts = match lang {
+                Lang::CSharp => crate::lang::csharp::extract_with(&bytes, &cs_globals),
+                _ => extract(lang, &bytes),
+            };
             let src =
                 source::source_findings(p, lang, &facts, &rules, ont, groups::GO_GROUP_FIELDS);
             let mut claimed = src.claimed_strings;
@@ -367,10 +446,17 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
                     .any(|u| u.symbol == m || u.symbol.starts_with(&format!("{m}.")))
             };
             go_tls |= lang == Lang::Go && uses("crypto/tls");
-            if facts.partial {
-                note(
+            if facts.too_deep {
+                note_unreadable(
                     &mut na,
-                    "partly parsed (nested too deep): the rest is not read",
+                    "partly parsed (nested too deep): code nested past the depth limit is not read",
+                    p,
+                    BY_HAND,
+                );
+            } else if facts.partial {
+                note_unreadable(
+                    &mut na,
+                    "partly parsed (syntax the parser does not read, such as a macro or a syntax error): uses near it may be missed",
                     p,
                     BY_HAND,
                 );
@@ -412,6 +498,12 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
             screened_only.push(p.to_string());
             let ext = p.rsplit_once('.').map_or("", |(_, x)| x);
             match SCREENED_LANGS.iter().find(|(x, _)| *x == ext) {
+                None if matches!(ext, "yaml" | "yml") && k8s::is_helm_template(&text) => note(
+                    &mut na,
+                    "only screened: Helm template",
+                    p,
+                    "rendered manifests (`helm template` output) in the tree",
+                ),
                 Some((_, l)) => note(
                     &mut na,
                     format!("only screened: {l}"),
@@ -435,7 +527,7 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
     let stack = stack::stack_findings(tree, go_tls, ont, policy, control.min_category);
     for u in stack.unreadable {
         let (path, why) = u.rsplit_once(": ").unwrap_or(("", &u));
-        note(
+        note_unreadable(
             &mut na,
             format!("stack file: {why}"),
             path,
@@ -540,6 +632,7 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
                 ),
                 paths: a.paths.clone(),
                 closes_with: "an endpoint of the asset in config.yaml".to_string(),
+                unreadable: false,
             });
         }
         for prim in PRIMITIVES {
@@ -639,10 +732,6 @@ mod tests {
     fn a_file_type_with_no_rules_is_not_assessed() {
         let files = [
             ("lib/a.dart", "final k = RSAKeyGenerator();\n"),
-            (
-                "infra/main.tf",
-                "ssl_policy = \"ELBSecurityPolicy-2016-08\"\n",
-            ),
             ("run.sh", "openssl genrsa 2048\n"),
         ];
         let r = scan_files(&files);
@@ -663,6 +752,49 @@ mod tests {
         for p in &r.screened_only {
             assert!(text.contains(&format!("    {p}\n")), "{p}");
         }
+    }
+
+    #[test]
+    fn unreadable_marks_files_with_rules_that_could_not_be_read() {
+        let big = "x".repeat(SIZE_CAP as usize + 1);
+        let r = scan_files(&[
+            ("src/big.go", &big),
+            ("blob.bin", "\u{0}\u{1}\u{2}\u{ff}"),
+            (
+                "nested.go",
+                &format!(
+                    "package a\nvar _ = {}1{}\n",
+                    "(".repeat(5000),
+                    ")".repeat(5000)
+                ),
+            ),
+            ("package.json", "{ not json"),
+            ("Cargo.toml", "[dependencies\n"),
+            ("a.dart", "final k = 1;\n"),
+            ("src/lib.rs", "fn main() {}\n"),
+        ]);
+        let flag = |p: &str| {
+            let hits: Vec<_> = r
+                .not_assessed
+                .iter()
+                .filter(|n| n.paths.iter().any(|x| x == p))
+                .collect();
+            assert!(!hits.is_empty(), "{p}: {:#?}", r.not_assessed);
+            hits.iter().any(|n| n.unreadable)
+        };
+        assert!(flag("src/big.go"));
+        assert!(flag("blob.bin"));
+        assert!(flag("package.json"));
+        assert!(flag("nested.go"));
+        let stack = r
+            .not_assessed
+            .iter()
+            .find(|n| n.what.starts_with("stack file:"));
+        assert!(stack.is_some_and(|n| n.unreadable), "{:#?}", r.not_assessed);
+        assert!(!flag("a.dart"), "only screened is not unreadable");
+        assert!(!flag("src/lib.rs"), "a read note is not unreadable");
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("unreadable"), "the field is not serialized");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use crate::config::Control;
 use crate::model::{Finding, KeySize, Kind};
 use crate::pcap::flow::{MAX_BUFFERED, MAX_OPEN, STREAM_CAP};
-use crate::pcap::{Analysis, Negotiated, Session};
+use crate::pcap::{Analysis, Counts, Negotiated, Session};
 use crate::probe::Row;
 use crate::probe::tls::DimReading;
 use crate::record::RecordState;
@@ -277,50 +277,17 @@ pub fn render_probe(rows: &[Row], as_of: &str, policy: &str) -> String {
 }
 
 /// One dimension of a capture session: its reading, or why there is none.
-fn negotiated(name: &str, n: &Option<Negotiated>, s: &Session) -> String {
+pub(crate) fn negotiated(name: &str, n: &Option<Negotiated>, s: &Session) -> String {
     match n {
         Some(n) => format!("  {name} {} ({})", n.name, n.kind),
         None => format!("  {name} not-assessed: {}", s.not_assessed.join("; ")),
     }
 }
 
-/// The `pcap` report. Every line goes through `escape`: the capture supplies much of this text.
-pub fn render_pcap(file: &str, a: &Analysis) -> String {
-    let n = a.sessions.len();
-    let mut lines = vec![format!(
-        "pcap {file}: {n} {}",
-        if n == 1 { "session" } else { "sessions" }
-    )];
-    for s in &a.sessions {
-        lines.push(String::new());
-        let mut head = format!(
-            "#{} {} -> {}  {}",
-            s.first_packet,
-            s.client,
-            s.server,
-            word(&s.protocol)
-        );
-        if let Some(v) = &s.version {
-            head += &format!(" {v}");
-        }
-        if let Some(n) = &s.server_name {
-            head += &format!("  server_name {n}");
-        }
-        lines.push(head);
-        lines.push(negotiated("key_exchange", &s.key_exchange, s));
-        lines.push(negotiated("signature", &s.signature, s));
-        if !s.offered.is_empty() {
-            lines.push(format!("  offered {}", s.offered.join(", ")));
-        }
-        // With both readings present, the reasons have no not-assessed line to go on.
-        if s.key_exchange.is_some() && s.signature.is_some() {
-            lines.extend(s.not_assessed.iter().map(|r| format!("  note {r}")));
-        }
-        lines.extend(s.notes.iter().map(|n| format!("  note {n}")));
-    }
-    let c = &a.counts;
-    let counts = [
-        (c.packets, "packets were read".to_string()),
+/// What the tool did not read in a capture, each line with its number. A line is shown only when
+/// its number is not zero.
+pub(crate) fn unread(c: &Counts) -> Vec<(u64, String)> {
+    vec![
         (
             c.not_a_handshake,
             "connections were not TLS or SSH handshakes (captured mid-stream, STARTTLS, other \
@@ -358,9 +325,45 @@ pub fn render_pcap(file: &str, a: &Analysis) -> String {
                 STREAM_CAP / 1024
             ),
         ),
-    ];
-    let counts: Vec<String> = counts
-        .into_iter()
+    ]
+}
+
+/// The `pcap` report. Every line goes through `escape`: the capture supplies much of this text.
+pub fn render_pcap(file: &str, a: &Analysis) -> String {
+    let n = a.sessions.len();
+    let mut lines = vec![format!(
+        "pcap {file}: {n} {}",
+        if n == 1 { "session" } else { "sessions" }
+    )];
+    for s in &a.sessions {
+        lines.push(String::new());
+        let mut head = format!(
+            "#{} {} -> {}  {}",
+            s.first_packet,
+            s.client,
+            s.server,
+            word(&s.protocol)
+        );
+        if let Some(v) = &s.version {
+            head += &format!(" {v}");
+        }
+        if let Some(n) = &s.server_name {
+            head += &format!("  server_name {n}");
+        }
+        lines.push(head);
+        lines.push(negotiated("key_exchange", &s.key_exchange, s));
+        lines.push(negotiated("signature", &s.signature, s));
+        if !s.offered.is_empty() {
+            lines.push(format!("  offered {}", s.offered.join(", ")));
+        }
+        // With both readings present, the reasons have no not-assessed line to go on.
+        if s.key_exchange.is_some() && s.signature.is_some() {
+            lines.extend(s.not_assessed.iter().map(|r| format!("  note {r}")));
+        }
+        lines.extend(s.notes.iter().map(|n| format!("  note {n}")));
+    }
+    let counts: Vec<String> = std::iter::once((a.counts.packets, "packets were read".to_string()))
+        .chain(unread(&a.counts))
         .filter(|(n, _)| *n > 0)
         .map(|(n, what)| format!("{n} {what}"))
         .collect();
@@ -373,6 +376,213 @@ pub fn render_pcap(file: &str, a: &Analysis) -> String {
         lines.push(format!("error: {e}"));
     }
     lines.iter().map(|l| escape(l) + "\n").collect()
+}
+
+fn sha12(sha: &str) -> String {
+    if sha.is_empty() {
+        "-".to_string()
+    } else {
+        sha.chars().take(12).collect()
+    }
+}
+
+/// `  <code> <text>` for each reason, each further line of a reason indented under its text,
+/// then its paths. Everything from the tree is escaped.
+pub(crate) fn reason_lines(s: &mut String, reasons: &[crate::gate::rules::Reason]) {
+    for r in reasons {
+        let code = word(&r.code);
+        let (first, more) = r.lines.split_first().unwrap_or((&r.text, &[]));
+        let _ = writeln!(s, "  {code} {}", escape(first));
+        for l in more {
+            let _ = writeln!(s, "{:w$}{}", "", escape(l), w = code.len() + 3);
+        }
+        for p in &r.paths {
+            let _ = writeln!(s, "    {}", escape(p));
+        }
+    }
+}
+
+fn section(s: &mut String, heading: &str, lines: Vec<String>) {
+    if !lines.is_empty() {
+        let _ = writeln!(s, "{heading}");
+        for l in lines {
+            let _ = writeln!(s, "{l}");
+        }
+    }
+}
+
+/// The `gate` report: the verdict line, then each section that has something to say, in the
+/// order of the design. Every string that comes from the tree passes through `escape`.
+pub fn render_gate(r: &crate::gate::Report) -> String {
+    use crate::witness::WitnessResult;
+    let mut s = format!(
+        "gate: {} (exit {})  base {}  head {}  as of {}\n",
+        word(&r.verdict),
+        r.exit,
+        sha12(&r.base),
+        sha12(&r.head),
+        escape(&r.as_of)
+    );
+    if r.bootstrap {
+        s += "bootstrap  first adoption of the control files; this run is advisory\n";
+    }
+    let mut reasons = String::new();
+    reason_lines(&mut reasons, &r.reasons);
+    s += &format!(
+        "{}{}",
+        if reasons.is_empty() { "" } else { "reasons\n" },
+        reasons
+    );
+    if let Some(d) = &r.under_base_config {
+        s += "under the base configuration\n";
+        let _ = writeln!(s, "  verdict {}", word(&d.verdict));
+        reason_lines(&mut s, &d.reasons);
+        for n in &d.notices {
+            let _ = writeln!(s, "  notice {}", escape(n));
+        }
+    }
+    let lines = |v: &[String]| v.iter().map(|x| format!("  {}", escape(x))).collect();
+    section(&mut s, "notices", lines(&r.notices));
+    let approved = r
+        .approved_by
+        .iter()
+        .map(|a| format!("  {}@{}", escape(&a.name), sha12(&a.commit)))
+        .collect();
+    section(&mut s, "approved by", approved);
+    let ignored = r
+        .approvals_ignored
+        .iter()
+        .map(|(given, why)| format!("  {}: {}", escape(given), escape(why)))
+        .collect();
+    section(&mut s, "approvals ignored", ignored);
+    let mut witnesses = vec![];
+    for w in &r.witnesses {
+        match w {
+            WitnessResult::Read {
+                asset,
+                kind,
+                readings,
+                notes,
+            } => {
+                witnesses.push(format!("  {}  {}", escape(asset), word(kind)));
+                for (dim, got) in readings {
+                    let want = r.expected.get(asset).and_then(|m| m.get(dim));
+                    witnesses.push(format!(
+                        "    {}  read {} expected {}",
+                        word(dim),
+                        word(got),
+                        want.map_or_else(String::new, word)
+                    ));
+                }
+                witnesses.extend(notes.iter().map(|n| format!("    note {}", escape(n))));
+            }
+            WitnessResult::Failed { asset, why } => {
+                witnesses.push(format!("  {}  failed: {}", escape(asset), escape(why)))
+            }
+            WitnessResult::NotRun { asset, why } => {
+                witnesses.push(format!("  {}  not run: {}", escape(asset), escape(why)))
+            }
+        }
+    }
+    section(&mut s, "witnesses", witnesses);
+    let debt = r
+        .debt_by_tier
+        .iter()
+        .map(|(t, n)| format!("  tier {t}  {n}"))
+        .collect();
+    section(&mut s, "debt by tier", debt);
+    section(&mut s, "waivers applied", lines(&r.waivers_applied));
+    section(
+        &mut s,
+        "changed files only screened",
+        lines(&r.screened_only_changed),
+    );
+    let mut na = vec![];
+    for n in &r.not_assessed {
+        na.push(format!("  {}", escape(&n.what)));
+        na.extend(n.paths.iter().map(|p| format!("    {}", escape(p))));
+        na.push(format!("    closes with: {}", escape(&n.closes_with)));
+    }
+    section(&mut s, "not assessed", na);
+    section(&mut s, "notes", lines(&r.notes));
+    s
+}
+
+/// The `check` answer: the state, the reasons, and the label that says it is partial.
+pub fn render_check(c: &crate::gate::CheckReport) -> String {
+    let mut s = format!(
+        "check: {}  {}  base {}\n",
+        c.state,
+        escape(&c.id),
+        sha12(&c.base)
+    );
+    if !c.reasons.is_empty() {
+        s += "reasons\n";
+        reason_lines(&mut s, &c.reasons);
+    }
+    s + c.partial + "\n"
+}
+
+/// The `plan` answer. Every line from the tree or the network passes through `escape`.
+pub fn render_plan(r: &crate::plan::Report) -> String {
+    let a = &r.advice;
+    let mut s = format!(
+        "plan: {}  row {}  {}\n",
+        escape(&a.id),
+        a.row,
+        word(&a.eligibility)
+    );
+    s += &format!(
+        "stage: {}  dimension: {}\n",
+        a.stage.map_or("none".to_string(), |n| n.to_string()),
+        a.dimension.as_ref().map_or("none".to_string(), word)
+    );
+    for (title, list) in [
+        ("steps", &a.steps),
+        ("do not touch", &a.do_not_touch),
+        ("blocked on", &a.blocked_on),
+        ("questions", &a.questions),
+        ("libraries", &a.libraries),
+    ] {
+        if !list.is_empty() {
+            s += title;
+            s += "\n";
+            for l in list {
+                s += &format!("  - {}\n", escape(l));
+            }
+        }
+    }
+    if !a.observed_by.is_empty() {
+        let o: Vec<String> = a.observed_by.iter().map(word).collect();
+        s += &format!("observed by: {}\n", o.join(", "));
+    }
+    if let Some(x) = &a.raise {
+        s += &format!(
+            "raise: {} {} to {}\n",
+            escape(&x.asset),
+            word(&x.dimension),
+            word(&x.to)
+        );
+    }
+    if let Some(rows) = &r.probe {
+        s += "probe\n";
+        for p in rows {
+            let what = match (&p.error, p.pqc) {
+                (Some(e), _) => format!("not read: {}", escape(e)),
+                (None, true) => "uses a PQC group".to_string(),
+                (None, false) => "does not use a PQC group".to_string(),
+            };
+            s += &format!(
+                "  {}  {}  {what}\n",
+                escape(&p.endpoint),
+                escape(p.group.as_deref().unwrap_or("-"))
+            );
+        }
+    }
+    if let Some(n) = &r.probe_note {
+        s += &format!("{}\n", escape(n));
+    }
+    s
 }
 
 #[cfg(test)]

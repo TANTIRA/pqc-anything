@@ -227,6 +227,9 @@ mod tests {
             start: "s".into(),
             address: None,
             ca: None,
+            file: None,
+            dimension: None,
+            timeout_seconds: None,
         });
         witnessed.expect.insert(kx.clone(), PqPreferred);
         let r = recorded(&witnessed, kx.clone(), &[], "2026-12-03");
@@ -372,6 +375,9 @@ mod tests {
             start: "s".into(),
             address: None,
             ca: None,
+            file: None,
+            dimension: None,
+            timeout_seconds: None,
         });
         a.endpoints = vec![ep("a:443", Some(PqRequired))];
         a.expect.insert(kx.clone(), PqPreferred);
@@ -381,19 +387,27 @@ mod tests {
     }
 
     #[test]
-    fn observable_in_release_1() {
+    fn observable_by_the_release_observers() {
         let a = asset("a");
         let kx = Dimension::KeyExchange;
-        let ssh = found(
-            &a,
-            Kind::LegacyUse,
-            Primitive::KeyEstablishment,
-            &[Observer::SshProbe],
-        );
+        let unseen = found(&a, Kind::LegacyUse, Primitive::KeyEstablishment, &[]);
         assert!(!observable(
             &a,
             kx.clone(),
-            std::slice::from_ref(&ssh),
+            std::slice::from_ref(&unseen),
+            RELEASE_OBSERVERS
+        ));
+        // Decision 16: a finding only a `command` witness can see counts.
+        let command = found(
+            &a,
+            Kind::LegacyUse,
+            Primitive::KeyEstablishment,
+            &[Observer::Command],
+        );
+        assert!(observable(
+            &a,
+            kx.clone(),
+            &[unseen.clone(), command],
             RELEASE_OBSERVERS
         ));
         let tls = found(
@@ -402,11 +416,11 @@ mod tests {
             Primitive::KeyEstablishment,
             &[Observer::Handshake, Observer::TlsProbe],
         );
-        assert!(observable(&a, kx, &[ssh, tls], RELEASE_OBSERVERS));
+        assert!(observable(&a, kx, &[unseen, tls], RELEASE_OBSERVERS));
     }
 
     #[test]
-    fn real_findings_an_nginx_list_is_observable_an_sshd_list_is_not() {
+    fn real_findings_an_nginx_list_and_an_sshd_list_are_observable() {
         use crate::ontology::Ontology;
         use crate::scan::config_packs::{nginx_findings, sshd_findings};
         let o = Ontology::embedded();
@@ -424,7 +438,8 @@ mod tests {
         let kx = Dimension::KeyExchange;
         assert!(in_scope(&web, kx.clone(), &all) && in_scope(&ssh, kx.clone(), &all));
         assert!(observable(&web, kx.clone(), &all, RELEASE_OBSERVERS));
-        assert!(!observable(&ssh, kx, &all, RELEASE_OBSERVERS));
+        // Decision 16: the SSH probe is one of the observers.
+        assert!(observable(&ssh, kx, &all, RELEASE_OBSERVERS));
     }
 
     #[test]
