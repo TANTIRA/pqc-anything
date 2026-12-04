@@ -412,10 +412,14 @@ fn approval_filter_counts_each_reviewers_latest_review() {
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), pages.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!("--approved-by bob@{head}\n")
-    );
+    let got = String::from_utf8(out.stdout).unwrap();
+    // A native jq.exe ends its lines with CRLF.
+    let got = if cfg!(windows) {
+        got.replace("\r\n", "\n")
+    } else {
+        got
+    };
+    assert_eq!(got, format!("--approved-by bob@{head}\n"));
 }
 
 // The CI workflow of decision 1 of Plan 8.

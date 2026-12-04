@@ -83,12 +83,17 @@ pub type Runner<'a> = dyn Fn(&Asset, &Witness, &Control, &Env) -> WitnessResult 
 
 /// Never panics to the caller: an internal failure is an `error` report.
 pub fn gate(o: &Options) -> Report {
-    gate_with(o, &crate::witness::run_witness)
+    // On Windows the head is not even exported for a witness, so no export error hides why.
+    judge(o, &crate::witness::run_witness, !cfg!(windows))
 }
 
-/// `gate` with another witness runner.
+/// `gate` with another witness runner, which runs on every system.
 pub fn gate_with(o: &Options, run: &Runner) -> Report {
-    catch_unwind(AssertUnwindSafe(|| assemble(o, run))).unwrap_or_else(|p| {
+    judge(o, run, true)
+}
+
+fn judge(o: &Options, run: &Runner, witnesses_run_here: bool) -> Report {
+    catch_unwind(AssertUnwindSafe(|| assemble(o, run, witnesses_run_here))).unwrap_or_else(|p| {
         let why = p
             .downcast_ref::<&str>()
             .map(|s| s.to_string())
@@ -231,7 +236,13 @@ fn expectations(c: &Control) -> BTreeMap<String, BTreeMap<Dimension, Posture>> {
 
 /// Every witness of `control`, on a fresh export of the head in a temporary directory that is
 /// removed on every path (decisions 9 and 10). A panic of one witness is its E4.
-fn run_witnesses(repo: &Path, head: &str, control: &Control, run: &Runner) -> Vec<WitnessResult> {
+fn run_witnesses(
+    repo: &Path,
+    head: &str,
+    control: &Control,
+    run: &Runner,
+    witnesses_run_here: bool,
+) -> Vec<WitnessResult> {
     let list: Vec<(&Asset, &Witness)> = control
         .assets
         .iter()
@@ -245,6 +256,9 @@ fn run_witnesses(repo: &Path, head: &str, control: &Control, run: &Runner) -> Ve
             })
             .collect()
     };
+    if !witnesses_run_here {
+        return fail_all(crate::witness::NOT_ON_WINDOWS);
+    }
     let tmp = match tempfile::TempDir::new() {
         Ok(t) => t,
         Err(e) => return fail_all(&format!("no temporary directory: {e}")),
@@ -527,7 +541,7 @@ fn function_lister<'a>(
     }
 }
 
-fn assemble(o: &Options, run: &Runner) -> Report {
+fn assemble(o: &Options, run: &Runner, witnesses_run_here: bool) -> Report {
     let repo = o.repo.as_path();
     let e1 = |base: &str, head: &str, text: String| {
         error(o, base, head, vec![reason(Code::E1, text, vec![])])
@@ -690,7 +704,7 @@ fn assemble(o: &Options, run: &Runner) -> Report {
             None => witnesses = not_run(&base_c, NOT_YET),
             Some(c) if same_commit || !touched_mode || relevant => {
                 if !witness_map(c).is_empty() {
-                    witnesses = run_witnesses(repo, &head, c, run);
+                    witnesses = run_witnesses(repo, &head, c, run, witnesses_run_here);
                 }
             }
             Some(c) => {

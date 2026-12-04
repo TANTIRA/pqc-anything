@@ -90,10 +90,12 @@ fn allow_deny_ask_and_error_exit_with_their_codes() {
     assert!(text.contains("  E1 "), "{text}");
 }
 
-#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn an_approval_of_the_last_commit_turns_ask_into_allow() {
-    let (r, base) = adopted();
+    // No witness, so the test runs on Windows too (decision 3 of Plan 8).
+    let r = Repo::new();
+    r.write(".pqc-anything/config.yaml", "approvers: [alice]\n");
+    let base = r.commit("base");
     r.write("sum.go", GO_MD5);
     let head = r.commit("md5");
     let o = r.gate(&["gate", "--base", &base]);

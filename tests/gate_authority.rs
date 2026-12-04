@@ -7,11 +7,10 @@
 mod support;
 
 use pqc_anything::gate::rules::{Code, Verdict};
-use pqc_anything::gate::{Options, Report, gate};
+use pqc_anything::gate::{Options, Report, gate, gate_with};
 use pqc_anything::witness::WitnessResult;
-use support::repo::Repo;
+use support::repo::{Repo, exit_0_witness};
 
-#[cfg(unix)] // used only by tests that run a witness
 const GO_RSA: &str = "package main\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, 2048)\n}\n";
 const GO_MD5: &str =
     "package main\n\nimport \"crypto/md5\"\n\nfunc sum() {\n\tmd5.Sum([]byte(\"x\"))\n}\n";
@@ -33,6 +32,15 @@ fn judge(r: &Repo, base: &str, approvals: &[String]) -> Report {
     gate(&opts(r, base, None, approvals))
 }
 
+/// `gate` with a stub witness that reads what the `exit 0` script reads.
+fn stubbed(o: &Options) -> Report {
+    gate_with(o, &exit_0_witness)
+}
+
+fn judge_stubbed(r: &Repo, base: &str, approvals: &[String]) -> Report {
+    stubbed(&opts(r, base, None, approvals))
+}
+
 fn codes(r: &Report) -> Vec<Code> {
     r.reasons.iter().map(|x| x.code).collect()
 }
@@ -44,7 +52,6 @@ fn verdict(r: &Report, want: Verdict) {
 }
 
 /// The endpoint of asset `edge`, with the lines after the expectation.
-#[cfg(unix)] // used only by tests that run a witness
 fn endpoint(after: &str) -> String {
     format!(
         "    endpoints:\n      - address: \"api.example.com:443\"\n        expect: {{key_exchange: pq-preferred}}\n{after}"
@@ -76,7 +83,6 @@ fn adopted(config: &str, files: &[(&str, &str)]) -> (Repo, String) {
     (r, base)
 }
 
-#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn future_from_date_is_called_out_first() {
     // The asset has no expectation of its own; the endpoint does. A `from` in the future puts
@@ -87,7 +93,7 @@ fn future_from_date_is_called_out_first() {
         &config("", "", &endpoint("        from: 2099-01-01\n")),
     );
     r.commit("the endpoint expectation starts in 2099");
-    let rep = judge(&r, &base, &[]);
+    let rep = judge_stubbed(&r, &base, &[]);
     verdict(&rep, Verdict::Ask);
     let first = &rep.reasons[0];
     assert_eq!(first.code, Code::A12, "{:#?}", rep.reasons);
@@ -102,7 +108,6 @@ fn future_from_date_is_called_out_first() {
     );
 }
 
-#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn wide_waiver_gives_ask_never_allow() {
     // The waiver was approved earlier and covers all of legacy/. A new use under it is not a
@@ -110,7 +115,7 @@ fn wide_waiver_gives_ask_never_allow() {
     let (r, base) = adopted(&config("", "", ""), &[("legacy/old.go", GO_RSA)]);
     r.write("legacy/new.go", GO_RSA);
     r.commit("another RSA use under the waiver");
-    let rep = judge(&r, &base, &[]);
+    let rep = judge_stubbed(&r, &base, &[]);
     verdict(&rep, Verdict::Ask);
     let a5 = rep.reasons.iter().find(|x| x.code == Code::A5).unwrap();
     assert!(a5.text.contains("under a waiver"), "{a5:?}");
@@ -120,14 +125,12 @@ fn wide_waiver_gives_ask_never_allow() {
 }
 
 /// One edit of the base commit's control files or protected paths.
-#[cfg(unix)] // used only by tests that run a witness
 struct Edit {
     item: &'static str,
     path: &'static str,
     text: String,
 }
 
-#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn each_control_edit_asks() {
     let base_config = config("policy: nist\n", "", &endpoint(""));
@@ -178,7 +181,7 @@ fn each_control_edit_asks() {
             r.write(e.path, &e.text);
         }
         r.commit(e.item);
-        let rep = judge(&r, &base, &[]);
+        let rep = judge_stubbed(&r, &base, &[]);
         verdict(&rep, Verdict::Ask);
         assert!(!rep.bootstrap, "{}", e.item);
         let a12 = rep
@@ -393,7 +396,6 @@ fn linked_control_file_is_a_configuration_error() {
     }
 }
 
-#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn wrong_approvals_are_ignored() {
     let (r, base) = adopted(&config("", "", ""), &[]);
@@ -402,7 +404,7 @@ fn wrong_approvals_are_ignored() {
     r.write("README.md", "more\n");
     let tip = r.commit("docs");
     let given = [format!("alice@{first}"), format!("mallory@{tip}")];
-    let rep = judge(&r, &base, &given);
+    let rep = judge_stubbed(&r, &base, &given);
     verdict(&rep, Verdict::Ask);
     assert!(rep.approved_by.is_empty(), "{:?}", rep.approved_by);
     assert_eq!(
@@ -422,7 +424,7 @@ fn wrong_approvals_are_ignored() {
     assert!(why(&given[0]).contains("not the last commit"), "{given:?}");
     assert!(why(&given[1]).contains("is not an approver"), "{given:?}");
     // The right name at the right commit does clear the same change.
-    let rep = judge(&r, &base, &[format!("alice@{tip}")]);
+    let rep = judge_stubbed(&r, &base, &[format!("alice@{tip}")]);
     verdict(&rep, Verdict::Allow);
 }
 
@@ -473,7 +475,6 @@ fn adoption_with_code_stays_ask() {
     assert!(rep.approved_by.is_empty());
 }
 
-#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn merge_result_against_current_tip_sees_the_conflict() {
     let cfg = config("", "", "");
@@ -496,11 +497,11 @@ fn merge_result_against_current_tip_sees_the_conflict() {
     let merge = r.merge_no_ff("main", "feature");
 
     // The documented job judges the merge result against the current tip of main.
-    let rep = gate(&opts(&r, &main_tip, Some(&merge), &[]));
+    let rep = stubbed(&opts(&r, &main_tip, Some(&merge), &[]));
     verdict(&rep, Verdict::Deny);
     assert!(codes(&rep).contains(&Code::D1), "{:?}", rep.reasons);
 
     // A stale base, the branch point, and the branch tip do not see the new rule.
-    let stale = gate(&opts(&r, &branch_point, Some(&branch_tip), &[]));
+    let stale = stubbed(&opts(&r, &branch_point, Some(&branch_tip), &[]));
     verdict(&stale, Verdict::Allow);
 }

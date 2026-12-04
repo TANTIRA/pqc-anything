@@ -39,13 +39,16 @@ pub enum WitnessResult {
 
 type Readings = (BTreeMap<Dimension, Posture>, Vec<String>);
 
+/// Decision 3 of Plan 8: Windows has no shebang and no process group to kill.
+pub const NOT_ON_WINDOWS: &str =
+    "witnesses run only on Linux and macOS: run gate in a Linux CI job";
+
 /// One witness, with one retry on an E4 cause. `min_category` from `Control::min_category_for`.
 pub fn run_witness(asset: &Asset, w: &Witness, control: &Control, env: &Env) -> WitnessResult {
-    // Decision 3 of Plan 8: Windows has no shebang and no process group to kill.
     if cfg!(windows) {
         return WitnessResult::Failed {
             asset: asset.name.clone(),
-            why: "witnesses run only on Linux and macOS: run gate in a Linux CI job".to_string(),
+            why: NOT_ON_WINDOWS.to_string(),
         };
     }
     let min_category = control.min_category_for(Some(asset));
@@ -367,10 +370,7 @@ mod tests {
             match run_witness(&Asset::new("api"), &w, &Control::defaults(), &env) {
                 WitnessResult::Failed { asset, why } => {
                     assert_eq!(asset, "api");
-                    assert_eq!(
-                        why,
-                        "witnesses run only on Linux and macOS: run gate in a Linux CI job"
-                    );
+                    assert_eq!(why, NOT_ON_WINDOWS);
                 }
                 other => panic!("{other:?}"),
             }

@@ -1,6 +1,10 @@
 //! Fixture git repositories and helpers for the gate tests.
 //! Git runs without the user's or the system's configuration.
 
+use pqc_anything::config::{Asset, Control, Witness};
+use pqc_anything::model::Posture;
+use pqc_anything::witness::WitnessResult;
+use pqc_anything::witness::process::Env;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -33,7 +37,7 @@ impl Repo {
         ok.then_some(Repo { dir })
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub fn git(&self, args: &[&str]) -> String {
         let out = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args([
@@ -159,4 +163,18 @@ pub fn free_port() -> u16 {
         .local_addr()
         .unwrap()
         .port()
+}
+
+/// What a `command` witness whose script exits 0 reads (`pq-preferred` for its dimension), without
+/// starting it: tests whose subject is approvals or authority use it, so they run on Windows too.
+#[allow(dead_code)]
+pub fn exit_0_witness(a: &Asset, w: &Witness, _: &Control, _: &Env) -> WitnessResult {
+    WitnessResult::Read {
+        asset: a.name.clone(),
+        kind: w.kind.clone(),
+        readings: (w.dimension.iter())
+            .map(|d| (d.clone(), Posture::PqPreferred))
+            .collect(),
+        notes: vec![],
+    }
 }
