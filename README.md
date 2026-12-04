@@ -131,11 +131,16 @@ working tree that is not clean returns an `error` report with reason E2.
 A `fix` that is rejected is a normal result, with the reasons. A `fix` that
 is refused is an error result whose `refused` message says why; it is marked
 `untrusted` too, because the message can name a path from the repository.
+The `structuredContent` of a result starts with `schema_version`;
+[docs/json-output.md](docs/json-output.md) links its schema.
 
 ## Scan a repository
 
 `scan [PATH]` inventories the cryptography in a directory or, with
 `--commit REV`, in one commit. It prints text, or JSON with `--json`.
+Every JSON output starts with `schema_version`.
+[docs/json-output.md](docs/json-output.md) lists the JSON of each command
+and links its schema.
 
 - `--cbom <file>` also writes a CycloneDX 1.7 CBOM.
 - `--sarif <file>` also writes a SARIF 2.1.0 log for GitHub code
@@ -682,8 +687,8 @@ pcap tests/fixtures/pcap/three-sessions.pcap: 3 sessions
 23 packets were read
 ```
 
-`--json` prints the same as JSON: `file`, `sessions`, `counts` and, when the
-file could not be read to its end, `error`.
+`--json` prints the same as JSON: `schema_version`, `file`, `sessions`,
+`counts` and, when the file could not be read to its end, `error`.
 
 What it cannot read:
 

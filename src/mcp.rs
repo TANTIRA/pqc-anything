@@ -8,6 +8,7 @@ use crate::fix::Target;
 use crate::probe::check::add_checks;
 use crate::probe::list::{ListError, ListInput, endpoints};
 use crate::record::today;
+use crate::report::json::{SCHEMA_VERSION, versioned};
 use crate::scan::{load_checked_control, scan};
 use crate::tree::{Entry, Tree, default_branch, merge_base, open_commit, open_dir, repo_root};
 use anyhow::{Context, bail};
@@ -251,8 +252,10 @@ fn run_scan(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
                 scan(&part, &control, &today())
             }
         };
-        let report = to_json(report);
-        Ok(json!({"untrusted": true, "note": NOTE, "base": base, "scan": report}))
+        let report = to_json(versioned(report));
+        Ok(
+            json!({"schema_version": SCHEMA_VERSION, "untrusted": true, "note": NOTE, "base": base, "scan": report}),
+        )
     };
     std::panic::catch_unwind(run).unwrap_or_else(|_| Err(PANICKED.into()))
 }
@@ -325,10 +328,15 @@ to list the ids.",
             ));
         };
         let advice = crate::plan::plan(f, &control, &set);
-        let advice = to_json(advice);
-        Ok(
-            json!({"untrusted": true, "note": PLAN_NOTE, "as_of": as_of, "base": base, "plan": advice}),
-        )
+        let advice = to_json(versioned(advice));
+        Ok(json!({
+            "schema_version": SCHEMA_VERSION,
+            "untrusted": true,
+            "note": PLAN_NOTE,
+            "as_of": as_of,
+            "base": base,
+            "plan": advice,
+        }))
     };
     std::panic::catch_unwind(run)
         .unwrap_or_else(|_| Err("The plan stopped on an internal error. Please report it.".into()))
@@ -360,8 +368,10 @@ shell for the details.",
                 shown(&id)
             )
         })?;
-        let c = to_json(c);
-        Ok(json!({"untrusted": true, "note": CHECK_NOTE, "check": c}))
+        let c = to_json(versioned(c));
+        Ok(
+            json!({"schema_version": SCHEMA_VERSION, "untrusted": true, "note": CHECK_NOTE, "check": c}),
+        )
     };
     std::panic::catch_unwind(run)
         .unwrap_or_else(|_| Err("The check stopped on an internal error. Please report it.".into()))
@@ -399,8 +409,8 @@ fn run_gate(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
         approvals: vec![],
         witnesses: true,
     };
-    let r = to_json(crate::gate::gate(&o));
-    Ok(json!({"untrusted": true, "note": GATE_NOTE, "gate": r}))
+    let r = to_json(versioned(crate::gate::gate(&o)));
+    Ok(json!({"schema_version": SCHEMA_VERSION, "untrusted": true, "note": GATE_NOTE, "gate": r}))
 }
 
 #[expect(
@@ -436,11 +446,21 @@ fn run_fix(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
         match crate::fix::fix(root, tree.as_ref(), &control, &id, &today(), &Target::Patch) {
             Ok(r) => {
                 let r = to_json(r);
-                Ok(json!({"untrusted": true, "note": FIX_NOTE, "base": base, "fix": r}))
+                Ok(json!({
+                    "schema_version": SCHEMA_VERSION,
+                    "untrusted": true,
+                    "note": FIX_NOTE,
+                    "base": base,
+                    "fix": r,
+                }))
             }
-            Err(e) => Ok(
-                json!({"untrusted": true, "note": FIX_NOTE, "base": base, "refused": e.to_string()}),
-            ),
+            Err(e) => Ok(json!({
+                "schema_version": SCHEMA_VERSION,
+                "untrusted": true,
+                "note": FIX_NOTE,
+                "base": base,
+                "refused": e.to_string(),
+            })),
         }
     };
     std::panic::catch_unwind(run)
@@ -497,6 +517,7 @@ fn run_probe(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
         add_checks(&mut rows, &control, &as_of);
         let endpoints = to_json(rows);
         Ok(json!({
+            "schema_version": SCHEMA_VERSION,
             "untrusted": true,
             "note": PROBE_NOTE,
             "as_of": as_of,

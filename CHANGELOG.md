@@ -39,6 +39,14 @@ released yet.
 - `mcp` serves the tools `scan`, `probe`, `plan`, `check`, `gate` and `fix` to
   an agent over MCP. The `fix` tool returns the patch and never writes.
 - An agent skill that teaches the migration flow.
+- Every JSON output, and the `structuredContent` of every MCP tool result,
+  starts with `schema_version`. Each document has a JSON Schema under
+  `docs/schema/`; [docs/json-output.md](docs/json-output.md) lists them.
+
+### Changed
+
+- `scan --list-rules --json` prints an object with `schema_version` and
+  `rules`, not a bare array.
 
 ### Fixed
 

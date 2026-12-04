@@ -170,7 +170,12 @@ fn every_relative_link_in_the_public_documents_is_a_tracked_file() {
         .collect();
     let docs: Vec<&String> = tracked
         .iter()
-        .filter(|p| p.ends_with(".md") && (!p.contains('/') || p.starts_with("docs/review/")))
+        .filter(|p| {
+            p.ends_with(".md")
+                && (!p.contains('/')
+                    || p.starts_with("docs/review/")
+                    || *p == "docs/json-output.md")
+        })
         .collect();
     assert!(docs.len() >= 6, "the documents were not found: {docs:?}");
     for doc in docs {

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pqc-anything scan --list-rules --json",
+  "description": "Every rule the scan applies, sorted by source, then id.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "The version of this document's shape. It goes up when a key is removed or renamed, or a key changes its type. A new key does not change it."
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "description": "One rule.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The rule id."
+          },
+          "source": {
+            "type": "string",
+            "description": "The rule file, or `built-in`."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The kind of finding the rule gives, such as `legacy-use`. A built-in rule that gives more than one kind lists them with `/`."
+          },
+          "algorithm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The algorithm the rule finds. Null when the rule reads it from the file."
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "kind",
+          "algorithm"
+        ],
+        "additionalProperties": false
+      },
+      "description": "The rules."
+    }
+  },
+  "required": [
+    "schema_version",
+    "rules"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pqc-anything check --json",
+  "description": "The answer of `pqc-anything check ID --json`. It is partial: no witness runs, and only `gate` gives a verdict.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "The version of this document's shape. It goes up when a key is removed or renamed, or a key changes its type. A new key does not change it."
+    },
+    "id": {
+      "type": "string",
+      "description": "The finding id."
+    },
+    "state": {
+      "enum": [
+        "unchanged",
+        "new",
+        "gone",
+        "moved",
+        "changed",
+        "pqc-added",
+        "pqc-removed",
+        "raised",
+        "lowered",
+        "other",
+        "removed",
+        "reclassified"
+      ],
+      "description": "The state of the finding in the working tree against the merge base."
+    },
+    "base": {
+      "type": "string",
+      "description": "The merge-base commit."
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "$ref": "gate.schema.json#/$defs/reason"
+      },
+      "description": "The gate's reasons that concern this finding."
+    },
+    "partial": {
+      "type": "string",
+      "description": "Says that the answer is partial."
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "state",
+    "base",
+    "reasons",
+    "partial"
+  ],
+  "additionalProperties": false
+}
