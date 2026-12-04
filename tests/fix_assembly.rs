@@ -12,6 +12,8 @@ use tempfile::TempDir;
 
 const AS_OF: &str = "2026-12-04";
 const NGINX: &str = "deploy/nginx.conf";
+/// The start of the rejection line for an edit that is not the one its codemod makes.
+const NOT_THE_CODEMODS: &str = "the edit is not the one ";
 
 fn fixture(name: &str, side: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -417,9 +419,7 @@ fn a_protocols_edit_that_hides_the_directive_is_rejected() {
             assert!(r.patch.is_empty());
             assert_eq!(r.written, None);
             assert!(
-                r.reasons
-                    .iter()
-                    .any(|l| l.starts_with("removed tls-protocols deploy/nginx.conf:3")),
+                r.reasons.iter().any(|l| l.starts_with(NOT_THE_CODEMODS)),
                 "{which}: {:?}",
                 r.reasons
             );
@@ -477,7 +477,7 @@ fn rejected_after(fixture: &str, prepare: &dyn Fn(&Path), rule: &str, edit: Edit
 /// directive, or a `#` that hides the rest of the line are rejected.
 #[test]
 fn an_edit_with_more_than_its_codemods_insertion_is_rejected() {
-    let shape = "the edit inserts ";
+    let shape = NOT_THE_CODEMODS;
     let max = hostile(
         "ssl_protocols TLSv1.2",
         " TLSv1.3; ssl_conf_command MaxProtocol TLSv1.2",
@@ -525,7 +525,7 @@ fn the_right_insertion_inside_the_directive_name_is_rejected() {
         "nginx-protocols",
         "tls-protocols",
         &inside,
-        "removed tls-protocols deploy/nginx.conf:3",
+        NOT_THE_CODEMODS,
     );
 }
 
@@ -553,4 +553,72 @@ fn a_hybrid_group_under_hybrid_ask_is_rejected() {
         rejected_after(fixture, &hybrid_ask, "tls-groups", real, "hybrid ");
     }
     rejected_after("sshd-kex", &hybrid_ask, "ssh-kex", real, "hybrid ");
+}
+
+/// The exact text the codemod inserts, at another place: inside the list (the classical group
+/// stays first) or outside the finding's own span. The judgment cannot see the position.
+#[test]
+fn the_right_insertion_at_another_offset_is_rejected() {
+    let cases: [(&str, &str, &'static str, &'static str, &'static str); 8] = [
+        (
+            "nginx-groups",
+            "tls-groups",
+            "\"X25519:",
+            "X25519MLKEM768:",
+            "X25519MLKEM768",
+        ),
+        (
+            "nginx-groups",
+            "tls-groups",
+            "server_name a.example",
+            "X25519MLKEM768:",
+            "X25519MLKEM768",
+        ),
+        (
+            "node-ecdh-curve",
+            "tls-groups",
+            "'X25519:",
+            "X25519MLKEM768:",
+            "X25519MLKEM768",
+        ),
+        (
+            "node-ecdh-curve",
+            "tls-groups",
+            "import https",
+            "X25519MLKEM768:",
+            "X25519MLKEM768",
+        ),
+        (
+            "sshd-kex",
+            "ssh-kex",
+            "curve25519-sha256,",
+            "mlkem768x25519-sha256,",
+            "mlkem768x25519-sha256",
+        ),
+        (
+            "sshd-kex",
+            "ssh-kex",
+            "# KexAlgorithms",
+            "mlkem768x25519-sha256,",
+            "mlkem768x25519-sha256",
+        ),
+        (
+            "go-curve-preferences",
+            "tls-groups",
+            "{tls.X25519, ",
+            "tls.X25519MLKEM768, ",
+            "X25519MLKEM768",
+        ),
+        (
+            "go-curve-preferences",
+            "tls-groups",
+            "\t\t\ttls.X25519,\n\t\t\t",
+            "tls.X25519MLKEM768, ",
+            "X25519MLKEM768",
+        ),
+    ];
+    for (fixture, rule, after, insert, adds) in cases {
+        let edit = claims(after, insert, adds);
+        rejected_everywhere(fixture, rule, &edit, NOT_THE_CODEMODS);
+    }
 }

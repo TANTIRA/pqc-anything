@@ -14,7 +14,6 @@ use crate::plan::{Eligibility, plan};
 use crate::report::cbom::check_output_target;
 use crate::report::text::escape;
 use crate::rules::load_rules;
-use crate::scan::config_packs::{Directive, nginx_directives_in_file};
 use crate::scan::scan;
 use crate::tree::{Tree, overlay};
 use anyhow::{Context as _, anyhow, bail};
@@ -201,18 +200,13 @@ pub fn fix_with(
         adds: e.adds.as_deref(),
     };
     report.adds = e.adds.clone();
-    let mut lines: Vec<String> = exact_insertion(c, &e, &cx).into_iter().collect();
+    let mut lines: Vec<String> = not_the_codemods(c, f, text, &cx, &e).into_iter().collect();
     lines.extend(
         judge::accept(&expected, &pairs, &decision)
             .err()
             .into_iter()
             .flatten(),
     );
-    // The right words in the wrong place, such as inside the directive's name, also make the
-    // finding disappear.
-    if expected.state == State::Gone {
-        lines.extend(protocols_kept(f, text, &after));
-    }
     if !lines.is_empty() {
         report.state = FixState::Rejected;
         report.reasons = lines;
@@ -242,71 +236,17 @@ pub fn fix_with(
     Ok(report)
 }
 
-/// `None` when the edit inserts exactly what codemod `c` makes: the group the policy picks (or
-/// `TLSv1.3`) with that codemod's own separators. Otherwise the rejection line.
-fn exact_insertion(c: Codemod, e: &Edit, cx: &Context) -> Option<String> {
-    let ok = match (c, group_for(c, cx.ont, cx.min_category)) {
-        (Codemod::NginxProtocols, _) => e.adds.is_none() && e.insert == " TLSv1.3",
-        (_, None) => false,
-        (_, Some((w, name))) => {
-            e.adds.as_deref() == Some(name)
-                && match c {
-                    Codemod::NginxGroups | Codemod::NodeEcdhCurve => e.insert == format!("{w}:"),
-                    Codemod::SshdKex => e.insert == format!("{w},"),
-                    _ => go_element(&e.insert, w),
-                }
-        }
-    };
-    (!ok).then(|| {
+/// `None` when `e` is the edit the shipped codemod `c` makes for `f` in `text`: the same offset,
+/// text and group. So the codemod's own placement is the only one accepted, whatever function
+/// made `e`. Otherwise the rejection line.
+fn not_the_codemods(c: Codemod, f: &Finding, text: &str, cx: &Context, e: &Edit) -> Option<String> {
+    let own = codemods::edit(c, f, text, cx);
+    (own.as_ref().ok().and_then(Option::as_ref) != Some(e)).then(|| {
         format!(
-            "the edit inserts {:?}, not the insertion {} makes",
+            "the edit is not the one {} makes: it inserts {:?} at byte {}",
+            codemods::name(c),
             e.insert,
-            codemods::name(c)
-        )
-    })
-}
-
-/// `<pkg>.<w>, ` or `<pkg>.<w>,` then a line end and the indentation of the next line.
-fn go_element(insert: &str, w: &str) -> bool {
-    let Some((pkg, rest)) = insert.split_once('.') else {
-        return false;
-    };
-    let ident = pkg.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && pkg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    let Some(rest) = rest.strip_prefix(w).and_then(|r| r.strip_prefix(',')) else {
-        return false;
-    };
-    let indent = |s: &str| s.chars().all(|c| c == ' ' || c == '\t');
-    ident
-        && (rest == " "
-            || rest
-                .strip_prefix("\r\n")
-                .or(rest.strip_prefix('\n'))
-                .is_some_and(indent))
-}
-
-/// `None` when the edited file shows what an `nginx-protocols` fix adds: on the finding's line,
-/// exactly one directive of its name, listing `TLSv1.3` and every protocol it listed before, and
-/// as many directives of that name in the file as before. Otherwise the rejection line.
-fn protocols_kept(f: &Finding, before: &str, after: &str) -> Option<String> {
-    let named = |t: &str| -> Vec<Directive> {
-        let all = nginx_directives_in_file(t.as_bytes()).map_or(vec![], |d| d.0);
-        all.into_iter()
-            .filter(|d| d.words.first() == Some(&f.matched))
-            .collect()
-    };
-    let (b, a) = (named(before), named(after));
-    let here: Vec<_> = a.iter().filter(|d| d.line == f.line).collect();
-    let listed = f.capability_source.as_deref().unwrap_or("").split(' ');
-    let kept = |d: &Directive| {
-        let has = |w: &str| d.words[1..].iter().any(|x| x == w);
-        has("TLSv1.3") && listed.clone().all(has)
-    };
-    let ok = b.len() == a.len() && matches!(here.as_slice(), [d] if kept(d));
-    (!ok).then(|| {
-        format!(
-            "removed {} {}:{} ({}): the directive must stay, listing TLSv1.3 and every protocol it listed before",
-            f.rule, f.path, f.line, f.matched
+            e.at
         )
     })
 }
