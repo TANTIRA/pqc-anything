@@ -757,6 +757,13 @@ The exit codes are:
   the gate's CI job. On a GitHub-hosted runner that code can read the job's
   read-only token. Accept that, or run the witnesses somewhere else.
 
+## Security, changes and review
+
+- To report a vulnerability, follow [SECURITY.md](SECURITY.md).
+- [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
+- [docs/review/cheat-the-gate.md](docs/review/cheat-the-gate.md) is the brief
+  for a reviewer who tries to cheat the gate.
+
 ## Not affiliated
 
 This project is not part of, or endorsed by, the Post-Quantum Cryptography

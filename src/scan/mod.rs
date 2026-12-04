@@ -245,6 +245,10 @@ pub fn scan(tree: &dyn Tree, control: &Control, as_of: &str) -> ScanResult {
     let ont = &control.ontology;
     let policy = &control.policy;
     let mut na: Vec<NotAssessed> = vec![];
+    #[expect(
+        clippy::expect_used,
+        reason = "the embedded rules are compiled in and loaded by the rule tests"
+    )]
     let rules = match load_rules(&control.user_rules_yaml, ont) {
         Ok(r) => r,
         Err(e) => {

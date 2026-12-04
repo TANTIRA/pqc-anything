@@ -486,12 +486,17 @@ fn run_probe(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
         let as_of = today();
         let mut rows = crate::probe::run(&list, &control, &opts);
         add_checks(&mut rows, &control, &as_of);
+        #[expect(
+            clippy::expect_used,
+            reason = "a probe row holds strings, numbers and lists only; serializing it cannot fail"
+        )]
+        let endpoints = serde_json::to_value(rows).expect("probe rows serialize");
         Ok(json!({
             "untrusted": true,
             "note": PROBE_NOTE,
             "as_of": as_of,
             "base": base,
-            "endpoints": serde_json::to_value(rows).expect("probe rows serialize"),
+            "endpoints": endpoints,
         }))
     };
     match std::panic::catch_unwind(run) {

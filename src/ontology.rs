@@ -97,6 +97,10 @@ fn key(s: &str) -> String {
 }
 
 impl Ontology {
+    #[expect(
+        clippy::expect_used,
+        reason = "data/ontology.yaml is compiled in and checked by the ontology tests"
+    )]
     pub fn embedded() -> Ontology {
         let data: Data = serde_yaml_ng::from_str(include_str!("../data/ontology.yaml"))
             .expect("embedded ontology parses");
