@@ -558,6 +558,9 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
 fn repo(branch: &str) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     git(d.path(), &["init", "-q", "-b", branch]);
+    // No background `git maintenance` may change .git while a test snapshots it.
+    git(d.path(), &["config", "maintenance.auto", "false"]);
+    git(d.path(), &["config", "gc.auto", "0"]);
     git(d.path(), &["config", "user.name", "test"]);
     git(d.path(), &["config", "user.email", "test@example.invalid"]);
     git(d.path(), &["config", "commit.gpgsign", "false"]);

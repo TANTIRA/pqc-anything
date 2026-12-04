@@ -19,6 +19,7 @@ impl Repo {
             dir: tempfile::tempdir().unwrap(),
         };
         repo.git(&["init", "-q", "-b", "main"]);
+        repo.no_background_git();
         repo
     }
 
@@ -34,7 +35,15 @@ impl Repo {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .status()
             .is_ok_and(|s| s.success());
-        ok.then_some(Repo { dir })
+        let repo = ok.then_some(Repo { dir })?;
+        repo.no_background_git();
+        Some(repo)
+    }
+
+    /// No background `git maintenance` or `gc` may change .git while a test snapshots it.
+    fn no_background_git(&self) {
+        self.git(&["config", "maintenance.auto", "false"]);
+        self.git(&["config", "gc.auto", "0"]);
     }
 
     pub fn git(&self, args: &[&str]) -> String {
