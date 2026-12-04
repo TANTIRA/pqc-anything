@@ -37,9 +37,12 @@ Send that line with your report.
   root, or write into the scanned tree. The one write the tool may make is
   the edit that `fix --write` has judged. The one code the tool may run is a
   witness that `.pqc-anything/config.yaml` names. Normally that is the base
-  commit's witness. When a change edits a witness definition or a protected
-  path, the witnesses run only after a listed approver has approved the last
-  commit of the change, and then they are the change's own. No witness runs
+  commit's witness. Even then, the witness runs in a copy of the change, so
+  the server, client, build or check that it starts is the change's own code,
+  running in the gate's CI job. When a change edits a witness definition or
+  a protected path, the witnesses run only after a listed approver has
+  approved the last commit of the change, and then they are the change's
+  own. No witness runs
   on the commit that first adds the control files. Any other way to make the
   tool run code is a vulnerability.
 - Key material or other secret text in the tool's output.
