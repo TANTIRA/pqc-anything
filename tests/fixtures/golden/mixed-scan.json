@@ -1,0 +1,376 @@
+{
+  "as_of": "2026-12-03",
+  "findings": [
+    {
+      "id": "27d7e472cee1",
+      "kind": "capability",
+      "rule": "tls-groups",
+      "algorithm": null,
+      "algorithms": [],
+      "primitive": "key-establishment",
+      "key_size": null,
+      "category": null,
+      "capability": "classical-only",
+      "capability_source": "X25519",
+      "long_lived": false,
+      "path": "deploy/nginx/nginx.conf",
+      "line": 4,
+      "function": "server",
+      "matched": "ssl_ecdh_curve",
+      "evidence": "config",
+      "path_class": "product",
+      "asset": "api-tls",
+      "dimension": "key_exchange",
+      "tier": 1,
+      "stage": 2,
+      "labels": [],
+      "observers": [
+        "handshake",
+        "tls-probe"
+      ]
+    },
+    {
+      "id": "6876d5960ecc",
+      "kind": "legacy-use",
+      "rule": "go-rsa-generate-key",
+      "algorithm": "RSA",
+      "algorithms": [],
+      "primitive": "public-key-encryption",
+      "key_size": 2048,
+      "category": null,
+      "capability": null,
+      "capability_source": null,
+      "long_lived": true,
+      "path": "src/server/main.go",
+      "line": 10,
+      "function": "main",
+      "matched": "rsa.GenerateKey",
+      "evidence": "source",
+      "path_class": "product",
+      "asset": "api-tls",
+      "dimension": "key_exchange",
+      "tier": 1,
+      "stage": 2,
+      "labels": [
+        "overdue"
+      ],
+      "observers": [
+        "command"
+      ]
+    },
+    {
+      "id": "c6294a04f173",
+      "kind": "capability",
+      "rule": "tls-groups",
+      "algorithm": null,
+      "algorithms": [],
+      "primitive": "key-establishment",
+      "key_size": null,
+      "category": null,
+      "capability": "classical-only",
+      "capability_source": "X25519",
+      "long_lived": false,
+      "path": "src/server/main.go",
+      "line": 12,
+      "function": "main",
+      "matched": "CurvePreferences",
+      "evidence": "source",
+      "path_class": "product",
+      "asset": "api-tls",
+      "dimension": "key_exchange",
+      "tier": 1,
+      "stage": 2,
+      "labels": [],
+      "observers": [
+        "handshake",
+        "tls-probe",
+        "client"
+      ]
+    },
+    {
+      "id": "138dab174f22",
+      "kind": "legacy-use",
+      "rule": "screen-RSA",
+      "algorithm": "RSA",
+      "algorithms": [],
+      "primitive": "public-key-encryption",
+      "key_size": null,
+      "category": null,
+      "capability": null,
+      "capability_source": null,
+      "long_lived": false,
+      "path": "src/storage/Legacy.kt",
+      "line": 3,
+      "function": null,
+      "matched": "RSA",
+      "evidence": "screened",
+      "path_class": "product",
+      "asset": "customer-records",
+      "dimension": "stored_data",
+      "tier": 1,
+      "stage": 3,
+      "labels": [],
+      "observers": []
+    },
+    {
+      "id": "c903713c9256",
+      "kind": "capability",
+      "rule": "stack-go",
+      "algorithm": null,
+      "algorithms": [],
+      "primitive": "key-establishment",
+      "key_size": null,
+      "category": null,
+      "capability": "pq-on",
+      "capability_source": "go 1.24",
+      "long_lived": false,
+      "path": "go.mod",
+      "line": 3,
+      "function": null,
+      "matched": "go",
+      "evidence": "config",
+      "path_class": "product",
+      "asset": null,
+      "dimension": "key_exchange",
+      "tier": 1,
+      "stage": 2,
+      "labels": [],
+      "observers": [
+        "handshake",
+        "tls-probe"
+      ]
+    },
+    {
+      "id": "2319250334da",
+      "kind": "legacy-use",
+      "rule": "go-elliptic-p256",
+      "algorithm": "P-256",
+      "algorithms": [],
+      "primitive": "key-establishment",
+      "key_size": null,
+      "category": null,
+      "capability": null,
+      "capability_source": null,
+      "long_lived": false,
+      "path": "tests/fixtures/key_test.go",
+      "line": 10,
+      "function": "newKey",
+      "matched": "elliptic.P256",
+      "evidence": "source",
+      "path_class": "test",
+      "asset": null,
+      "dimension": "key_exchange",
+      "tier": 1,
+      "stage": 2,
+      "labels": [],
+      "observers": [
+        "command"
+      ]
+    },
+    {
+      "id": "9b5da36a1873",
+      "kind": "legacy-use",
+      "rule": "go-ecdsa",
+      "algorithm": "ECDSA",
+      "algorithms": [],
+      "primitive": "signature",
+      "key_size": null,
+      "category": null,
+      "capability": null,
+      "capability_source": null,
+      "long_lived": false,
+      "path": "tests/fixtures/key_test.go",
+      "line": 10,
+      "function": "newKey",
+      "matched": "ecdsa.GenerateKey",
+      "evidence": "source",
+      "path_class": "test",
+      "asset": null,
+      "dimension": "signature",
+      "tier": 3,
+      "stage": null,
+      "labels": [],
+      "observers": [
+        "command"
+      ]
+    },
+    {
+      "id": "72325558e43f",
+      "kind": "legacy-use",
+      "rule": "chooses-in",
+      "algorithm": "AES-128",
+      "algorithms": [],
+      "primitive": "symmetric-cipher",
+      "key_size": null,
+      "category": null,
+      "capability": null,
+      "capability_source": null,
+      "long_lived": false,
+      "path": "config/crypto.yaml",
+      "line": 1,
+      "function": "cipher",
+      "matched": "AES-128",
+      "evidence": "config",
+      "path_class": "product",
+      "asset": "customer-records",
+      "dimension": "stored_data",
+      "tier": 4,
+      "stage": 3,
+      "labels": [],
+      "observers": []
+    },
+    {
+      "id": "be4540d17e53",
+      "kind": "selection",
+      "rule": "js-node-sign-selection",
+      "algorithm": null,
+      "algorithms": [],
+      "primitive": "signature",
+      "key_size": null,
+      "category": null,
+      "capability": null,
+      "capability_source": null,
+      "long_lived": false,
+      "path": "src/server/sign.js",
+      "line": 4,
+      "function": "sign",
+      "matched": "crypto.createSign",
+      "evidence": "source",
+      "path_class": "product",
+      "asset": "api-tls",
+      "dimension": null,
+      "tier": null,
+      "stage": 4,
+      "labels": [],
+      "observers": [
+        "command"
+      ]
+    },
+    {
+      "id": "e23d628fbd88",
+      "kind": "selection",
+      "rule": "python-aes",
+      "algorithm": "AES-128",
+      "algorithms": [],
+      "primitive": "symmetric-cipher",
+      "key_size": 128,
+      "category": null,
+      "capability": null,
+      "capability_source": null,
+      "long_lived": false,
+      "path": "src/storage/store.py",
+      "line": 5,
+      "function": "encrypt",
+      "matched": "algorithms.AES",
+      "evidence": "source",
+      "path_class": "product",
+      "asset": "customer-records",
+      "dimension": "stored_data",
+      "tier": null,
+      "stage": 3,
+      "labels": [],
+      "observers": [
+        "command"
+      ]
+    },
+    {
+      "id": "0ef0ef7c7888",
+      "kind": "dependency",
+      "rule": "dep-legacy-bearing",
+      "algorithm": null,
+      "algorithms": [],
+      "primitive": "protocol",
+      "key_size": null,
+      "category": null,
+      "capability": null,
+      "capability_source": null,
+      "long_lived": false,
+      "path": "package.json",
+      "line": 4,
+      "function": null,
+      "matched": "jsonwebtoken",
+      "evidence": "manifest",
+      "path_class": "product",
+      "asset": null,
+      "dimension": null,
+      "tier": null,
+      "stage": null,
+      "labels": [],
+      "observers": []
+    }
+  ],
+  "not_assessed": [
+    {
+      "what": "documentation (a doc path): not screened",
+      "paths": [
+        "docs/notes.md"
+      ],
+      "closes_with": "the file left out of the doc globs under paths in config.yaml"
+    },
+    {
+      "what": "only screened: no syntax or configuration rules for this file type",
+      "paths": [
+        "scripts/pqc/run-test-server.sh"
+      ],
+      "closes_with": "a review by hand, or a witness or probe that observes the running service"
+    },
+    {
+      "what": "only screened: Kotlin",
+      "paths": [
+        "src/storage/Legacy.kt"
+      ],
+      "closes_with": "syntax rules for Kotlin; until then, a review by hand, or a witness or probe that observes the running service"
+    }
+  ],
+  "screened_only": [
+    "scripts/pqc/run-test-server.sh",
+    "src/storage/Legacy.kt"
+  ],
+  "agility": [
+    {
+      "asset": "api-tls",
+      "primitive": "public-key-encryption",
+      "files": [
+        "src/server/main.go"
+      ],
+      "scattered": false
+    },
+    {
+      "asset": "customer-records",
+      "primitive": "public-key-encryption",
+      "files": [
+        "src/storage/Legacy.kt"
+      ],
+      "scattered": false
+    },
+    {
+      "asset": "customer-records",
+      "primitive": "symmetric-cipher",
+      "files": [
+        "src/storage/store.py"
+      ],
+      "scattered": false
+    }
+  ],
+  "stages": {
+    "stage1_unclassified": 1,
+    "stage2": [
+      {
+        "asset": "api-tls",
+        "posture": "pq-preferred",
+        "state": "live",
+        "not_observable": false
+      }
+    ],
+    "stage3": [
+      {
+        "asset": "customer-records",
+        "posture": "classical",
+        "state": "open",
+        "not_observable": false
+      }
+    ],
+    "stage4_scattered": [],
+    "stage4_unknown": 1
+  }
+}

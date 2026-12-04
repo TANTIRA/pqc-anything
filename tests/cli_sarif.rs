@@ -14,22 +14,17 @@ fn copy_dir(from: &Path, to: &Path) {
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if e.file_type().unwrap().is_dir() {
             copy_dir(&src, &dst);
-        } else if e.file_name() != "make.sh" {
+        } else {
             std::fs::copy(&src, &dst).unwrap();
         }
     }
 }
 
-/// A copy of the mixed fixture, completed by its make.sh.
+/// A completed copy of the mixed fixture.
 fn fixture() -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     copy_dir(Path::new(MIXED), t.path());
-    let made = Command::new("sh")
-        .arg(Path::new(MIXED).join("make.sh"))
-        .arg(t.path())
-        .status()
-        .unwrap();
-    assert!(made.success());
+    support::complete_mixed(t.path());
     t
 }
 

@@ -1,6 +1,8 @@
 //! The `client` witness and its built-in test server (decisions 11, 12).
 //! The owner's script runs `tls_peer connect` against the server; the server's own record of a
 //! completed handshake is the observation, never the script's exit code.
+//! Unix only: witnesses do not run on Windows (decision 3 of Plan 8).
+#![cfg(unix)]
 
 mod support;
 

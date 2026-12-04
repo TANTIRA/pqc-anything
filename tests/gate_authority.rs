@@ -11,6 +11,7 @@ use pqc_anything::gate::{Options, Report, gate};
 use pqc_anything::witness::WitnessResult;
 use support::repo::Repo;
 
+#[cfg(unix)] // used only by tests that run a witness
 const GO_RSA: &str = "package main\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, 2048)\n}\n";
 const GO_MD5: &str =
     "package main\n\nimport \"crypto/md5\"\n\nfunc sum() {\n\tmd5.Sum([]byte(\"x\"))\n}\n";
@@ -43,6 +44,7 @@ fn verdict(r: &Report, want: Verdict) {
 }
 
 /// The endpoint of asset `edge`, with the lines after the expectation.
+#[cfg(unix)] // used only by tests that run a witness
 fn endpoint(after: &str) -> String {
     format!(
         "    endpoints:\n      - address: \"api.example.com:443\"\n        expect: {{key_exchange: pq-preferred}}\n{after}"
@@ -74,6 +76,7 @@ fn adopted(config: &str, files: &[(&str, &str)]) -> (Repo, String) {
     (r, base)
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn future_from_date_is_called_out_first() {
     // The asset has no expectation of its own; the endpoint does. A `from` in the future puts
@@ -99,6 +102,7 @@ fn future_from_date_is_called_out_first() {
     );
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn wide_waiver_gives_ask_never_allow() {
     // The waiver was approved earlier and covers all of legacy/. A new use under it is not a
@@ -116,12 +120,14 @@ fn wide_waiver_gives_ask_never_allow() {
 }
 
 /// One edit of the base commit's control files or protected paths.
+#[cfg(unix)] // used only by tests that run a witness
 struct Edit {
     item: &'static str,
     path: &'static str,
     text: String,
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn each_control_edit_asks() {
     let base_config = config("policy: nist\n", "", &endpoint(""));
@@ -230,6 +236,7 @@ fn lowered_expectation_is_called_out_first() {
     assert!(last_lowering < first_plain, "{:#?}", rep.reasons);
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn edited_witness_script_does_not_run_unapproved() {
     let out = tempfile::tempdir().unwrap();
@@ -257,6 +264,7 @@ fn edited_witness_script_does_not_run_unapproved() {
     verdict(&rep, Verdict::Allow);
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn edited_witness_script_under_control_dir_does_not_run_unapproved() {
     // F23 with the script kept under .pqc-anything/: a control path, and protected.
@@ -292,12 +300,14 @@ fn edited_witness_script_under_control_dir_does_not_run_unapproved() {
 }
 
 /// `link` becomes a symbolic link to `target` in the working tree of `r`.
+#[cfg(unix)] // symbolic links
 fn link(r: &Repo, target: &str, link: &str) {
     let p = r.dir.path().join(link);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(target, p).unwrap();
 }
 
+#[cfg(unix)] // symbolic links
 #[test]
 fn linked_control_file_is_a_configuration_error() {
     // The base config is a link to ci/pqc.yaml. The change edits only the link's target, so no
@@ -383,6 +393,7 @@ fn linked_control_file_is_a_configuration_error() {
     }
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn wrong_approvals_are_ignored() {
     let (r, base) = adopted(&config("", "", ""), &[]);
@@ -462,6 +473,7 @@ fn adoption_with_code_stays_ask() {
     assert!(rep.approved_by.is_empty());
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn merge_result_against_current_tip_sees_the_conflict() {
     let cfg = config("", "", "");

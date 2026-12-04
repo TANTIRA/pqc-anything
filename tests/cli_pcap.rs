@@ -17,6 +17,13 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// `p` as the tool prints it: with `/` on every platform.
+fn shown(p: &Path) -> String {
+    p.display()
+        .to_string()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
 fn run(args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pqc-anything"))
         .arg("pcap")
@@ -58,7 +65,7 @@ fn the_fixture_in_text() {
         let o = run_file(&fixture(name), false);
         assert_eq!(code(&o), 0, "{}{}", stdout(&o), stderr(&o));
         let out = stdout(&o);
-        assert!(out.starts_with(&format!("pcap {}: 3 sessions\n", fixture(name).display())));
+        assert!(out.starts_with(&format!("pcap {}: 3 sessions\n", shown(&fixture(name)))));
         for want in [
             "10.0.0.1:40001 -> 10.0.0.2:443  tls 1.3  server_name example.test",
             "  key_exchange X25519MLKEM768 (hybrid)",
@@ -80,10 +87,7 @@ fn the_fixture_in_json() {
     let o = run_file(&fixture("three-sessions.pcap"), true);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
-    assert_eq!(
-        v["file"],
-        fixture("three-sessions.pcap").display().to_string()
-    );
+    assert_eq!(v["file"], shown(&fixture("three-sessions.pcap")));
     assert!(v.get("error").is_none());
     assert!(v["counts"]["packets"].as_u64().unwrap() > 0);
     let s = v["sessions"].as_array().unwrap();

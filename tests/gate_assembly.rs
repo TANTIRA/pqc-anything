@@ -5,7 +5,7 @@ mod support;
 
 use pqc_anything::gate::rules::{Code, Verdict};
 use pqc_anything::gate::{Options, Report, gate, gate_with};
-use pqc_anything::witness::{WitnessResult, run_witness};
+use pqc_anything::witness::WitnessResult;
 use support::repo::Repo;
 
 const GO_RSA: &str = "package main\n\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\n\nfunc main() {\n\trsa.GenerateKey(rand.Reader, 2048)\n}\n";
@@ -135,6 +135,7 @@ fn an_invalid_control_file_is_error_e3() {
     assert_eq!(codes(&rep), vec![Code::E3]);
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn the_nightly_run_has_no_pairs_and_runs_witnesses_even_when_touched() {
     let (r, base) = adopted(&config("alice", "witnesses: touched\n"));
@@ -168,6 +169,7 @@ fn witnesses_touched_skips_them_for_an_unrelated_change() {
     );
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn an_approval_binds_to_the_second_parent_of_a_merge_and_not_to_the_merge() {
     let (r, base) = adopted(&config("alice", ""));
@@ -194,6 +196,7 @@ fn an_approval_binds_to_the_second_parent_of_a_merge_and_not_to_the_merge() {
     );
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn an_approval_bound_to_an_older_commit_of_the_branch_is_ignored() {
     let (r, base) = adopted(&config("alice", ""));
@@ -209,6 +212,7 @@ fn an_approval_bound_to_an_older_commit_of_the_branch_is_ignored() {
     assert!(why.contains("not the last commit"), "{why}");
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn an_approval_by_a_ref_name_is_ignored() {
     let (r, base) = adopted(&config("alice", ""));
@@ -224,6 +228,7 @@ fn an_approval_by_a_ref_name_is_ignored() {
     );
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn an_approval_never_turns_deny_into_allow() {
     let (r, base) = adopted(&config("alice", ""));
@@ -238,6 +243,7 @@ fn an_approval_never_turns_deny_into_allow() {
     );
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn a_change_that_adds_its_own_approver_cannot_approve_itself() {
     let (r, base) = adopted(&config("bob", ""));
@@ -290,6 +296,7 @@ fn removing_a_protected_glob_and_editing_its_file_still_asks() {
     );
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn an_edited_witness_script_runs_only_once_approved_and_must_still_meet_the_expectation() {
     let (r, base) = adopted(&config("alice", ""));
@@ -311,6 +318,7 @@ fn an_edited_witness_script_runs_only_once_approved_and_must_still_meet_the_expe
     assert!(codes(&rep).contains(&Code::D2), "{:?}", rep.reasons);
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn an_edited_control_file_gives_a12_and_the_verdict_under_the_base_config() {
     let raised = "    expect: {stored_data: pq-preferred}\n";
@@ -380,6 +388,7 @@ fn a_panic_inside_a_witness_is_error_e4_not_a_crash() {
     assert!(codes(&rep).contains(&Code::E4), "{:?}", rep.reasons);
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn a_witness_runs_on_an_exported_head_and_leaves_the_repository_alone() {
     let (r, base) = adopted(&config("alice", ""));
@@ -389,7 +398,7 @@ fn a_witness_runs_on_an_exported_head_and_leaves_the_repository_alone() {
     let rep = gate_with(&opts(&r, &base, None, &[]), &|a, w, c, env| {
         *seen.lock().unwrap() = Some(env.tree.clone());
         assert!(env.tree.join("store/data.txt").is_file());
-        run_witness(a, w, c, env)
+        pqc_anything::witness::run_witness(a, w, c, env)
     });
     let tree = seen.lock().unwrap().clone().unwrap();
     assert!(!tree.starts_with(r.dir.path()));
@@ -473,6 +482,7 @@ fn an_adoption_that_adds_a_workflow_is_not_a_bootstrap() {
     assert!(rep.approved_by.is_empty());
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn approver_names_ignore_case_and_a_repeated_approval_counts_once() {
     let (r, base) = adopted(&config("Alice", ""));
@@ -489,6 +499,7 @@ fn approver_names_ignore_case_and_a_repeated_approval_counts_once() {
     assert_eq!(rep.approved_by[0].name, "Alice", "as written in the config");
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn witnesses_touched_in_the_head_only_does_not_skip_witnesses() {
     let (r, base) = adopted(&config("alice", ""));

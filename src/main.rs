@@ -215,7 +215,10 @@ impl<R: std::io::Read> std::io::Read for Watched<R> {
 
 /// `pcap`: reads one named file with the embedded ontology; never connects; writes a file only with `--cbom`.
 fn run_pcap(file: &Path, as_json: bool, cbom_file: Option<&Path>) -> Result<ExitCode> {
-    let shown = file.display().to_string();
+    let shown = file
+        .display()
+        .to_string()
+        .replace(std::path::MAIN_SEPARATOR, "/");
     let cannot = |e: &std::io::Error| {
         anyhow::anyhow!(
             "cannot read {}: {e}; check the path and that you can read the file",
@@ -281,7 +284,12 @@ fn run_plan(
         bail!(
             "no finding with id {} in {}; run `pqc-anything scan` to list the ids",
             text::escape(id),
-            text::escape(&path.display().to_string())
+            text::escape(
+                &path
+                    .display()
+                    .to_string()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
+            )
         );
     };
     let advice = plan::plan(f, &control, &set);

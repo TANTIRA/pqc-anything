@@ -2,6 +2,8 @@
 //! `tests/fixtures/e2e`. The test copies the fixture into a throwaway repository and fills in the
 //! TLS peer, the ports and the key paths. The server key and certificate are made in memory with
 //! rcgen and written under a temp dir outside the repository; only the CA certificate is committed.
+//! Unix only: witnesses do not run on Windows (decision 3 of Plan 8).
+#![cfg(unix)]
 
 mod support;
 

@@ -90,6 +90,7 @@ fn allow_deny_ask_and_error_exit_with_their_codes() {
     assert!(text.contains("  E1 "), "{text}");
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn an_approval_of_the_last_commit_turns_ask_into_allow() {
     let (r, base) = adopted();
@@ -180,6 +181,7 @@ fn json_is_the_same_bytes_twice() {
     assert_eq!(a.stdout, b.stdout);
 }
 
+#[cfg(unix)] // runs a witness (decision 3 of Plan 8)
 #[test]
 fn sections_appear_in_the_design_order_and_only_when_not_empty() {
     let (r, base) = adopted();

@@ -2,7 +2,7 @@
 //! `check` rejects is never written: not to stdout, not to `--out`, not into the tree.
 use pqc_anything::config::{Control, load_control};
 use pqc_anything::fix::codemods::{Codemod, Context, Edit};
-use pqc_anything::fix::{EditFn, FixState, Target, check_path, fix, fix_with, write_checked};
+use pqc_anything::fix::{EditFn, FixState, Target, fix, fix_with, write_checked};
 use pqc_anything::model::{Finding, Kind};
 use pqc_anything::scan::scan;
 use pqc_anything::tree::open_dir;
@@ -303,9 +303,9 @@ fn a_link_between_the_root_and_the_file_is_refused() {
     let e = fix(td.path(), &*tree, &ctl, &id, AS_OF, &Target::WorkingTree).unwrap_err();
     assert!(format!("{e:#}").starts_with("unknown id "), "{e:#}");
     assert_eq!(files(elsewhere.path()), before);
-    let e = check_path(td.path(), NGINX).unwrap_err();
+    let e = pqc_anything::fix::check_path(td.path(), NGINX).unwrap_err();
     assert!(format!("{e:#}").contains("symbolic link"), "{e:#}");
-    check_path(td.path(), ".pqc-anything/config.yaml").unwrap();
+    pqc_anything::fix::check_path(td.path(), ".pqc-anything/config.yaml").unwrap();
 }
 
 #[test]

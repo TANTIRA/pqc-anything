@@ -18,7 +18,7 @@ fn copy_dir(from: &Path, to: &Path) {
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if e.file_type().unwrap().is_dir() {
             copy_dir(&src, &dst);
-        } else if e.file_name() != "make.sh" {
+        } else {
             std::fs::copy(&src, &dst).unwrap();
         }
     }
@@ -39,16 +39,11 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-/// A copy of the mixed fixture, completed by its make.sh, in a new git repository.
+/// A completed copy of the mixed fixture in a new git repository.
 fn fixture() -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     copy_dir(Path::new(MIXED), t.path());
-    let made = Command::new("sh")
-        .arg(Path::new(MIXED).join("make.sh"))
-        .arg(t.path())
-        .status()
-        .unwrap();
-    assert!(made.success());
+    support::complete_mixed(t.path());
     git(t.path(), &["init", "-q"]);
     t
 }
@@ -860,4 +855,44 @@ fn an_algorithm_added_by_the_user_ontology_gets_its_class_and_level() {
     let p = &c["cryptoProperties"]["algorithmProperties"];
     assert_eq!(p["primitive"], "kem");
     assert_eq!(p["nistQuantumSecurityLevel"], 3);
+}
+
+/// Every string under a key that holds paths.
+fn path_strings<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a str>) {
+    match v {
+        Value::Object(m) => m.iter().for_each(|(k, x)| path_strings(x, k, out)),
+        Value::Array(a) => a.iter().for_each(|x| path_strings(x, key, out)),
+        Value::String(s) if ["path", "paths", "files", "screened_only"].contains(&key) => {
+            out.push(s)
+        }
+        _ => {}
+    }
+}
+
+/// The golden file was made on macOS; `.gitattributes` keeps the fixture's bytes on checkout.
+#[test]
+fn json_bytes_are_the_same_on_every_platform() {
+    let out = bin()
+        .args(["scan", MIXED, "--json", "--as-of", "2026-12-03"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let golden = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/golden/mixed-scan.json"
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        std::fs::read_to_string(golden).unwrap()
+    );
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+    let mut paths = vec![];
+    path_strings(&v, "", &mut paths);
+    assert!(paths.len() >= 10, "{paths:?}");
+    assert!(paths.iter().all(|p| !p.contains('\\')), "{paths:?}");
 }

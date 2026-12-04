@@ -14,7 +14,7 @@ use anyhow::{Context, bail};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 const MODERN: &str = "2026-07-28";
 const LEGACY: &str = "2025-11-25";
@@ -240,7 +240,7 @@ fn run_scan(root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
         let report = match &under {
             None => scan(tree.as_ref(), &control, &today()),
             Some(dir) => {
-                let prefix = format!("{}/", dir.to_string_lossy());
+                let prefix = format!("{}/", dir.to_string_lossy().replace(MAIN_SEPARATOR, "/"));
                 let part = Part {
                     entries: (tree.entries().iter())
                         .filter(|e| e.path.starts_with(&prefix))

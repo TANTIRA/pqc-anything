@@ -1,4 +1,7 @@
 //! Configuration packs for Kubernetes manifests and Terraform, read through the CLI on small fixtures.
+
+mod support;
+
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
@@ -198,7 +201,7 @@ fn terraform_positive_and_negative() {
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
-/// Copies a fixture tree, all but a `make.sh`, as `tests/cli_scan.rs` does.
+/// Copies a fixture tree.
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap() {
@@ -206,24 +209,19 @@ fn copy_dir(from: &Path, to: &Path) {
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if e.file_type().unwrap().is_dir() {
             copy_dir(&src, &dst);
-        } else if e.file_name() != "make.sh" {
+        } else {
             std::fs::copy(&src, &dst).unwrap();
         }
     }
 }
 
-/// A copy of `tests/fixtures/<name>`; the mixed fixture is completed by its make.sh.
+/// A copy of `tests/fixtures/<name>`; the mixed fixture is completed.
 fn tree(name: &str) -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     let from = Path::new(FIXTURES).join(name);
     copy_dir(&from, t.path());
-    if from.join("make.sh").exists() {
-        let made = Command::new("sh")
-            .arg(from.join("make.sh"))
-            .arg(t.path())
-            .status()
-            .unwrap();
-        assert!(made.success());
+    if name == "mixed" {
+        support::complete_mixed(t.path());
     }
     t
 }

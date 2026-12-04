@@ -1,5 +1,7 @@
 //! The witness runner and the `handshake` witness (decisions 9, 10, 11).
 //! Private keys live under a system temp dir, never in the fixture repository.
+//! Unix only: witnesses do not run on Windows (decision 3 of Plan 8).
+#![cfg(unix)]
 
 mod support;
 

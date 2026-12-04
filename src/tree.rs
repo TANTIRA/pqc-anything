@@ -481,7 +481,11 @@ pub fn open_dir(root: &Path) -> Result<Box<dyn Tree>> {
             let rel = item.path().strip_prefix(&root)?;
             match rel.to_str() {
                 Some(r) => paths.push((r.replace(std::path::MAIN_SEPARATOR, "/"), Class::Normal)),
-                None => paths.push((rel.to_string_lossy().into_owned(), Class::BadName)),
+                None => paths.push((
+                    rel.to_string_lossy()
+                        .replace(std::path::MAIN_SEPARATOR, "/"),
+                    Class::BadName,
+                )),
             }
         }
     }

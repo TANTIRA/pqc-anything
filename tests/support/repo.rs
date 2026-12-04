@@ -70,12 +70,15 @@ impl Repo {
         std::fs::write(self.path(path), bytes).unwrap();
     }
 
-    /// Writes `#!/bin/sh\n<body>` with mode 0755.
+    /// Writes `#!/bin/sh\n<body>` with mode 0755 (a plain file on Windows, which has no modes).
     pub fn script(&self, path: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let p = self.path(path);
         std::fs::write(&p, format!("#!/bin/sh\n{body}")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     pub fn remove(&self, path: &str) {

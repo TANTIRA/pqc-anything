@@ -318,6 +318,7 @@ pub fn write_checked(root: &Path, path: &str, before: &[u8], after: &[u8]) -> an
         .open(&tmp)
         .with_context(|| {
             let t = tmp.strip_prefix(root).unwrap_or(&tmp).to_string_lossy();
+            let t = t.replace(std::path::MAIN_SEPARATOR, "/");
             format!(
                 "cannot create {}: remove it if an earlier fix left it",
                 escape(&t)

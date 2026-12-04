@@ -417,3 +417,85 @@ fn approval_filter_counts_each_reviewers_latest_review() {
         format!("--approved-by bob@{head}\n")
     );
 }
+
+// The CI workflow of decision 1 of Plan 8.
+
+const RUNNERS: [&str; 3] = ["ubuntu-latest", "macos-latest", "windows-latest"];
+
+fn runs(w: &Value, job: &str) -> Vec<String> {
+    job_steps(w, job)
+        .iter()
+        .filter_map(|s| s["run"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn ci_runs_on_three_platforms() {
+    let w = load("ci.yml");
+    assert_eq!(
+        keys(&w["on"]),
+        ["pull_request", "push", "workflow_dispatch"]
+    );
+    assert_eq!(w["on"]["push"]["branches"][0], "main");
+    assert_eq!(keys(&w["permissions"]), ["contents"]);
+    assert_eq!(w["permissions"]["contents"], "read");
+    assert_eq!(keys(&w["jobs"]), ["install", "lint", "test"]);
+
+    for job in ["test", "install"] {
+        let j = &w["jobs"][job];
+        assert_eq!(j["runs-on"], "${{ matrix.os }}", "{job}");
+        assert_eq!(j["strategy"]["fail-fast"], false, "{job}");
+        let os: Vec<&str> = j["strategy"]["matrix"]["os"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(os, RUNNERS, "{job}");
+        assert_eq!(keys(&j["strategy"]["matrix"]), ["os"], "{job}");
+    }
+    assert_eq!(w["jobs"]["lint"]["runs-on"], "ubuntu-latest");
+
+    let toolchain = "rustup toolchain install stable --profile minimal --component clippy,rustfmt";
+    assert_eq!(
+        runs(&w, "test"),
+        [toolchain, "cargo build --locked", "cargo test --locked"]
+    );
+    assert_eq!(
+        runs(&w, "lint"),
+        [
+            toolchain,
+            "cargo fmt --check",
+            "cargo clippy --locked --all-targets -- -D warnings"
+        ]
+    );
+    assert_eq!(
+        runs(&w, "install"),
+        [
+            toolchain,
+            "cargo install --locked --path .",
+            "pqc-anything --version"
+        ]
+    );
+
+    for (name, job) in w["jobs"].as_mapping().unwrap() {
+        for s in job["steps"].as_sequence().unwrap() {
+            // `cargo fmt` reads no lock file and has no `--locked`.
+            if let Some(r) = s["run"].as_str() {
+                for line in r.lines().filter(|l| l.contains("cargo ")) {
+                    assert!(
+                        line.contains("--locked") || line.starts_with("cargo fmt"),
+                        "{name:?}: {line}"
+                    );
+                }
+            }
+            if let Some(u) = s["uses"].as_str() {
+                let (_, r) = u.split_once('@').unwrap_or_else(|| panic!("{u}"));
+                assert!(
+                    r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "{u}"
+                );
+            }
+        }
+    }
+}

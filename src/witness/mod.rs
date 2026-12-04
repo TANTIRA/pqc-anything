@@ -41,6 +41,13 @@ type Readings = (BTreeMap<Dimension, Posture>, Vec<String>);
 
 /// One witness, with one retry on an E4 cause. `min_category` from `Control::min_category_for`.
 pub fn run_witness(asset: &Asset, w: &Witness, control: &Control, env: &Env) -> WitnessResult {
+    // Decision 3 of Plan 8: Windows has no shebang and no process group to kill.
+    if cfg!(windows) {
+        return WitnessResult::Failed {
+            asset: asset.name.clone(),
+            why: "witnesses run only on Linux and macOS: run gate in a Linux CI job".to_string(),
+        };
+    }
     let min_category = control.min_category_for(Some(asset));
     let once = || match w.kind {
         WitnessKind::Handshake => handshake(w, control, min_category, env),
@@ -328,5 +335,45 @@ fn wait_listening(address: &str, limit: Duration) -> Result<(), String> {
             ));
         }
         std::thread::sleep(step);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_witness_on_windows_is_e4_with_the_reason() {
+        let env = Env {
+            tree: "tree".into(),
+            scratch: "scratch".into(),
+            home: "home".into(),
+        };
+        for kind in [
+            WitnessKind::Handshake,
+            WitnessKind::Client,
+            WitnessKind::File,
+            WitnessKind::Command,
+        ] {
+            let w = Witness {
+                kind,
+                start: "scripts/pqc/witness.sh".to_string(),
+                address: None,
+                ca: None,
+                file: None,
+                dimension: None,
+                timeout_seconds: None,
+            };
+            match run_witness(&Asset::new("api"), &w, &Control::defaults(), &env) {
+                WitnessResult::Failed { asset, why } => {
+                    assert_eq!(asset, "api");
+                    assert_eq!(
+                        why,
+                        "witnesses run only on Linux and macOS: run gate in a Linux CI job"
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 }
