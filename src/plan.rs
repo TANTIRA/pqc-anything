@@ -1,5 +1,5 @@
 //! `plan <id>`: advice for one finding, from the design's table under "plan" (decision 17).
-//! The first row that fits applies. Each row's advice is fixed text. Reads only; writes nothing.
+//! The first row that fits applies. Each row's advice is fixed text. It reads files and writes nothing.
 
 use crate::config::{Control, Counterparty};
 use crate::lang::lang_of;

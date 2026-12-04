@@ -14,11 +14,200 @@ what the change actually did and returns a verdict: **allow**, **ask** a
 human, or **deny**. When it cannot judge at all, it returns an **error**,
 never a silent pass.
 
-> **Status: early development.** `scan`, `probe`, `plan`, `check`, `gate`
-> and `fix` are built, as CLI commands and as MCP tools. `pcap` is built as a
-> CLI command.
+> **Status: early development. No release is made yet.** The CLI commands
+> `scan`, `probe`, `pcap`, `plan`, `check`, `fix`, `gate`, `mcp` and `setup`
+> are built. `scan`, `probe`, `plan`, `check`, `gate` and `fix` are also MCP
+> tools.
 > Read the design in
 > [docs/superpowers/specs](docs/superpowers/specs/2026-12-03-pqc-anything-mvp-design.md).
+
+## Quick start
+
+### Install the binary
+
+<!-- readme-test: install -->
+```bash
+cargo install --locked --git https://github.com/TANTIRA/pqc-anything pqc-anything
+```
+
+This builds the tool from source and puts `pqc-anything` in `~/.cargo/bin`.
+It needs no account and no key. It needs two things:
+
+- Rust 1.90 or newer. [rustup](https://rustup.rs) installs it.
+- A C compiler, because the TLS library `aws-lc-rs` builds C code.
+  - Linux: `gcc` or `clang`. On Debian and Ubuntu, install the
+    `build-essential` package.
+  - macOS: the Xcode Command Line Tools. Run `xcode-select --install`.
+  - Windows: the Microsoft C++ Build Tools, which rustup offers to install.
+    We have not yet confirmed whether `aws-lc-rs` also needs NASM or CMake
+    on Windows.
+
+Check that the binary runs:
+
+<!-- readme-test: run -->
+```bash
+pqc-anything --version
+```
+
+### Scan a directory
+
+`scan` reads a directory and lists the cryptography in it. Run it in your
+project. The output below comes from the small example in
+`tests/fixtures/readme` of this repository: a Python file that makes an RSA
+key, an nginx file, and a shell script.
+
+<!-- readme-test: output fixture=readme replace=date -->
+```console
+$ pqc-anything scan .
+as of 2026-12-04
+
+Findings
+  tier 1  stage 2  legacy-use  RSA 2048  app/keys.py:3  unclassified  product  rsa.generate_private_key  3593d493982f
+  tier 1  stage 2  capability  classical-only  deploy/nginx.conf:4  unclassified  product  ssl_ecdh_curve  4cd9a84a5565
+  tier 1  stage 2  legacy-use  RSA  scripts/new-key.sh:2  unclassified  product  RSA  0dcfc3e0374b
+
+Stages
+  stage 1: 3 finding(s) need an asset
+  stage 2: none
+  stage 3: none
+  stage 4: scattered: none; selections with an unknown algorithm: 0
+
+Agility
+  none
+
+Not assessed
+  only screened: no syntax or configuration rules for this file type
+    scripts/new-key.sh
+    closes with: a review by hand, or a witness or probe that observes the running service
+```
+
+Each line under `Findings` is one finding. From left to right:
+
+- `tier`: how urgent the finding is, from 1 (most urgent) to 5. Key exchange
+  is tier 1, because traffic recorded today can be decrypted later. `-` means
+  the finding is not debt, for example code that picks an algorithm at run
+  time.
+- `stage`: the step of [the migration flow](#the-migration-flow) that fixes
+  it. 2 is the wire, 3 is stored data, 4 is crypto agility.
+- The kind of finding. `legacy-use` is a quantum-vulnerable algorithm in
+  use, here RSA. `capability` is a setting that decides what a connection
+  can negotiate; `classical-only` means the nginx curve list offers no
+  post-quantum group. Other kinds are `pqc-use`, `selection`, `dependency`
+  and `trust-store`.
+- The algorithm, the file and line, and the asset. `unclassified` means no
+  asset in `.pqc-anything/config.yaml` covers the file. Stage 1, mapping,
+  counts these findings.
+- The path class (`product`, `test`, `vendor` or `doc`), the text that the
+  rule matched, and the finding id. `plan`, `check` and `fix` take that id.
+
+`Not assessed` lists what the tool could not judge, and why. Here the scan
+found the name RSA in the shell script, but it has no rules that read shell,
+so it cannot say more. Read this list: a file in it is not a pass.
+
+`--json` prints the same report as JSON:
+
+<!-- readme-test: run fixture=readme -->
+```bash
+pqc-anything scan . --json
+```
+
+Every JSON output starts with `schema_version`.
+[docs/json-output.md](docs/json-output.md) describes the JSON of each
+command.
+
+### Probe an endpoint
+
+`probe` connects to a TLS or SSH endpoint and reports what it really
+negotiates. It contacts only the endpoints you name. Put your own host in
+place of `example.com`:
+
+<!-- readme-test: parse -->
+```bash
+pqc-anything probe example.com:443
+```
+
+The output below comes from a test server on this machine that offers
+X25519MLKEM768 and X25519. Its CA certificate is in `ca.pem`. The test of
+this README starts that server.
+
+<!-- readme-test: output server=tls replace=port,time,date -->
+```console
+$ pqc-anything probe 127.0.0.1:8443 --ca ca.pem
+probe as of 2026-12-04, policy nist
+
+127.0.0.1:8443  tls  key_exchange pq-preferred  signature classical  lowest TLSv1.3
+  key_exchange negotiated X25519MLKEM768 (X25519MLKEM768)  category 3
+  key_exchange offered X25519MLKEM768, SecP256r1MLKEM768, MLKEM768, MLKEM1024, x25519, secp256r1, secp384r1
+  key_exchange handshakes pqc, classical, pqc, pqc
+  signature negotiated ecdsa_secp256r1_sha256 (ECDSA)  category -
+  signature offered mldsa44, mldsa65, mldsa87, ecdsa_secp256r1_sha256, ecdsa_secp384r1_sha384, ecdsa_secp521r1_sha512, ed25519, rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512, rsa_pkcs1_sha256, rsa_pkcs1_sha384, rsa_pkcs1_sha512
+  signature handshakes refused, classical, classical, classical
+  chain ECDSA
+  note: versions below TLS 1.2 are not tested
+  time 2026-12-04T10:08:53Z
+```
+
+`key_exchange pq-preferred` means the server chose the post-quantum group
+when the client offered both kinds. `signature classical` means the
+certificate is ECDSA. [What the output means](#what-the-output-means) lists
+every posture.
+
+## Install
+
+The quick start installs the binary. To let your coding agents call it,
+register its MCP server with them:
+
+<!-- readme-test: parse -->
+```bash
+pqc-anything setup
+```
+
+`setup` adds one MCP server entry, named `pqc-anything`, to each agent whose
+configuration directory exists: Claude Code (through `claude mcp add`),
+Codex, Cursor, Gemini CLI and OpenCode. Name agents to choose them, as in
+`pqc-anything setup cursor codex`. `--dry-run` shows each file and the
+change and writes nothing. `--remove` takes the entry out again. Every other
+setting in the file stays, and a changed file keeps its old copy as
+`<file>.pqc-anything.bak`. `setup` contacts no network.
+
+To see the change for Cursor before you make it:
+
+<!-- readme-test: run -->
+```bash
+pqc-anything setup cursor --dry-run
+```
+
+## Download a release
+
+No release is made yet. The owner of the repository makes the first release.
+Until then, install from source as the [quick start](#quick-start) says.
+
+After the first release, the
+[releases page](https://github.com/TANTIRA/pqc-anything/releases) has one
+archive for each of three platforms:
+
+| Target | Platform |
+|---|---|
+| `x86_64-unknown-linux-gnu` | Linux on x86-64, built on Ubuntu 22.04 |
+| `aarch64-apple-darwin` | macOS on Apple silicon |
+| `x86_64-pc-windows-msvc` | Windows on x86-64 |
+
+The archive is `pqc-anything-<version>-<target>.tar.gz`, or `.zip` for
+Windows. It holds the binary, `LICENSE`, `README.md` and `CHANGELOG.md`. One
+file, `SHA256SUMS`, lists the checksum of each archive. Download your archive
+and `SHA256SUMS` into one directory, and check the archive before you unpack
+it:
+
+- Linux: `sha256sum -c --ignore-missing SHA256SUMS`
+- macOS: `shasum -a 256 -c --ignore-missing SHA256SUMS`
+- Windows: `Get-FileHash <archive>` in PowerShell, and compare the hash
+  with the line for that archive in `SHA256SUMS`.
+
+Then unpack it and put the `pqc-anything` binary on your `PATH`. The
+release workflow also publishes the package to crates.io and npm. After the
+first release, `cargo install --locked pqc-anything` and
+`npm install -g pqc-anything` install it too, and `npx pqc-anything mcp`
+runs the MCP server with no install.
 
 ## Why
 
@@ -69,40 +258,6 @@ On the labelled corpus it finds 257 of the 258 uses that its rules cover (99.6%)
 One Rust binary, usable as a CLI, as an MCP server, and through an agent
 skill that teaches the loop.
 
-## Install
-
-With Node.js, install the binary, then register its MCP server with your
-coding agents:
-
-```bash
-npm install -g pqc-anything
-```
-
-```bash
-pqc-anything setup
-```
-
-`setup` adds one MCP server entry, named `pqc-anything`, to each agent whose
-configuration directory exists: Claude Code (through `claude mcp add`),
-Codex, Cursor, Gemini CLI and OpenCode. Name agents to choose them, as in
-`pqc-anything setup cursor codex`. `--dry-run` shows each file and the
-change and writes nothing. `--remove` takes the entry out again. Every other
-setting in the file stays, and a changed file keeps its old copy as
-`<file>.pqc-anything.bak`. `setup` contacts no network.
-
-With Rust, from crates.io:
-
-```bash
-cargo install pqc-anything
-```
-
-Without either, download the archive for your platform from the
-[GitHub releases](https://github.com/TANTIRA/pqc-anything/releases), check
-it against `SHA256SUMS` in the same release, and put the `pqc-anything`
-binary on your `PATH`. Then run `pqc-anything setup`.
-
-To run the MCP server with no install, use `npx pqc-anything mcp`.
-
 ## Install the agent skill
 
 The skill teaches an agent the migration flow and the rules it must keep.
@@ -112,23 +267,27 @@ tools.
 Any agent that the [skills CLI](https://www.skills.sh/docs/cli) supports
 (Claude Code, Codex, Cursor, GitHub Copilot, Gemini and others):
 
+<!-- readme-test: external -->
 ```bash
 npx skills add TANTIRA/pqc-anything
 ```
 
 Claude Code, as a plugin:
 
+<!-- readme-test: external -->
 ```bash
 claude plugin marketplace add TANTIRA/pqc-anything
 ```
 
+<!-- readme-test: external -->
 ```bash
 claude plugin install pqc-anything@pqc-anything
 ```
 
 The plugin also starts the MCP server as `pqc-anything mcp` in the project
 that Claude Code has open, so the tools work on that project. The plugin
-does not install the binary: install it first, as [Install](#install) says.
+does not install the binary: install it first, as the
+[quick start](#quick-start) says.
 With the plugin installed, `pqc-anything setup claude` adds a second
 server to Claude Code, so use one or the other.
 
@@ -300,6 +459,7 @@ An example on the sshd file of the test fixture
 `tests/fixtures/fix/sshd-kex`. The diff is on stdout, the last four lines
 are on stderr:
 
+<!-- readme-test: output fixture=fix/sshd-kex/before stderr -->
 ```console
 $ pqc-anything fix ef2450498563
 --- a/etc/ssh/sshd_config
@@ -482,8 +642,9 @@ the head commit of the pull request, so a new commit voids every earlier
 approval. A submitted review does not start a `pull_request_target` run. After
 the approval, re-run the `pqc-gate` job: the re-run reads the reviews again.
 
-A `handshake` or `command` witness runs code from the pull request inside
-this job. That code runs on the same machine as the gate. On a
+A witness runs code from the pull request inside this job: its script runs
+in a copy of the change, so the server, client, build or check that it
+starts is the change's own code. That code runs on the same machine as the gate. On a
 GitHub-hosted runner it can read the job's token (read access to the
 contents and pull requests of this repository) from the runner, and it can
 reach the network. It can also write to the Actions cache of `main`, which
@@ -563,6 +724,7 @@ negotiate. It does not read your code. Run it in the project directory.
 Type each endpoint as `host:port`. Write an IPv6 address in brackets, as
 `[v6]:port`, in quotes so that the shell does not read the brackets:
 
+<!-- readme-test: parse -->
 ```bash
 pqc-anything probe api.example.com:443 '[2001:db8::1]:8443'
 ```
@@ -606,6 +768,14 @@ command stops with exit code 3 and says where to list them.
 - `--config <file>` reads a `config.yaml` kept outside the directory, and
   `--as-of YYYY-MM-DD` sets the date for the expectations.
 
+For example, to probe the endpoints listed in `endpoints.txt`, eight at a
+time, with a limit of two seconds for each step:
+
+<!-- readme-test: parse -->
+```bash
+pqc-anything probe --targets endpoints.txt --jobs 8 --timeout 2000
+```
+
 ### What the output means
 
 A TLS endpoint gets a posture for each of two dimensions: `key_exchange`
@@ -624,12 +794,23 @@ post-quantum algorithms, one that offers only classical ones, and one that
 offers both. An SSH server only lists what it accepts, so an SSH reading
 is never `pq-preferred`.
 
-An example against a local test server that offers X25519MLKEM768 and
-X25519, listed in `config.yaml` with the CA of that server:
+An example against a test server on this machine that offers
+X25519MLKEM768 and X25519. It is listed in `.pqc-anything/config.yaml` with
+the CA of that server:
 
+```yaml
+assets:
+  - name: api-tls
+    endpoints:
+      - address: "127.0.0.1:8443"
+        ca: "ca.pem"
+        expect: { key_exchange: pq-preferred }
 ```
+
+<!-- readme-test: output server=tls config replace=port,time,date -->
+```console
 $ pqc-anything probe --expect
-probe as of 2026-12-03, policy nist
+probe as of 2026-12-04, policy nist
 
 127.0.0.1:8443  tls  key_exchange pq-preferred  signature classical  lowest TLSv1.3
   asset api-tls
@@ -643,7 +824,7 @@ probe as of 2026-12-03, policy nist
   note: versions below TLS 1.2 are not tested
   expectation key_exchange pq-preferred: met
   expectation signature classical: met
-  time 2026-12-03T21:12:20Z
+  time 2026-12-04T10:09:19Z
 ```
 
 ### Expectations and exit codes
@@ -675,6 +856,7 @@ any port, by their first bytes. It never connects to anything and writes a
 file only with `--cbom`. It uses the built-in algorithm list, so `--config` does not
 apply.
 
+<!-- readme-test: parse -->
 ```bash
 pqc-anything pcap capture.pcapng
 ```
@@ -696,7 +878,8 @@ handshakes, or connections whose first bytes are missing from the capture.
 
 An example with the capture in this repository:
 
-```
+<!-- readme-test: output copy=tests/fixtures/pcap/three-sessions.pcap -->
+```console
 $ pqc-anything pcap tests/fixtures/pcap/three-sessions.pcap
 pcap tests/fixtures/pcap/three-sessions.pcap: 3 sessions
 
@@ -747,6 +930,22 @@ The exit codes are:
   ends inside a packet, or reading it fails part of the way. The sessions
   read before the problem are still printed, followed by the error.
 
+## Exit codes
+
+Each command exits with one of these codes. A wrong option, and a bug the
+tool catches, are exit 3 for every command.
+
+| Command | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| `scan` | the scan ran | with `--check-targets`, a target date passed and its target is missed | - | error |
+| `probe` | every endpoint was read and, with `--expect`, every expectation is met | with `--expect`, an endpoint is below its expectation | - | an endpoint could not be read, or error |
+| `pcap` | the file was read to its end | - | - | the file could not be read to its end, or error |
+| `plan`, `check` | an answer | - | - | error, such as an unknown id |
+| `fix` | a fix was made, or there is nothing to fix | the judgment rejected the fix; nothing was written | - | error or refusal |
+| `gate` | allow | deny | ask | error: nothing was judged |
+| `setup` | every agent was set up | - | - | error |
+| `mcp` | the client closed the connection | - | - | error |
+
 ## Principles
 
 - **A ratchet, not a wall.** New legacy cryptography and regressions are
@@ -791,9 +990,16 @@ The exit codes are:
 - A posture is protected from the moment it is recorded, not before.
 - `pcap` reads only what is in the capture. It cannot read encrypted
   handshakes, such as TLS 1.3 certificates and QUIC.
-- A `handshake` or `command` witness runs code from the pull request inside
-  the gate's CI job. On a GitHub-hosted runner that code can read the job's
-  read-only token. Accept that, or run the witnesses somewhere else.
+- A witness runs code from the pull request inside the gate's CI job. On a
+  GitHub-hosted runner that code can read the job's read-only token. Accept
+  that, or run the witnesses somewhere else.
+- Witnesses do not run on Windows. There a `gate` with witnesses is an error
+  (E4) that says to run `gate` in a Linux CI job. `gate` without witnesses,
+  `check` and `plan` work on Windows. `fix --write` is not tested on Windows.
+- No release is made yet. After the first release, release archives exist
+  for Linux on x86-64, macOS on Apple silicon and Windows on x86-64 only. There
+  is no archive for macOS on Intel, for Linux on ARM, or for musl Linux.
+  Build from source on those, as the [quick start](#quick-start) says.
 - `pcap` reads a capture of one direction only badly when it has more than
   about 4 000 connections. It keeps up to 64 KiB for each open direction,
   and a direction that never answers stays open to the end of the file. Past
@@ -805,7 +1011,8 @@ The exit codes are:
 ## Security, changes and review
 
 - To report a vulnerability, follow [SECURITY.md](SECURITY.md).
-- [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
+- [CHANGELOG.md](CHANGELOG.md) lists the changes. Each release gets its
+  own part, starting with the first.
 - [docs/review/cheat-the-gate.md](docs/review/cheat-the-gate.md) is the brief
   for a reviewer who tries to cheat the gate.
 
