@@ -554,6 +554,10 @@ fn contributing_says_how_a_release_is_made() {
         "Re-run all jobs",
         "crates.io",
         "git checkout",
+        "first release",
+        "by hand",
+        "environment `release`",
+        "has not been run",
     ] {
         assert!(r.contains(fact), "Releases does not say {fact}");
     }

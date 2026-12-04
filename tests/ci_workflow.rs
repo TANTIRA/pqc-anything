@@ -903,6 +903,13 @@ fn release_needs_the_owners_tag() {
         );
         assert_eq!(w["jobs"][job]["permissions"]["contents"], "read");
     }
+    // The trusted publishers name the `release` environment; only the publishing jobs use it.
+    for (name, job) in w["jobs"].as_mapping().unwrap() {
+        let name = name.as_str().unwrap();
+        let publishes = name == "crates" || name == "npm";
+        assert_eq!(job["environment"] == "release", publishes, "{name}");
+        assert_eq!(job.get("environment").is_some(), publishes, "{name}");
+    }
     assert_eq!(keys(&w["jobs"]["release"]["permissions"]), ["contents"]);
     assert!(needs(&w["jobs"]["build"]).contains(&"check"));
     assert!(needs(&w["jobs"]["release"]).contains(&"build"));

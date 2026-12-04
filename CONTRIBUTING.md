@@ -234,6 +234,40 @@ on its registry, so running them again is safe.
 The crate on crates.io holds no `tests/` folder, so `cargo test` on a
 downloaded crate does not compile. Run the tests from a git checkout.
 
+The first release needs steps that the owner does, not a contributor.
+This path has not been run yet.
+
+The `crates` and `npm` jobs publish only through trusted publishing. They
+hold no registry token. A trusted publisher is set up for a crate or a
+package that already exists. So the first version of each one is published
+by hand, and the trusted publisher is added after that:
+
+1. crates.io needs the first release of a crate to be published by hand.
+   From a git checkout of the commit you will tag, run `cargo publish` with
+   a short-lived token. Then add a trusted publisher for the crate on
+   crates.io. When the tag runs, the `crates` job finds the version on
+   crates.io and skips it.
+2. npm gets six packages: `pqc-anything` and the five platform packages
+   that `scripts/npm-packages.mjs` makes. The sources disagree on whether
+   npm lets you set a trusted publisher for a package that does not exist
+   yet. Check the current npm documentation. The usual way is to publish
+   the first version of each of the six packages by hand, then add the
+   trusted publisher to each. The platform packages hold the release
+   binaries, so you make them from the archives of the GitHub release, as
+   the `npm` job in `.github/workflows/release.yml` does.
+3. Each trusted publisher names this repository, the workflow
+   `.github/workflows/release.yml` and the environment `release`. The `crates` and `npm`
+   jobs run in that environment. You can add required reviewers to the
+   `release` environment in the repository settings. Then each publish
+   waits for your approval.
+
+If you push the first tag before these steps, the GitHub release is made,
+and the `crates` and `npm` jobs fail. Running them again does not help. Do
+the steps, then either push a new tag with a new version, or publish that
+tag's version by hand from the tagged commit and its release archives.
+For npm this is the usual case: the first tag makes the archives, and the
+`npm` job fails until the six packages exist.
+
 ## License
 
 The project is licensed under [Apache-2.0](LICENSE). By sending a
