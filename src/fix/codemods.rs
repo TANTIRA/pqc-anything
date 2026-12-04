@@ -232,7 +232,7 @@ fn nginx_protocols(f: &Finding, text: &str, source: &str) -> Result<Option<Edit>
     let end = spans
         .last()
         .map(|s| s.end)
-        .ok_or("the directive has no word the codemod can read")?;
+        .ok_or("the directive has no word the codemod can read; edit it by hand")?;
     Ok(Some(Edit {
         at: end,
         insert: " TLSv1.3".to_string(),
@@ -349,7 +349,7 @@ fn go_curves(f: &Finding, text: &str, source: &str, cx: &Context) -> Result<Opti
     let open = field.span.start
         + text[field.span.clone()]
             .find('{')
-            .ok_or("the list has no braces the codemod can read")?
+            .ok_or("the list has no braces the codemod can read; edit it by hand")?
         + 1;
     let first = open + (text.len() - open - text[open..].trim_start().len());
     if text[first..].starts_with('/') {
@@ -404,7 +404,7 @@ fn node_ecdh_curve(
     if already_offers_pqc(f)? {
         return Ok(None);
     }
-    let lang = lang_of(&f.path).ok_or("not a JavaScript or TypeScript file")?;
+    let lang = lang_of(&f.path).ok_or("not a JavaScript or TypeScript file; edit it by hand")?;
     let facts = extract(lang, text.as_bytes());
     let mut lits = vec![];
     for u in facts

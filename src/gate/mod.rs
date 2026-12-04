@@ -175,7 +175,7 @@ fn default_base(repo: &Path, head: &str) -> Result<String, String> {
     let branch = tree::default_branch(repo).map_err(|e| format!("{e:#}"))?;
     tree::merge_base(repo, head, &branch).map_err(|e| {
         let tail = if shallow(repo) { SHALLOW } else { "" };
-        format!("no merge base with {branch}: {e:#}{tail}")
+        format!("no merge base with {branch}: {e:#}{tail}") // error-advice: inner
     })
 }
 
@@ -282,10 +282,12 @@ fn run_witnesses(
     };
     let prepared = std::fs::create_dir(&env.scratch)
         .and_then(|_| std::fs::create_dir(&env.home))
-        .map_err(|e| format!("cannot prepare the witness directories: {e}"))
+        .map_err(|e| {
+            format!("cannot prepare the witness directories: {e}; check that you can write the temporary directory")
+        })
         .and_then(|_| {
             change::export(repo, head, &env.tree)
-                .map_err(|e| format!("the head could not be exported: {e:#}"))
+                .map_err(|e| format!("the head could not be exported: {e:#}")) // error-advice: inner
         });
     if let Err(why) = prepared {
         return fail_all(&scrub(&why));
@@ -553,9 +555,10 @@ fn assemble(o: &Options, run: &Runner, witnesses_run_here: bool) -> Report {
         Err(e) => return e1("", "", format!("head: {e}")),
     };
     let base = match o.base.as_deref() {
-        Some(b) => change::resolve(repo, b).map_err(|e| format!("base: {e}")),
-        None => default_base(repo, &head).map_err(|e| format!("base: {e}")),
-    };
+        Some(b) => change::resolve(repo, b),
+        None => default_base(repo, &head),
+    }
+    .map_err(|e| format!("base: {e}")); // error-advice: inner
     let base = match base {
         Ok(b) => b,
         Err(e) => return e1("", &head, e),
@@ -599,6 +602,7 @@ fn assemble(o: &Options, run: &Runner, witnesses_run_here: bool) -> Report {
     // E3: both controls must load.
     let load = |t: &dyn Tree, side: &str| {
         load_checked_control(t, None).map_err(|e| {
+            // error-advice: inner
             reason(
                 Code::E3,
                 format!("the {side} control files are invalid: {e:#}"),
@@ -1006,8 +1010,9 @@ pub fn check_trees(
         let read = |t: &dyn Tree| match t.entries().iter().any(|e| e.path == path) {
             true => t.read(path).map_err(|e| {
                 anyhow::anyhow!(
-                    "cannot read {}: {e}; check that you can read the file",
-                    crate::report::text::escape(path)
+                    "cannot read {}: {}", // error-advice: inner
+                    crate::report::text::escape(path),
+                    crate::tree::read_error(&e)
                 )
             }),
             false => Ok(vec![]),

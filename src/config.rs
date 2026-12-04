@@ -413,10 +413,6 @@ const TOO_LARGE: &str = "larger than the 1 MiB size cap, so not read; make the f
 const NOT_A_LINK: &str =
     "a control file must be a regular file, not a link; replace the link with the file";
 
-fn cannot_read(e: &std::io::Error) -> String {
-    format!("{e}; check that you can read it")
-}
-
 fn bad_glob(e: &globset::Error) -> String {
     format!("{}; correct the pattern", escape(&e.to_string()))
 }
@@ -456,7 +452,7 @@ impl Src<'_> {
                 }
                 let bytes = t
                     .read(&path)
-                    .map_err(|e| err(&path, "(file)", cannot_read(&e)))?;
+                    .map_err(|e| err(&path, "(file)", crate::tree::read_error(&e)))?;
                 let text = String::from_utf8(bytes).map_err(|_| {
                     err(
                         &path,
@@ -476,7 +472,7 @@ impl Src<'_> {
                 let file = match std::fs::File::open(&path) {
                     Ok(f) => f,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                    Err(e) => return Err(err(&shown, "(file)", cannot_read(&e))),
+                    Err(e) => return Err(err(&shown, "(file)", crate::tree::read_error(&e))),
                 };
                 if file.metadata().is_ok_and(|m| m.len() > SIZE_CAP) {
                     return Err(err(&shown, "(file)", TOO_LARGE));
@@ -487,7 +483,7 @@ impl Src<'_> {
                     &mut std::io::Read::take(file, SIZE_CAP + 1),
                     &mut text,
                 )
-                .map_err(|e| err(&shown, "(file)", cannot_read(&e)))?;
+                .map_err(|e| err(&shown, "(file)", crate::tree::read_error(&e)))?;
                 Ok(Some((shown, text)))
             }
         }
@@ -510,7 +506,7 @@ impl Src<'_> {
                         let mut v = Vec::new();
                         for e in rd {
                             let name = e
-                                .map_err(|e| err(&shown, "(file)", cannot_read(&e)))?
+                                .map_err(|e| err(&shown, "(file)", crate::tree::read_error(&e)))?
                                 .file_name()
                                 .into_string()
                                 .map_err(|n| {
@@ -527,7 +523,7 @@ impl Src<'_> {
                         v
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                    Err(e) => return Err(err(&shown, "(file)", cannot_read(&e))),
+                    Err(e) => return Err(err(&shown, "(file)", crate::tree::read_error(&e))),
                 }
             }
         };
@@ -552,18 +548,19 @@ fn parse<T: serde::de::DeserializeOwned>(file: &str, text: &str) -> Result<T, Co
     serde_yaml_ng::from_str(text).map_err(|e| {
         let msg = e.to_string();
         let line = e.location().map(|l| l.line());
-        let advice = if msg.contains("unknown field `") {
-            "remove the key or correct its name"
+        let shown = escape(&msg);
+        let message = if msg.contains("unknown field `") {
+            format!("{shown}; remove the key or correct its name")
         } else if msg.contains("missing field `") {
-            "add the key"
+            format!("{shown}; add the key")
         } else {
-            "correct the YAML at that place"
+            format!("{shown}; correct the YAML at that place")
         };
         ConfigError {
             file: file.to_string(),
             field: field_of(&msg, text, line),
             line,
-            message: format!("{}; {advice}", escape(&msg)),
+            message,
         }
     })
 }

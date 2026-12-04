@@ -209,7 +209,7 @@ fn message(e: FileError) -> String {
             "capture cut off at byte {at}: the file is incomplete; take the capture again or use the part read"
         ),
         FileError::Malformed { at, what } => format!(
-            "malformed capture at byte {at}: {what}; the file is damaged, take the capture again"
+            "malformed capture at byte {at}: {what}; take the capture again, since the file is damaged"
         ),
         FileError::Io(e) => {
             format!("cannot read the capture: {e}; check that you can read the file")

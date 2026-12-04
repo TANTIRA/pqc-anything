@@ -11,8 +11,6 @@ use std::path::{Component, Path};
 use x509_parser::pem::Pem;
 use x509_parser::prelude::*;
 
-const CHECK_CERT: &str = "check the certificate the witness script writes";
-
 /// `issuer` is the issuer certificate (PEM or DER); `None` reads `cert` as self-signed.
 pub fn read_certificate(
     cert: &[u8],
@@ -34,11 +32,9 @@ fn check(
 ) -> Result<(), String> {
     let der = first_der(cert).map_err(|e| format!("the certificate {e}"))?;
     let (_, c) = parse_x509_certificate(&der)
-        .map_err(|_| format!("the certificate does not parse as X.509; {CHECK_CERT}"))?;
+        .map_err(|_| "the certificate does not parse as X.509".to_string())?;
     if c.signature_algorithm != c.tbs_certificate.signature {
-        return Err(format!(
-            "the certificate names two different signature algorithms; {CHECK_CERT}"
-        ));
+        return Err("the certificate names two different signature algorithms".to_string());
     }
     let oid = c.signature_algorithm.algorithm.to_id_string();
     let ont = &control.ontology;
@@ -59,7 +55,7 @@ fn check(
         "ML-DSA-87" => SignatureScheme::ML_DSA_87,
         _ => {
             return Err(format!(
-                "a {name} signature cannot be verified by this tool; {CHECK_CERT}"
+                "a {name} signature cannot be verified by this tool"
             ));
         }
     };
@@ -72,7 +68,7 @@ fn check(
     // An ML-DSA key carries the OID of its signature algorithm and no parameters.
     let key_alg = &i.public_key().algorithm;
     if key_alg.algorithm != c.signature_algorithm.algorithm || key_alg.parameters.is_some() {
-        return Err(format!("the issuer key is not {name}; {CHECK_CERT}"));
+        return Err(format!("the issuer key is not {name}"));
     }
     let algs = rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms;
     let verifier = algs
@@ -93,7 +89,7 @@ fn check(
 /// The first certificate: the first `CERTIFICATE` block of PEM, else the bytes as DER.
 fn first_der(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.is_empty() {
-        return Err(format!("file is empty; {CHECK_CERT}"));
+        return Err("file is empty".to_string());
     }
     if !bytes.windows(10).any(|w| w == b"-----BEGIN") {
         return Ok(bytes.to_vec());
@@ -139,7 +135,11 @@ pub(crate) fn absent(env: &Env, rel: &str) -> bool {
 /// writes. The same link check as `process::inside`: a link or a directory is never removed.
 pub(crate) fn clear_output(env: &Env, rel: &str) -> Result<(), String> {
     match super::process::inside(env, rel) {
-        Ok(path) => std::fs::remove_file(&path).map_err(|e| format!("cannot remove {rel}: {e}")),
+        Ok(path) => std::fs::remove_file(&path).map_err(|e| {
+            format!(
+                "cannot remove {rel}: {e}; check the permissions of its directory in the commit"
+            )
+        }),
         Err(_) if absent(env, rel) => Ok(()),
         Err(e) => Err(e),
     }

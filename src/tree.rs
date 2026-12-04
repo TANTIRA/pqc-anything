@@ -353,10 +353,11 @@ fn git_with_input(mut cmd: Command, input: &[u8]) -> Result<std::process::Output
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(no_git)?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| no_git("no pipe to its input"))?;
+    let mut stdin = child.stdin.take().ok_or_else(|| {
+        anyhow::anyhow!(
+            "git has no pipe to its input; this is a bug, report it as SECURITY.md says"
+        )
+    })?;
     let input = input.to_vec();
     // Written from a thread: git answers while it reads, and a full pipe would block both.
     let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &input));
@@ -629,6 +630,20 @@ pub fn default_branch(repo: &Path) -> Result<String> {
 }
 
 /// The commit id of the best common ancestor of `a` and `b`.
+/// A read error of a `Tree`, with what to do. A scan shows the bare text as a reason; config, fix
+/// and gate show it as an error.
+pub(crate) fn read_error(e: &std::io::Error) -> String {
+    let advice = match e.kind() {
+        ErrorKind::InvalidData => "make the file smaller than 1 MiB",
+        ErrorKind::InvalidInput => "make it a regular file with a UTF-8 name",
+        ErrorKind::PermissionDenied if e.raw_os_error().is_none() => {
+            "make it a regular file inside the directory"
+        }
+        _ => "check that you can read it",
+    };
+    format!("{e}; {advice}")
+}
+
 pub fn merge_base(repo: &Path, a: &str, b: &str) -> Result<String> {
     if a.starts_with('-') || b.starts_with('-') {
         bail!("invalid revision: it starts with `-`; name a branch, tag or commit");

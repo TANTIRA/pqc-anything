@@ -91,8 +91,9 @@ fn handshake(
         ));
     }
     let (host, port) = parse_target(address)?;
-    let ca_pem = std::fs::read(process::inside(env, ca)?)
-        .map_err(|e| format!("cannot read the ca {ca}: {e}"))?;
+    let ca_pem = std::fs::read(process::inside(env, ca)?).map_err(|e| {
+        format!("cannot read the ca {ca}: {e}; check that you can read the ca file in the commit")
+    })?;
     process::check_script(env, &w.start)?;
     let limit = Duration::from_secs(w.timeout_seconds.unwrap_or(DEFAULT_WITNESS_TIMEOUT));
     let _server = process::spawn(process::command(env, &w.start, &[]))?;
@@ -110,8 +111,13 @@ fn handshake(
     // Each handshake has probe's own step limit; `limit` bounds the start-up only.
     let step = Duration::from_millis(DEFAULT_TIMEOUT_MS);
     let r = probe_tls(&ep, control, step).map_err(|e| {
+        // error-advice: inner
         match e.strip_prefix("untrusted certificate: ") {
-            Some(detail) => format!("certificate not trusted by {ca}: {detail}"),
+            // probe's advice names --ca; a witness has its own `ca`.
+            Some(detail) => format!(
+                "certificate not trusted by {ca}: {}; make the test server use a certificate {ca} issued",
+                detail.split_once("; ").map_or(detail, |(d, _)| d)
+            ),
             None => format!("{address}: {e}"),
         }
     })?;
@@ -161,18 +167,23 @@ fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result
             .into_iter()
             .enumerate()
         {
-            let srv = server::start(dim.clone(), mode, control, min_category)
-                .map_err(|e| format!("{name}: the test server could not start: {e:#}"))?;
+            let srv = server::start(dim.clone(), mode, control, min_category).map_err(|e| {
+                format!("{name}: the test server could not start: {e:#}") // error-advice: inner
+            })?;
             let run_env = fresh_run(env, &run)?;
-            std::fs::write(&ca, &srv.ca_pem)
-                .map_err(|e| format!("cannot write {}: {e}", ca.display()))?;
+            std::fs::write(&ca, &srv.ca_pem).map_err(|e| {
+                format!(
+                    "cannot write {}: {e}; check that you can write the temporary directory",
+                    ca.display()
+                )
+            })?;
             let vars = [
                 ("PQC_ANYTHING_WITNESS_ADDRESS", srv.addr.to_string()),
                 ("PQC_ANYTHING_WITNESS_CA", ca.display().to_string()),
             ];
             let ended = process::run_to_end(process::command(&run_env, &w.start, &vars), limit);
             keep_only_ca(&run)?;
-            ended.map_err(|e| format!("{}: {e}", w.start))?;
+            ended.map_err(|e| format!("{}: {e}", w.start))?; // error-advice: inner
             seen[i] = match srv.first_completed() {
                 Some(c) => {
                     let n = if dim == Dimension::KeyExchange {
@@ -198,7 +209,7 @@ fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result
             hello[i] = srv.saw_hello();
         }
         let (p, n) = read_posture(seen[0], seen[1], seen[2])
-            .map_err(|_| format!("{name}: completed no handshake with the test server"))?;
+            .map_err(|_| format!("{name}: completed no handshake with the test server; check that the start script connects to PQC_ANYTHING_WITNESS_ADDRESS"))?;
         readings.insert(dim, p);
         // `read_posture` words a failed run as one below TLS; a run that got a ClientHello failed
         // inside TLS, so it gets its own note.
@@ -265,7 +276,7 @@ fn run_script(w: &Witness, env: &Env) -> Result<Option<i32>, String> {
     process::check_script(env, &w.start)?;
     let limit = Duration::from_secs(w.timeout_seconds.unwrap_or(DEFAULT_WITNESS_TIMEOUT));
     let status = process::run_to_end(process::command(env, &w.start, &[]), limit)
-        .map_err(|e| format!("{}: {e}", w.start))?;
+        .map_err(|e| format!("{}: {e}", w.start))?; // error-advice: inner
     match status.code() {
         Some(0) => Ok(None),
         Some(code) => Ok(Some(code)),

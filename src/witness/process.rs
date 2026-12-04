@@ -50,7 +50,7 @@ pub fn inside(env: &Env, rel: &str) -> Result<PathBuf, String> {
     };
     match crate::tree::first_non_dir(&env.tree, p, n, not_found).map_err(cannot)? {
         Some((at, t)) if t.is_symlink() => Err(format!(
-            "{rel}: {} is a symbolic link; a witness path must not go through one",
+            "{rel}: {} is a symbolic link; commit a regular file at that path, with no link on the way",
             at.display()
         )),
         Some((at, t)) if t.is_file() && at == p => Ok(env.tree.join(p)),
@@ -67,8 +67,9 @@ pub fn inside(env: &Env, rel: &str) -> Result<PathBuf, String> {
 /// The E4 causes that need no start: a missing file, no executable bit, CRLF line ends.
 pub fn check_script(env: &Env, start: &str) -> Result<(), String> {
     let path = inside(env, start)?;
-    let meta =
-        std::fs::symlink_metadata(&path).map_err(|e| format!("could not start {start}: {e}"))?;
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| {
+        format!("could not start {start}: {e}; check that the script is in the commit")
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -83,7 +84,7 @@ pub fn check_script(env: &Env, start: &str) -> Result<(), String> {
     let mut head = Vec::new();
     std::fs::File::open(&path)
         .and_then(|f| f.take(4096).read_to_end(&mut head))
-        .map_err(|e| format!("could not start {start}: {e}"))?;
+        .map_err(|e| format!("could not start {start}: {e}; check that you can read the script"))?;
     let first = head.split(|b| *b == b'\n').next().unwrap_or_default();
     if first.ends_with(b"\r") {
         return Err(format!(
@@ -106,7 +107,9 @@ pub fn spawn(mut cmd: Command) -> Result<Running, String> {
             child,
             reaped: false,
         })
-        .map_err(|e| format!("could not start {program}: {e}"))
+        .map_err(|e| {
+            format!("could not start {program}: {e}; check that its first line names an installed interpreter")
+        })
 }
 
 /// Runs `cmd` until it exits or `limit` passes; either way its whole group is killed.
@@ -129,7 +132,7 @@ pub fn run_to_end(cmd: Command, limit: Duration) -> Result<ExitStatus, String> {
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(format!("cannot wait for the script: {e}; run gate again")),
         }
     }
 }

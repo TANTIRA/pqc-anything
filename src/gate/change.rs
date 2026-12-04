@@ -56,13 +56,14 @@ pub fn resolve(repo: &Path, rev: &str) -> Result<String, String> {
         _ => {
             let shallow = git(repo, &["rev-parse", "--is-shallow-repository"])
                 .is_ok_and(|o| String::from_utf8_lossy(&o).trim() == "true");
-            let advice = if shallow {
-                "this clone is shallow: fetch the full history (fetch-depth: 0)"
-            } else {
-                "check the name with `git log --oneline`"
-            };
+            if shallow {
+                return Err(format!(
+                    "no commit {} in the repository; this clone is shallow: fetch the full history (fetch-depth: 0)",
+                    escaped(rev)
+                ));
+            }
             Err(format!(
-                "no commit {} in the repository; {advice}",
+                "no commit {} in the repository; check the name with `git log --oneline`",
                 escaped(rev)
             ))
         }
@@ -327,7 +328,7 @@ fn make_link(_: &[u8], _: &Path) -> Result<()> {
 
 fn collision(rel: &Path, other: &Path) -> anyhow::Error {
     anyhow::anyhow!(
-        "{} collides with {} on this filesystem; the commit cannot be exported here",
+        "{} collides with {} on this filesystem; run gate on a case-sensitive filesystem, such as in a Linux CI job",
         escaped(&rel.to_string_lossy()),
         escaped(&other.to_string_lossy())
     )

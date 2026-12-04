@@ -346,5 +346,5 @@ pub fn write_checked(root: &Path, path: &str, before: &[u8], after: &[u8]) -> an
 }
 
 fn cannot_read(p: &str, e: &std::io::Error) -> anyhow::Error {
-    anyhow!("cannot read {p}: {e}; check that you can read it")
+    anyhow!("cannot read {p}: {}", crate::tree::read_error(e)) // error-advice: inner
 }

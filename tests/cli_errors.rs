@@ -132,6 +132,17 @@ fn every_command_says_what_was_wrong_and_what_to_do() {
         Out::Stderr,
     ));
     failing.extend(check("probe, no endpoint", e, &["probe"], Out::Stderr));
+    // A port just freed on loopback: nothing listens there.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .unwrap()
+        .to_string();
+    failing.extend(check(
+        "probe --ssh, closed port",
+        e,
+        &["probe", "--ssh", &closed],
+        Out::StdoutLine("error: "),
+    ));
     failing.extend(check(
         "pcap, missing file",
         e,

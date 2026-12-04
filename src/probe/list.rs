@@ -10,7 +10,9 @@ use std::path::Path;
 
 /// "host:port" or "[v6]:port" => (host, port). Refuses ranges, CIDR blocks, wildcards.
 pub fn parse_target(text: &str) -> Result<(String, u16), String> {
-    let bad = |why: &str| Err(format!("{text:?} is not an endpoint; {why}"));
+    let bad = |why: &str| {
+        Err(format!("{text:?} is not an endpoint; {why}")) // error-advice: inner
+    };
     // ASCII only: international names are written in punycode, and this keeps
     // direction marks and look-alike characters out of the list.
     if text.chars().any(|c| !c.is_ascii_graphic()) {
@@ -88,7 +90,7 @@ pub fn read_targets(file: &Path) -> Result<Vec<String>, String> {
         if line.is_empty() {
             continue;
         }
-        parse_target(line).map_err(|e| format!("line {}: {e}", i + 1))?;
+        parse_target(line).map_err(|e| format!("line {}: {e}", i + 1))?; // error-advice: inner
         out.push(line.to_string());
     }
     Ok(out)

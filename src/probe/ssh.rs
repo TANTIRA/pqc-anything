@@ -195,14 +195,24 @@ pub fn probe_ssh(
     timeout: Duration,
 ) -> Result<SshReading, String> {
     let deadline = Instant::now() + timeout;
-    let sock = connect(ep, deadline, timeout).map_err(io_text)?;
+    let sock = connect(ep, deadline, timeout).map_err(|e| {
+        format!(
+            "cannot connect: {}; check the host, the port and the network",
+            io_text(e)
+        )
+    })?;
     let mut s = BufReader::new(Timed {
         sock,
         deadline,
         read: 0,
     });
     let hello = format!("SSH-2.0-pqc-anything_{}\r\n", env!("CARGO_PKG_VERSION"));
-    s.get_mut().write_all(hello.as_bytes()).map_err(io_text)?;
+    s.get_mut().write_all(hello.as_bytes()).map_err(|e| {
+        format!(
+            "cannot send the identification: {}; check that the endpoint serves SSH on this port",
+            io_text(e)
+        )
+    })?;
     // The readers' texts are reasons that `pcap` shows too; here they are the endpoint's error.
     let not_ssh = |e: String| format!("{e}; check that the endpoint serves SSH on this port");
     let identification = read_identification(&mut s).map_err(not_ssh)?;

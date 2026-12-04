@@ -514,7 +514,10 @@ fn export_never_writes_through_a_link_it_wrote() {
     if folds_case(into.path()) {
         let err = res.unwrap_err().to_string();
         assert!(err.contains("collides with"), "{err}");
-        assert!(err.contains("the commit cannot be exported here"), "{err}");
+        assert!(
+            err.contains("run gate on a case-sensitive filesystem"),
+            "{err}"
+        );
     } else {
         res.unwrap();
         assert_eq!(

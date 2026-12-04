@@ -302,7 +302,7 @@ fn check_target_file(file: &Path, flag: &str) -> anyhow::Result<std::path::PathB
     if has_other_links(file) {
         bail!(
             "{flag} {}: has other hard links; write to a new file",
-            file.display()
+            shown_path(file)
         );
     }
     Ok(parent.join(name))
