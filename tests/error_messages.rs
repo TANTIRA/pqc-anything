@@ -254,10 +254,11 @@ fn without_tests(src: &str) -> String {
     .unwrap()
 }
 
-/// The message literals inside the call that opens at `at` (just after its `(`): each as
-/// `(byte offset, source text)`. A literal without a space is a name, not a message, and a
-/// literal passed to a string method is data.
-fn messages(src: &str, at: usize) -> Vec<(usize, &str)> {
+/// The message literals inside the call that opens at `at` (just after its `(`), or with `closure`,
+/// inside the closure that starts at `at` and ends at its `;`: each as `(byte offset, source
+/// text)`. A literal without a space is a name, not a message, and a literal passed to a string
+/// method is data.
+fn messages(src: &str, at: usize, closure: bool) -> Vec<(usize, &str)> {
     let b = src.as_bytes();
     let mut depth = 1;
     let mut i = at;
@@ -286,10 +287,39 @@ fn messages(src: &str, at: usize) -> Vec<(usize, &str)> {
                     break;
                 }
             }
+            b';' if closure && depth == 1 => break,
             _ => {}
         }
         i += 1;
     }
+    out
+}
+
+/// The calls to check in `src`: each as `(start, where its text begins, closure)`. A closure
+/// passed by name, as in `.map_err(cannot)`, is checked where the nearest `let cannot = |..|` before it defines it.
+fn calls(src: &str) -> Vec<(usize, usize, bool)> {
+    let mut out = Vec::new();
+    for construct in CONSTRUCTS {
+        for (start, _) in src.match_indices(construct) {
+            let open = start + construct.len() - usize::from(construct.ends_with('"'));
+            out.push((start, open, false));
+        }
+    }
+    for (at, _) in src.match_indices(".map_err(") {
+        let rest = &src[at + ".map_err(".len()..];
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let let_at = (!name.is_empty() && rest[name.len()..].starts_with(')'))
+            .then(|| src[..at].rfind(&format!("let {name} = |")))
+            .flatten();
+        if let Some(start) = let_at {
+            out.push((start, start + format!("let {name} = ").len(), true));
+        }
+    }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -345,25 +375,22 @@ fn every_error_text_says_what_to_do() {
         let src = without_tests(&raw);
         let lines: Vec<&str> = raw.lines().collect();
         let line_of = |offset: usize| src[..offset].matches('\n').count();
-        for construct in CONSTRUCTS {
-            for (start, _) in src.match_indices(construct) {
-                let line = line_of(start);
-                let open = start + construct.len() - usize::from(construct.ends_with('"'));
-                for (lit_at, literal) in messages(&src, open) {
-                    let lit_line = line_of(lit_at);
-                    if (line..=lit_line).any(|l| lines[l].trim_end().ends_with(MARKER)) {
-                        continue;
-                    }
-                    let named = REASONS
-                        .iter()
-                        .any(|(f, l)| *f == rel && l.contains(&literal));
-                    if named {
-                        reasons_seen.push((rel.clone(), literal.to_string()));
-                        continue;
-                    }
-                    if !has_advice(literal, &src) {
-                        failing.push(format!("{rel}:{}: {literal}", lit_line + 1));
-                    }
+        for (start, open, closure) in calls(&src) {
+            let line = line_of(start);
+            for (lit_at, literal) in messages(&src, open, closure) {
+                let lit_line = line_of(lit_at);
+                if (line..=lit_line).any(|l| lines[l].trim_end().ends_with(MARKER)) {
+                    continue;
+                }
+                let named = REASONS
+                    .iter()
+                    .any(|(f, l)| *f == rel && l.contains(&literal));
+                if named {
+                    reasons_seen.push((rel.clone(), literal.to_string()));
+                    continue;
+                }
+                if !has_advice(literal, &src) {
+                    failing.push(format!("{rel}:{}: {literal}", lit_line + 1));
                 }
             }
         }
@@ -394,17 +421,30 @@ fn the_scan_reads_messages_and_advice() {
         .iter()
         .map(|c| {
             let at = src.find(c).unwrap() + c.len();
-            messages(src, at).iter().all(|(_, m)| has_advice(m, src))
+            messages(src, at, false)
+                .iter()
+                .all(|(_, m)| has_advice(m, src))
         })
         .collect();
     assert_eq!(got, [false, false, true]);
-    assert!(messages("bail!(NOT_ON_WINDOWS)", 6).is_empty());
-    assert!(messages(r#"map_err(|e| err(f, "(file)", why))"#, 8).is_empty());
-    assert!(messages(r#"map_err(|e| if m.contains("a b") { x } else { y })"#, 8).is_empty());
+    assert!(messages("bail!(NOT_ON_WINDOWS)", 6, false).is_empty());
+    assert!(messages(r#"map_err(|e| err(f, "(file)", why))"#, 8, false).is_empty());
+    assert!(
+        messages(
+            r#"map_err(|e| if m.contains("a b") { x } else { y })"#,
+            8,
+            false
+        )
+        .is_empty()
+    );
     assert_eq!(
-        messages(r#"ok_or("no word here")?"#, 6)[0].1,
+        messages(r#"ok_or("no word here")?"#, 6, false)[0].1,
         "no word here"
     );
+    let named = "let cannot = |e| format!(\"no {e}\");\nx.map_err(cannot)?;";
+    let (start, open, closure) = calls(named)[0];
+    assert_eq!((start, closure), (0, true));
+    assert_eq!(messages(named, open, true)[0].1, "no {e}");
     let n = "const N: &str = \"is gone; check the path\";";
     assert!(has_advice("the dir {N}", n));
     assert!(!has_advice("x; the commit cannot be exported here", n));

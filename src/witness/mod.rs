@@ -229,7 +229,12 @@ fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result
 
 /// Empties `run` and makes a new `home` and `tmp` in it for one client run.
 fn fresh_run(env: &Env, run: &Path) -> Result<Env, String> {
-    let cannot = |e: std::io::Error| format!("cannot prepare {}: {e}", run.display());
+    let cannot = |e: std::io::Error| {
+        format!(
+            "cannot prepare {}: {e}; check that you can write the temporary directory",
+            run.display()
+        )
+    };
     match std::fs::remove_dir_all(run) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(cannot(e)),
         _ => {}
@@ -246,7 +251,12 @@ fn fresh_run(env: &Env, run: &Path) -> Result<Env, String> {
 
 /// Removes everything in `run` but `ca.pem`: the run's home, its scratch and anything else.
 fn keep_only_ca(run: &Path) -> Result<(), String> {
-    let cannot = |e: std::io::Error| format!("cannot clean {}: {e}", run.display());
+    let cannot = |e: std::io::Error| {
+        format!(
+            "cannot clean {}: {e}; check that the witness script leaves its run directory writable",
+            run.display()
+        )
+    };
     // The script can replace `run` itself; never read or empty a directory through a link.
     if !std::fs::symlink_metadata(run).map_err(cannot)?.is_dir() {
         std::fs::remove_file(run).map_err(cannot)?;

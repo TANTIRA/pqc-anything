@@ -288,7 +288,7 @@ impl Tree for OnDemand {
         file.take(SIZE_CAP + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > SIZE_CAP {
             return Err(Error::new(
-                ErrorKind::InvalidData,
+                ErrorKind::FileTooLarge,
                 "larger than the 1 MiB size cap: not read",
             ));
         }
@@ -629,12 +629,12 @@ pub fn default_branch(repo: &Path) -> Result<String> {
     )
 }
 
-/// The commit id of the best common ancestor of `a` and `b`.
 /// A read error of a `Tree`, with what to do. A scan shows the bare text as a reason; config, fix
 /// and gate show it as an error.
 pub(crate) fn read_error(e: &std::io::Error) -> String {
     let advice = match e.kind() {
-        ErrorKind::InvalidData => "make the file smaller than 1 MiB",
+        ErrorKind::FileTooLarge => "make the file smaller than 1 MiB",
+        ErrorKind::InvalidData => "save it as UTF-8 text",
         ErrorKind::InvalidInput => "make it a regular file with a UTF-8 name",
         ErrorKind::PermissionDenied if e.raw_os_error().is_none() => {
             "make it a regular file inside the directory"
@@ -644,6 +644,7 @@ pub(crate) fn read_error(e: &std::io::Error) -> String {
     format!("{e}; {advice}")
 }
 
+/// The commit id of the best common ancestor of `a` and `b`.
 pub fn merge_base(repo: &Path, a: &str, b: &str) -> Result<String> {
     if a.starts_with('-') || b.starts_with('-') {
         bail!("invalid revision: it starts with `-`; name a branch, tag or commit");
@@ -820,6 +821,20 @@ pub fn open_commit(repo: &Path, rev: &str) -> Result<Box<dyn Tree>> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_read_error_gets_advice_for_its_cause() {
+        let mut text = String::new();
+        let not_utf8 = std::io::Read::read_to_string(&mut &b"\xff\xfe"[..], &mut text).unwrap_err();
+        assert!(read_error(&not_utf8).ends_with("; save it as UTF-8 text"));
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("big"), vec![b'a'; SIZE_CAP as usize + 1]).unwrap();
+        let big = open_on_demand(dir.path()).unwrap().read("big").unwrap_err();
+        assert!(
+            read_error(&big).ends_with("; make the file smaller than 1 MiB"),
+            "{big}"
+        );
+    }
 
     fn git_in(dir: &Path, args: &[&str]) {
         let out = Command::new("git")
