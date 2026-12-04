@@ -1004,6 +1004,13 @@ tool catches, are exit 3 for every command.
 - Witnesses do not run on Windows. There a `gate` with witnesses is an error
   (E4) that says to run `gate` in a Linux CI job. `gate` without witnesses,
   `check` and `plan` work on Windows. `fix --write` is not tested on Windows.
+- An nginx `ssl_conf_command` line with `MaxProtocol`, `MinProtocol` or
+  `Protocol` gives no finding. A change that caps TLS below 1.3 this way
+  passes a gate that only scans. An asset with a witness is covered.
+- The tool opens a `--cbom`, `--sarif` or `fix --out` file once and does not
+  follow a link at its name. It does not guard against a change to the
+  directories above that file while it runs. Do not write a report into a
+  directory that other users can change, or below one.
 - No release is made yet. After the first release, there will be no archive
   for musl Linux or for Windows on ARM. Build from source on those, as the
   [quick start](#quick-start) says.

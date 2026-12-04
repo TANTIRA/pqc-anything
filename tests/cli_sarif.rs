@@ -258,6 +258,80 @@ fn cbom_and_sarif_to_the_same_file_is_refused() {
     assert!(!file.exists());
 }
 
+/// F8: two flags that name one file by a different case, where the file system folds case.
+#[test]
+fn cbom_and_sarif_that_differ_only_in_case_are_refused_where_case_folds() {
+    let t = fixture();
+    let out_dir = tempfile::tempdir().unwrap();
+    std::fs::write(out_dir.path().join("probe.tmp"), b"").unwrap();
+    if !out_dir.path().join("PROBE.TMP").exists() {
+        eprintln!("note: this file system is case-sensitive; the case test is skipped");
+        return;
+    }
+    let (lower, upper) = (
+        out_dir.path().join("out.json"),
+        out_dir.path().join("OUT.json"),
+    );
+    let args = [
+        "--cbom",
+        lower.to_str().unwrap(),
+        "--sarif",
+        upper.to_str().unwrap(),
+    ];
+    let out = scan(t.path(), &args);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("same file"));
+    assert!(!lower.exists());
+    // An existing file is kept as it was.
+    std::fs::write(&lower, b"keep").unwrap();
+    let out = scan(t.path(), &args);
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(std::fs::read(&lower).unwrap(), b"keep");
+}
+
+/// A FIFO as the output: refused at once, never a write that waits for a reader.
+#[cfg(unix)]
+#[test]
+fn a_fifo_as_the_output_is_refused_without_waiting() {
+    let t = fixture();
+    let out_dir = tempfile::tempdir().unwrap();
+    let fifo = out_dir.path().join("out.sarif");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pqc-anything"))
+        .arg("scan")
+        .arg(t.path())
+        .args(["--sarif", fifo.to_str().unwrap()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(20) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("scan waited on the FIFO");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
+    assert_eq!(status.code(), Some(3), "{err}");
+    assert!(
+        err.contains("--sarif") && err.contains("not a regular file"),
+        "{err}"
+    );
+}
+
 #[test]
 fn schema_rejects_line_zero_and_a_log_without_runs() {
     let t = tempfile::tempdir().unwrap();

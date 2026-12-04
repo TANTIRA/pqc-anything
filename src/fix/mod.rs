@@ -237,14 +237,9 @@ pub fn fix_with(
     }
     report.patch = diff::unified(&f.path, text, &after);
     match (target, out) {
-        (Target::File(_), Some(out)) => {
-            std::fs::write(&out, &report.patch).map_err(|e| {
-                anyhow!(
-                    "cannot write {}: {e}; check that you can write there",
-                    shown_path(&out)
-                )
-            })?;
-            report.written = Some(out.display().to_string());
+        (Target::File(file), Some(out)) => {
+            out.write(report.patch.as_bytes())?;
+            report.written = Some(file.display().to_string());
         }
         (Target::WorkingTree, _) => {
             write_checked(root, &f.path, &before, after.as_bytes())?;
