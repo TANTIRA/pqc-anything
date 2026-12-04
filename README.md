@@ -190,8 +190,8 @@ archive for each of these platforms:
 
 | Target | Platform |
 |---|---|
-| `x86_64-unknown-linux-gnu` | Linux on x86-64, built on Ubuntu 22.04 |
-| `aarch64-unknown-linux-gnu` | Linux on ARM64, built on Ubuntu 22.04 |
+| `x86_64-unknown-linux-gnu` | Linux on x86-64, built on Ubuntu 22.04, needs glibc 2.35 or newer |
+| `aarch64-unknown-linux-gnu` | Linux on ARM64, built on Ubuntu 22.04, needs glibc 2.35 or newer |
 | `aarch64-apple-darwin` | macOS on Apple silicon |
 | `x86_64-apple-darwin` | macOS on Intel |
 | `x86_64-pc-windows-msvc` | Windows on x86-64 |

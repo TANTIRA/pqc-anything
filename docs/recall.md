@@ -37,7 +37,9 @@ tool covers that use. Run `pqc-anything scan --list-rules` to see the rules. A t
 signature, such as a parameter of type `rsa.PublicKey`, is labelled too, because the rules cover
 references as well as calls.
 
-Every finding that a rule reports from a library name on the line is labelled. Some lines name two
+Every finding that a rule reports from a library name on the line is labelled, with one exception:
+the Rust `use` line in `rust/pq_exchange.rs` (line 4), listed under "Unlabelled findings" below.
+Some lines name two
 library items, such as `ring`'s `UnparsedPublicKey` and its `RSA_PKCS1_2048_8192_SHA256`
 parameters, so two rules report the line and both are labelled. A finding of the text screen (an
 algorithm name in a string, such as `'RS256'`) is labelled only when no rule reports that use: a
