@@ -135,9 +135,8 @@ Use the label `codemod`.
 Codemods live in `src/fix/codemods.rs`. A codemod edits a setting, not a
 source call: it acts only on a capability finding, such as the TLS groups
 of an nginx server or the key exchange list of `sshd_config`. It is a pure
-function: it
-takes the finding, the file text, the scan result and the policy's minimum
-category, and gives one insertion. It removes nothing, so the classical
+function: it takes the finding, the file text, the scan result and the
+policy's minimum category, and gives one insertion. It removes nothing, so the classical
 entry stays beside the new one. When it can't edit the file safely it
 refuses and says why. Add a variant to `Codemod`, choose it in
 `codemod_for`, write its case in `edit`, and add a `warning` if the edit
