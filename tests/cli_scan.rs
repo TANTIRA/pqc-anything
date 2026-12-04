@@ -896,3 +896,58 @@ fn json_bytes_are_the_same_on_every_platform() {
     assert!(paths.len() >= 10, "{paths:?}");
     assert!(paths.iter().all(|p| !p.contains('\\')), "{paths:?}");
 }
+
+/// No report holds key bytes or a secret written in the source: a finding names the algorithm
+/// and the place, never the content.
+#[test]
+fn no_report_holds_key_bytes_or_a_secret_literal() {
+    let t = tempfile::tempdir().unwrap();
+    let pair = rcgen::generate_simple_self_signed(vec!["t.example".to_string()]).unwrap();
+    let key = pair.signing_key.serialize_pem();
+    let body: String = key.lines().filter(|l| !l.starts_with("-----")).collect();
+    let secret = "SUPERSECRETVALUE123";
+    write(t.path(), "tls/server.key", &key);
+    write(t.path(), "tls/server.crt", &pair.cert.pem());
+    write(
+        t.path(),
+        "a.go",
+        &format!(
+            "package a\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n\t\"crypto/sha256\"\n)\n\n\
+             func F() {{ hmac.New(sha256.New, []byte(\"{secret}\")); rsa.GenerateKey(rand.Reader, 2048) }}\n\n\
+             const pem = `{key}`\n"
+        ),
+    );
+    write(
+        t.path(),
+        "nginx.conf",
+        "server {\n    listen 443 ssl;\n    ssl_certificate_key tls/server.key;\n    ssl_ecdh_curve X25519:prime256v1;\n}\n",
+    );
+    let out_dir = tempfile::tempdir().unwrap();
+    let (sarif, cbom) = (
+        out_dir.path().join("o.sarif"),
+        out_dir.path().join("o.cbom"),
+    );
+    let text = run(t.path(), &["--as-of", "2026-12-03"]);
+    let json = run(t.path(), &["--as-of", "2026-12-03", "--json"]);
+    run(
+        t.path(),
+        &["--as-of", "2026-12-03", "--sarif", sarif.to_str().unwrap()],
+    );
+    run(
+        t.path(),
+        &["--as-of", "2026-12-03", "--cbom", cbom.to_str().unwrap()],
+    );
+    let reports = [
+        String::from_utf8(text.stdout).unwrap(),
+        String::from_utf8(json.stdout).unwrap(),
+        std::fs::read_to_string(&sarif).unwrap(),
+        std::fs::read_to_string(&cbom).unwrap(),
+    ];
+    assert!(reports[1].contains("rsa.GenerateKey"), "{}", reports[1]);
+    for r in &reports {
+        assert!(!r.contains(secret), "{r}");
+        for chunk in body.as_bytes().chunks(24) {
+            assert!(!r.contains(std::str::from_utf8(chunk).unwrap()), "{r}");
+        }
+    }
+}
