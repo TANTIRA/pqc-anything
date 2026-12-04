@@ -362,3 +362,47 @@ fn check_writes_nothing_in_the_tree_or_in_git() {
         .collect();
     assert!(changed.is_empty(), "check wrote: {changed:?}");
 }
+
+#[test]
+fn check_and_gate_give_the_same_answer_from_a_subdirectory() {
+    let (r, base) = base_repo();
+    r.write("sub/main.go", GO_RSA);
+    r.commit("rsa");
+    let id = finding_id(&r, "sub/main.go");
+    let sub = r.dir.path().join("sub");
+    let run = |dir: &std::path::Path, args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_pqc-anything"))
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    };
+    let (a, b) = (
+        run(r.dir.path(), &["check", &id]),
+        run(&sub, &["check", &id]),
+    );
+    assert_eq!((code(&a), out(&a)), (code(&b), out(&b)), "{}", err(&b));
+    assert!(out(&b).starts_with(&format!("check: unchanged  {id}")));
+    let args = ["gate", "--base", &base, "--as-of", "2026-12-04"];
+    let (a, b) = (run(r.dir.path(), &args), run(&sub, &args));
+    assert_eq!(code(&a), 1);
+    assert_eq!((code(&a), out(&a)), (code(&b), out(&b)), "{}", err(&b));
+}
+
+#[test]
+fn outside_a_repository_gate_and_check_are_exit_3() {
+    let d = tempfile::tempdir().unwrap();
+    for args in [&["gate"][..], &["check", "x"][..]] {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_pqc-anything"))
+            .args(args)
+            .current_dir(d.path())
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), 3);
+        assert!(
+            err(&o).contains("not inside a git work tree"),
+            "{}",
+            err(&o)
+        );
+    }
+}

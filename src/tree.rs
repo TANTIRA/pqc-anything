@@ -515,6 +515,24 @@ fn resolve_lexical(link_path: &str, target: &str) -> Option<String> {
     }
 }
 
+/// The top of the work tree that holds `dir`. `gate` and `check` work from it, so that a path
+/// means the same in every scan and every `git diff`, wherever the command runs.
+pub fn repo_root(dir: &Path) -> Result<PathBuf> {
+    let out = git(dir, &["rev-parse", "--show-toplevel"]).map_err(|_| {
+        anyhow::anyhow!(
+            "{} is not inside a git work tree; run this command in the repository",
+            dir.display()
+        )
+    })?;
+    let root = String::from_utf8_lossy(&out)
+        .trim_end_matches('\n')
+        .to_string();
+    if root.is_empty() {
+        bail!("{} is not inside a git work tree", dir.display());
+    }
+    Ok(PathBuf::from(root))
+}
+
 /// The target of refs/remotes/origin/HEAD; else "main"; else "master", if that ref exists.
 pub fn default_branch(repo: &Path) -> Result<String> {
     if let Ok(out) = git(

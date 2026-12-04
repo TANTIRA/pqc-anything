@@ -230,7 +230,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             bail!("--approved-by {}: expected NAME@COMMIT", text::escape(bad));
         }
         let o = pqc_anything::gate::Options {
-            repo: PathBuf::from("."),
+            repo: pqc_anything::tree::repo_root(Path::new("."))?,
             base,
             head,
             as_of: as_of_or_today(as_of)?,
@@ -247,7 +247,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::from(r.exit));
     }
     if let Cmd::Check { id, json: as_json } = &cli.command {
-        let c = pqc_anything::gate::check(Path::new("."), id, &today())?;
+        let c = pqc_anything::gate::check(
+            &pqc_anything::tree::repo_root(Path::new("."))?,
+            id,
+            &today(),
+        )?;
         let out = if *as_json {
             json::render_check_json(&c)
         } else {

@@ -465,7 +465,7 @@ pub fn render_gate(r: &crate::gate::Report) -> String {
                         "    {}  read {} expected {}",
                         word(dim),
                         word(got),
-                        want.map_or("classical".to_string(), word)
+                        want.map_or_else(String::new, word)
                     ));
                 }
                 witnesses.extend(notes.iter().map(|n| format!("    note {}", escape(n))));

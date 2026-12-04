@@ -60,7 +60,5 @@ pub fn render_check_json(c: &crate::gate::CheckReport) -> String {
 }
 
 fn pretty<T: Serialize>(x: &T) -> String {
-    let text = serde_json::to_string_pretty(x)
-        .unwrap_or_else(|e| format!("{{\"error\": \"the report could not be written: {e}\"}}"));
-    text + "\n"
+    serde_json::to_string_pretty(x).expect("a report serializes") + "\n"
 }
