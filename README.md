@@ -162,7 +162,7 @@ The answer says who may make the change (`eligibility`):
 - `no-change`: the finding is already post-quantum.
 
 It also lists the steps, the libraries to use, the files not to touch, what
-blocks the work, and the expectation to raise. `plan` reads only. With
+blocks the work, and the expectation to raise. `plan` writes nothing. With
 `--probe`, and only for key exchange in an asset that is not persisted, it
 contacts the endpoints that `config.yaml` lists for that asset.
 

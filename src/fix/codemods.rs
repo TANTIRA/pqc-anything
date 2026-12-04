@@ -221,11 +221,10 @@ fn nginx_groups(
 
 fn nginx_protocols(f: &Finding, text: &str, source: &str) -> Result<Option<Edit>, String> {
     let (_, Directive { spans, .. }) = nginx_place(f, text, source)?;
-    #[expect(
-        clippy::expect_used,
-        reason = "`nginx_place` returns a directive that matched a finding's name, so it has a word"
-    )]
-    let end = spans.last().expect("a directive has a name").end;
+    let end = spans
+        .last()
+        .map(|s| s.end)
+        .ok_or("the directive has no word the codemod can read")?;
     Ok(Some(Edit {
         at: end,
         insert: " TLSv1.3".to_string(),

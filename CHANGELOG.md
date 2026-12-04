@@ -10,8 +10,10 @@ released yet.
 
 - `scan` lists the cryptography in a git working tree, at a commit, or in any
   directory. It ranks the findings by urgency and lists what it did not
-  assess. It reads Go, Python, JavaScript, TypeScript and Rust source, web
-  server and SSH configuration, certificates, and dependency files.
+  assess. It reads Go, Python, JavaScript, TypeScript, Rust, Java, C, C++ and
+  C# source, plus configuration, certificates and manifests.
+- `scan` reads Kubernetes Ingress, cert-manager and Terraform files.
+- `scan --list-rules` prints every rule that the scan applies.
 - `scan --check-targets` exits with code 1 when a target date has passed and
   its target is missed.
 - `probe` connects to TLS or SSH endpoints and reports the key exchange and
@@ -29,14 +31,13 @@ released yet.
   are four kinds: `handshake`, `client`, `file` and `command`.
 - `check ID` shows the state of one finding in the working tree against the
   merge base. It runs no witness, so its answer is partial.
-- `plan ID` says whether an agent should change one finding, and how. It reads
-  only.
+- `plan ID` says whether an agent should change one finding, and how. It
+  writes nothing.
 - `fix ID` applies one additive codemod to one finding. It prints a patch by
   default, and `--write` edits the file. There are five codemods: `nginx-groups`,
   `nginx-protocols`, `sshd-kex`, `go-curve-preferences` and `node-ecdh-curve`.
-- `mcp` serves the `scan` and `probe` tools to an agent over MCP.
-- The MCP tools `plan`, `check`, `gate` and `fix`. The `fix` tool returns the
-  patch and never writes.
+- `mcp` serves the tools `scan`, `probe`, `plan`, `check`, `gate` and `fix` to
+  an agent over MCP. The `fix` tool returns the patch and never writes.
 - An agent skill that teaches the migration flow.
 
 ### Fixed
@@ -44,4 +45,5 @@ released yet.
 - A bug that the tool did not expect no longer prints a Rust backtrace. It
   prints one `error: internal error: ...` line that says how to report it, and
   exits with code 3.
+- Paths in error messages use `/` on every platform, Windows included.
 - A DER certificate that holds a PEM marker in its bytes is read as DER.

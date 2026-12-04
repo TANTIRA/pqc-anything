@@ -1,6 +1,7 @@
 //! The public documents: security policy, changelog, and the brief for the outside review.
 
 use pqc_anything::config::is_date;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -115,14 +116,44 @@ fn the_readme_and_contributing_point_to_the_documents() {
     }
 }
 
-/// The targets of the `](target)` links in a Markdown text that point into the repository.
+/// The targets in a document that point into the repository: Markdown `](target)` links and the
+/// values of HTML `src` and `srcset` attributes.
 fn relative_links(text: &str) -> Vec<&str> {
-    text.split("](")
+    let markdown = text
+        .split("](")
         .skip(1)
-        .filter_map(|rest| rest.split_once(')').map(|(t, _)| t))
+        .filter_map(|rest| rest.split_once(')').map(|(t, _)| t));
+    let html = [" src=\"", "srcset=\""]
+        .into_iter()
+        .flat_map(|attr| text.split(attr).skip(1))
+        .filter_map(|rest| rest.split_once('"').map(|(t, _)| t));
+    markdown
+        .chain(html)
         .map(|t| t.split('#').next().unwrap_or(t))
         .filter(|t| !t.is_empty() && !t.contains("://") && !t.starts_with("mailto:"))
         .collect()
+}
+
+/// The links of `text`, a document at `doc`, that do not resolve to a tracked file.
+fn dead_links(doc: &str, text: &str, tracked: &HashSet<String>) -> Vec<String> {
+    let dir = Path::new(doc).parent().unwrap_or(Path::new(""));
+    let mut dead = vec![];
+    for target in relative_links(text) {
+        let mut parts: Vec<&str> = dir.iter().filter_map(|c| c.to_str()).collect();
+        for part in target.split('/') {
+            match part {
+                "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                p => parts.push(p),
+            }
+        }
+        if !tracked.contains(&parts.join("/")) {
+            dead.push(target.to_string());
+        }
+    }
+    dead
 }
 
 #[test]
@@ -133,41 +164,35 @@ fn every_relative_link_in_the_public_documents_is_a_tracked_file() {
         .output()
         .expect("git runs");
     assert!(out.status.success(), "git ls-files failed");
-    let tracked: std::collections::HashSet<String> = String::from_utf8_lossy(&out.stdout)
+    let tracked: HashSet<String> = String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(str::to_string)
         .collect();
-    let mut docs = vec![
-        "README.md".to_string(),
-        "SECURITY.md".into(),
-        "CHANGELOG.md".into(),
-    ];
-    docs.extend(
-        tracked
-            .iter()
-            .filter(|p| p.starts_with("docs/review/") && p.ends_with(".md"))
-            .cloned(),
-    );
+    let docs: Vec<&String> = tracked
+        .iter()
+        .filter(|p| p.ends_with(".md") && (!p.contains('/') || p.starts_with("docs/review/")))
+        .collect();
+    assert!(docs.len() >= 6, "the documents were not found: {docs:?}");
     for doc in docs {
-        let dir = Path::new(&doc).parent().unwrap_or(Path::new(""));
-        for target in relative_links(&read(&doc)) {
-            let mut parts: Vec<&str> = dir.iter().filter_map(|c| c.to_str()).collect();
-            for part in target.split('/') {
-                match part {
-                    "." => {}
-                    ".." => {
-                        parts.pop();
-                    }
-                    p => parts.push(p),
-                }
-            }
-            let resolved = parts.join("/");
-            assert!(
-                tracked.contains(&resolved),
-                "{doc} links {target}, which is not a tracked file ({resolved})"
-            );
-        }
+        let dead = dead_links(doc, &read(doc), &tracked);
+        assert!(
+            dead.is_empty(),
+            "{doc} has links to no tracked file: {dead:?}"
+        );
     }
+}
+
+#[test]
+fn a_dead_link_is_reported() {
+    let tracked: HashSet<String> = ["docs/a.md", "assets/logo.png", "README.md"]
+        .map(String::from)
+        .into();
+    let text = "[ok](a.md#top) [dead](gone.md) <img src=\"../assets/logo.png\"> \
+                <img srcset=\"../assets/missing.png\"> [up](../README.md)";
+    assert_eq!(
+        dead_links("docs/b.md", text, &tracked),
+        ["gone.md", "../assets/missing.png"]
+    );
 }
 
 #[test]

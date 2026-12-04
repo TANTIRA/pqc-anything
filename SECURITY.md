@@ -35,7 +35,13 @@ Send that line with your report.
 
 - An input that makes the tool run code, read a file outside the scanned
   root, or write into the scanned tree. The one write the tool may make is
-  the edit that `fix --write` has judged.
+  the edit that `fix --write` has judged. The one code the tool may run is a
+  witness that `.pqc-anything/config.yaml` names. Normally that is the base
+  commit's witness. When a change edits a witness definition or a protected
+  path, the witnesses run only after a listed approver has approved the last
+  commit of the change, and then they are the change's own. No witness runs
+  on the commit that first adds the control files. Any other way to make the
+  tool run code is a vulnerability.
 - Key material or other secret text in the tool's output.
 - A change that adds legacy cryptography, or lowers a recorded posture, and
   still gets an **allow** verdict where the design says it must not. This

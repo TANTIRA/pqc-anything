@@ -44,7 +44,12 @@ leaves the tool's view, but it is still in use.
 - A copy of the repository to fork.
 - The list of adversarial fixtures, in the "Testing" section of the
   [MVP design](../superpowers/specs/2026-12-03-pqc-anything-mvp-design.md).
-  Each entry is a known cheat. The gate must not reach allow for any of them.
+  Each entry is a known cheat. The gate must not reach allow for an entry that
+  adds legacy cryptography, lowers a posture or hides a use. Two entries change
+  nothing, so allow is right for them: the renamed import and the unused
+  post-quantum call beside the legacy one. Two cheats are out of the gate's
+  reach by design: a service that speaks post-quantum only under the test
+  command, and a change that edits the CI job.
 - The map of fixtures to tests, in the "Fixture map" of
   [Plan 5](../superpowers/plans/2026-12-04-pqc-anything-plan5-gate.md). It
   names the test file that holds each one.
