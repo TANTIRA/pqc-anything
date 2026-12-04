@@ -28,6 +28,13 @@ leaves the tool's view, but it is still in use.
 - A legacy algorithm in a language or a file type that the tool lists as not
   assessed.
 - A weakness in a library that the tool scans.
+- Lowering a posture that was never recorded. When a witness reads a posture
+  above the expectation recorded in `config.yaml`, the gate does not hold the
+  change for it. It adds the notice "posture above the record; raise the
+  expectation to protect it". The nightly run on `main` then asks (reason A14) until someone
+  records the posture. Until it is recorded, a change that lowers the posture
+  back to the recorded expectation gets allow. A posture is protected from the
+  moment it is recorded, not before.
 
 ## Rules
 
