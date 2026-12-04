@@ -517,6 +517,68 @@ pub fn render_check(c: &crate::gate::CheckReport) -> String {
     s + c.partial + "\n"
 }
 
+/// The `plan` answer. Every line from the tree or the network passes through `escape`.
+pub fn render_plan(r: &crate::plan::Report) -> String {
+    let a = &r.advice;
+    let mut s = format!(
+        "plan: {}  row {}  {}\n",
+        escape(&a.id),
+        a.row,
+        word(&a.eligibility)
+    );
+    s += &format!(
+        "stage: {}  dimension: {}\n",
+        a.stage.map_or("none".to_string(), |n| n.to_string()),
+        a.dimension.as_ref().map_or("none".to_string(), word)
+    );
+    for (title, list) in [
+        ("steps", &a.steps),
+        ("do not touch", &a.do_not_touch),
+        ("blocked on", &a.blocked_on),
+        ("questions", &a.questions),
+        ("libraries", &a.libraries),
+    ] {
+        if !list.is_empty() {
+            s += title;
+            s += "\n";
+            for l in list {
+                s += &format!("  - {}\n", escape(l));
+            }
+        }
+    }
+    if !a.observed_by.is_empty() {
+        let o: Vec<String> = a.observed_by.iter().map(word).collect();
+        s += &format!("observed by: {}\n", o.join(", "));
+    }
+    if let Some(x) = &a.raise {
+        s += &format!(
+            "raise: {} {} to {}\n",
+            escape(&x.asset),
+            word(&x.dimension),
+            word(&x.to)
+        );
+    }
+    if let Some(rows) = &r.probe {
+        s += "probe\n";
+        for p in rows {
+            let what = match (&p.error, p.pqc) {
+                (Some(e), _) => format!("not read: {}", escape(e)),
+                (None, true) => "uses a PQC group".to_string(),
+                (None, false) => "does not use a PQC group".to_string(),
+            };
+            s += &format!(
+                "  {}  {}  {what}\n",
+                escape(&p.endpoint),
+                escape(p.group.as_deref().unwrap_or("-"))
+            );
+        }
+    }
+    if let Some(n) = &r.probe_note {
+        s += &format!("{}\n", escape(n));
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::escape;

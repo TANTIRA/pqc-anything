@@ -59,6 +59,11 @@ pub fn render_check_json(c: &crate::gate::CheckReport) -> String {
     pretty(c)
 }
 
+/// The `plan` answer as JSON.
+pub fn render_plan_json(r: &crate::plan::Report) -> String {
+    pretty(r)
+}
+
 fn pretty<T: Serialize>(x: &T) -> String {
     serde_json::to_string_pretty(x).expect("a report serializes") + "\n"
 }

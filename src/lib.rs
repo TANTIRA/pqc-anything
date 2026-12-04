@@ -6,6 +6,7 @@ pub mod mcp;
 pub mod model;
 pub mod ontology;
 pub mod pcap;
+pub mod plan;
 pub mod probe;
 pub mod record;
 pub mod report;

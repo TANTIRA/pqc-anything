@@ -133,6 +133,27 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Advice for one finding: whether an agent should touch it, and how. Reads only.
+    Plan {
+        /// The finding id, as `scan` prints it.
+        #[arg(value_name = "ID")]
+        id: String,
+        /// The tree to scan: a git working tree or any directory.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// A config.yaml kept outside the tree.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+        /// The date the scan is for, YYYY-MM-DD (default: today, UTC).
+        #[arg(long, value_name = "DATE")]
+        as_of: Option<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+        /// Row 3 only: probe the asset's endpoints listed in config.yaml for a PQC group.
+        #[arg(long)]
+        probe: bool,
+    },
     /// Serve the scan and probe tools over MCP on stdin and stdout.
     Mcp {
         /// The repository the tool scans (default: the directory the server starts in).
@@ -213,6 +234,78 @@ fn as_of_or_today(as_of: Option<String>) -> Result<String> {
     }
 }
 
+/// `plan`: scans PATH as `scan` does and advises on one finding. Writes nothing. `--probe`
+/// contacts only the endpoints config.yaml lists for the finding's own asset, on row 3 only.
+fn run_plan(
+    id: &str,
+    path: &Path,
+    config: Option<&Path>,
+    as_of: Option<String>,
+    as_json: bool,
+    with_probe: bool,
+) -> Result<ExitCode> {
+    use pqc_anything::plan::{self, PROBE_NO_ENDPOINTS, PROBE_NOT_ROW_3, probe_line};
+    let as_of = as_of_or_today(as_of)?;
+    let tree = open_dir(path)?;
+    let control = load_checked_control(tree.as_ref(), config)?;
+    let set = rules::load_rules(&control.user_rules_yaml, &control.ontology)?;
+    let r = scan(tree.as_ref(), &control, &as_of);
+    let Some(f) = r.findings.iter().find(|f| f.id == id) else {
+        bail!(
+            "no finding with id {} in {}; run `pqc-anything scan` to list the ids",
+            text::escape(id),
+            text::escape(&path.display().to_string())
+        );
+    };
+    let advice = plan::plan(f, &control, &set);
+    let (mut probe_rows, mut probe_note) = (None, None);
+    if with_probe && advice.row != 3 {
+        probe_note = Some(PROBE_NOT_ROW_3.to_string());
+    } else if with_probe {
+        let listed: Vec<String> = control
+            .assets
+            .iter()
+            .filter(|a| f.asset.as_deref() == Some(a.name.as_str()))
+            .flat_map(|a| a.endpoints.iter().map(|e| e.address.clone()))
+            .collect();
+        // An empty list would make `endpoints` take every asset's endpoints: never call it so.
+        if listed.is_empty() {
+            probe_rows = Some(Vec::new());
+            probe_note = Some(PROBE_NO_ENDPOINTS.to_string());
+        } else {
+            let input = ListInput {
+                typed: &listed,
+                targets: None,
+                ssh: false,
+                ca: None,
+            };
+            let eps = endpoints(&input, &control, tree.as_ref())?;
+            let opts = probe::Options {
+                jobs: probe::DEFAULT_JOBS,
+                timeout: Duration::from_millis(probe::DEFAULT_TIMEOUT_MS),
+            };
+            probe_rows = Some(
+                probe::run(&eps, &control, &opts)
+                    .iter()
+                    .map(probe_line)
+                    .collect(),
+            );
+        }
+    }
+    let report = plan::Report {
+        advice,
+        probe: probe_rows,
+        probe_note,
+    };
+    let out = if as_json {
+        json::render_plan_json(&report)
+    } else {
+        text::render_plan(&report)
+    };
+    emit(&mut std::io::stdout(), &out)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     if let Cmd::Mcp { root } = &cli.command {
         pqc_anything::mcp::serve(root, std::io::stdin().lock(), std::io::stdout().lock())?;
@@ -259,6 +352,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
         };
         emit(&mut std::io::stdout(), &out)?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Cmd::Plan {
+        id,
+        path,
+        config,
+        as_of,
+        json: as_json,
+        probe: with_probe,
+    } = cli.command
+    {
+        return run_plan(&id, &path, config.as_deref(), as_of, as_json, with_probe);
     }
     if let Cmd::Pcap { file, json, cbom } = &cli.command {
         return run_pcap(file, *json, cbom.as_deref());
@@ -329,7 +433,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         list_rules,
     } = cli.command
     else {
-        unreachable!("`gate`, `check`, `mcp`, `pcap` and `probe` returned above")
+        unreachable!("`gate`, `check`, `mcp`, `pcap`, `plan` and `probe` returned above")
     };
     let as_of = as_of_or_today(as_of)?;
     let tree = match &commit {
