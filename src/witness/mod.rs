@@ -141,6 +141,7 @@ fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result
             continue;
         }
         let mut seen = [Seen::Refused; 3];
+        let mut hello = [false; 3];
         for (i, mode) in [Mode::PqcOnly, Mode::ClassicalOnly, Mode::ClientOrder]
             .into_iter()
             .enumerate()
@@ -173,17 +174,29 @@ fn client(w: &Witness, control: &Control, min_category: u8, env: &Env) -> Result
                         Seen::Classical
                     }
                 }
-                // A refusal is a ClientHello that offered nothing this mode serves. No ClientHello,
-                // or one that offered what the mode serves and then did not finish, is a failure,
-                // which never gives the higher posture (as in `probe`).
-                None if srv.saw_hello() && !srv.offered_what_it_serves() => Seen::Refused,
+                // A refusal is a ClientHello that offered only PQC kinds. No ClientHello, or one
+                // that offered a classical kind (served here or not) and did not finish, is a
+                // failure, which never gives the higher posture (as in `probe`).
+                None if srv.offered_only_pqc() => Seen::Refused,
                 None => Seen::Failed,
             };
+            hello[i] = srv.saw_hello();
         }
         let (p, n) = read_posture(seen[0], seen[1], seen[2])
             .map_err(|_| format!("{name}: completed no handshake with the test server"))?;
         readings.insert(dim, p);
-        notes.extend(n.into_iter().map(|n| format!("{name}: {n}")));
+        // `read_posture` words a failed run as one below TLS; a run that got a ClientHello failed
+        // inside TLS, so it gets its own note.
+        let n = n.into_iter().map(|n| match n.as_str() {
+            "the classical offer failed below TLS" if hello[1] => {
+                "the client offered a classical kind and completed no handshake".to_string()
+            }
+            "the PQC offer failed below TLS" if hello[0] => {
+                "the client completed no handshake with the PQC-only server".to_string()
+            }
+            _ => n,
+        });
+        notes.extend(n.map(|n| format!("{name}: {n}")));
     }
     Ok((readings, notes))
 }

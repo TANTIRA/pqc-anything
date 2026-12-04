@@ -9,7 +9,7 @@
 use crate::config::Control;
 use crate::model::Dimension;
 use crate::probe::DEFAULT_TIMEOUT_MS;
-use crate::probe::offer::{Group, groups, offers, scheme_of};
+use crate::probe::offer::{Group, groups, offers, scheme_of, schemes};
 use anyhow::{Context, anyhow};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair,
@@ -19,7 +19,7 @@ use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{Acceptor, ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
-use rustls::{NamedGroup, ServerConfig, SignatureScheme};
+use rustls::{ServerConfig, SignatureScheme};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -57,16 +57,42 @@ struct Shared {
     first: Mutex<Option<Completed>>,
     /// A whole ClientHello arrived on some connection.
     hello: AtomicBool,
-    /// Some whole ClientHello offered a group (or scheme) that this mode serves for the dimension
-    /// under test.
-    offered: AtomicBool,
-    served: Served,
+    /// Some whole ClientHello offered, for the dimension under test, a kind that does not count
+    /// as PQC (or nothing at all).
+    classical: AtomicBool,
+    /// The dimension under test is key exchange (else signature).
+    kx: bool,
+    /// The wire values that count as PQC at the minimum category: (groups, schemes).
+    pqc: (Vec<u16>, Vec<u16>),
 }
 
-/// What the mode serves for the dimension under test.
-enum Served {
-    Groups(Vec<NamedGroup>),
-    Schemes(Vec<SignatureScheme>),
+/// The group and scheme wire values that count as PQC under the policy, at `min_category`.
+fn pqc_kinds(control: &Control, min_category: u8) -> (Vec<u16>, Vec<u16>) {
+    let counts = |n: &str| {
+        control
+            .ontology
+            .counts_as_pqc(n, &control.policy, min_category)
+    };
+    (
+        groups()
+            .into_iter()
+            .filter(|g| counts(g.ontology_name))
+            .map(|g| u16::from(g.kx.name()))
+            .collect(),
+        schemes()
+            .into_iter()
+            .filter(|s| counts(s.ontology_name))
+            .map(|s| u16::from(s.scheme))
+            .collect(),
+    )
+}
+
+/// Whether an offer list holds only PQC kinds. GREASE values (RFC 8701) are ignored; a value
+/// outside `pqc` counts as classical; an empty list is not PQC only.
+fn only_pqc(offered: &[u16], pqc: &[u16]) -> bool {
+    let grease = |v: u16| v & 0x0f0f == 0x0a0a && v >> 8 == v & 0xff;
+    let mut real = offered.iter().filter(|v| !grease(**v)).peekable();
+    real.peek().is_some() && real.all(|v| pqc.contains(v))
 }
 
 /// One CA and its leaf for `localhost` and `127.0.0.1`.
@@ -146,12 +172,9 @@ pub fn start(
         idle: AtomicU64::new(0),
         first: Mutex::new(None),
         hello: AtomicBool::new(false),
-        offered: AtomicBool::new(false),
-        served: if kx {
-            Served::Groups(group_list.iter().map(|g| g.kx.name()).collect())
-        } else {
-            Served::Schemes(offered.iter().map(|c| c.scheme).collect())
-        },
+        classical: AtomicBool::new(false),
+        kx,
+        pqc: pqc_kinds(control, min_category),
     });
     let s = shared.clone();
     let thread = std::thread::Builder::new()
@@ -196,10 +219,11 @@ impl TestServer {
         self.shared.hello.load(Ordering::SeqCst)
     }
 
-    /// Whether some ClientHello offered what this mode serves for the dimension under test. An
-    /// offer of a kind is accepting it, so such a hello without a handshake is not a refusal.
-    pub fn offered_what_it_serves(&self) -> bool {
-        self.shared.offered.load(Ordering::SeqCst)
+    /// Whether every ClientHello offered, for the dimension under test, only kinds that count as
+    /// PQC. A client that offers a classical kind accepts it, whether or not this mode serves it,
+    /// so only such a hello without a handshake is a refusal of the classical kind.
+    pub fn offered_only_pqc(&self) -> bool {
+        self.saw_hello() && !self.shared.classical.load(Ordering::SeqCst)
     }
 }
 
@@ -323,14 +347,20 @@ fn handshake(
     };
     shared.hello.store(true, Ordering::SeqCst);
     let hello = accepted.client_hello();
-    let offers = match &shared.served {
-        Served::Groups(g) => hello
-            .named_groups()
-            .is_some_and(|n| n.iter().any(|n| g.contains(n))),
-        Served::Schemes(s) => hello.signature_schemes().iter().any(|x| s.contains(x)),
+    let offered: Vec<u16> = if shared.kx {
+        let groups = hello.named_groups().unwrap_or_default();
+        groups.iter().map(|g| u16::from(*g)).collect()
+    } else {
+        let schemes = hello.signature_schemes();
+        schemes.iter().map(|s| u16::from(*s)).collect()
     };
-    if offers {
-        shared.offered.store(true, Ordering::SeqCst);
+    let pqc = if shared.kx {
+        &shared.pqc.0
+    } else {
+        &shared.pqc.1
+    };
+    if !only_pqc(&offered, pqc) {
+        shared.classical.store(true, Ordering::SeqCst);
     }
     let mut conn = match accepted.into_connection(config.clone()) {
         Ok(conn) => conn,
@@ -365,6 +395,7 @@ fn handshake(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::NamedGroup;
     use std::io::Write;
 
     fn server() -> TestServer {
@@ -428,5 +459,51 @@ mod tests {
         drop(t);
         assert_eq!(s.first_completed(), None);
         assert!(!s.saw_hello());
+    }
+
+    #[test]
+    fn an_offer_is_pqc_only_when_every_value_counts_as_pqc() {
+        let control = Control::defaults();
+        let (groups, schemes) = pqc_kinds(&control, 1);
+        let g = |n: NamedGroup| u16::from(n);
+        let s = |n: SignatureScheme| u16::from(n);
+        // Key exchange: a classical group the server does not serve still counts as classical.
+        assert!(only_pqc(&[g(NamedGroup::X25519MLKEM768)], &groups));
+        for other in [
+            NamedGroup::secp521r1,
+            NamedGroup::X448,
+            NamedGroup::FFDHE2048,
+            NamedGroup::X25519,
+        ] {
+            assert!(
+                !only_pqc(&[g(NamedGroup::X25519MLKEM768), g(other)], &groups),
+                "{other:?}"
+            );
+        }
+        // Signature, the same rule.
+        assert!(only_pqc(&[s(SignatureScheme::ML_DSA_44)], &schemes));
+        for other in [
+            SignatureScheme::RSA_PSS_SHA256,
+            SignatureScheme::ED25519,
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            SignatureScheme::ECDSA_NISTP521_SHA512,
+        ] {
+            assert!(
+                !only_pqc(&[s(SignatureScheme::ML_DSA_44), s(other)], &schemes),
+                "{other:?}"
+            );
+        }
+        // GREASE is ignored; an unknown value counts as classical; nothing offered is no refusal.
+        assert!(only_pqc(
+            &[0x0a0a, g(NamedGroup::X25519MLKEM768), 0xfafa],
+            &groups
+        ));
+        assert!(only_pqc(&[0x2a2a, s(SignatureScheme::ML_DSA_44)], &schemes));
+        assert!(!only_pqc(&[g(NamedGroup::X25519MLKEM768), 0x1234], &groups));
+        assert!(!only_pqc(&[], &groups));
+        assert!(!only_pqc(&[0x0a0a], &groups));
+        // The category counts: ML-DSA-44 is not PQC at category 3.
+        let (_, schemes3) = pqc_kinds(&control, 3);
+        assert!(!only_pqc(&[s(SignatureScheme::ML_DSA_44)], &schemes3));
     }
 }

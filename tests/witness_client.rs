@@ -251,7 +251,7 @@ fn a_hello_that_offered_the_classical_kind_and_then_aborted_is_not_a_refusal() {
         unreachable!()
     };
     for dim in ["key_exchange", "signature"] {
-        let note = format!("{dim}: the classical offer failed below TLS");
+        let note = format!("{dim}: the client offered a classical kind and completed no handshake");
         assert!(notes.contains(&note), "{notes:?}");
     }
 }
@@ -284,4 +284,24 @@ fn cleanup_follows_no_link_at_the_run_directory() {
     let r = f.run();
     assert!(victim.join("marker").exists(), "{r:?}");
     assert!(failed(&r).contains("symbolic link"), "{r:?}");
+}
+
+#[test]
+fn a_client_offering_pqc_and_a_classical_scheme_the_server_lacks_is_not_pq_required() {
+    // The classical-only server has only an ECDSA P-256 chain. A client that offers ML-DSA-65
+    // and Ed25519 (or RSA) accepts a classical scheme; the server not serving it is not the
+    // client refusing. The run is a failure: `pq-preferred` with a note, never `pq-required`.
+    for classical in ["ed25519", "rsa_pss_rsae_sha256"] {
+        let r = Fixture::new(&connect(&format!("--schemes mldsa65,{classical}"))).run();
+        assert_eq!(
+            reading(&r, Dimension::Signature),
+            Posture::PqPreferred,
+            "{classical}"
+        );
+        let WitnessResult::Read { notes, .. } = &r else {
+            unreachable!()
+        };
+        let note = "signature: the client offered a classical kind and completed no handshake";
+        assert!(notes.iter().any(|n| n == note), "{notes:?}");
+    }
 }
