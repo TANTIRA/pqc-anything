@@ -5,6 +5,13 @@ All notable changes to PQC Anything are written here. The layout follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-05
+
+### Added
+
+- The release workflow publishes `server.json` to the MCP Registry after the
+  npm packages, so `io.github.TANTIRA/pqc-anything` follows each release.
+
 ## [0.1.2] - 2026-12-05
 
 ### Changed

@@ -1,7 +1,7 @@
 {
   "name": "pqc-anything",
   "displayName": "PQC Anything",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "A referee for post-quantum cryptography migrations done by coding agents. The skill is included; `scan`, `probe`, `plan`, `check`, `gate` and `fix` work as CLI commands and as MCP tools, and you install the pqc-anything binary yourself.",
   "author": { "name": "TANTIRA" },
   "homepage": "https://github.com/TANTIRA/pqc-anything",
