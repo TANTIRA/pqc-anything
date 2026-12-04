@@ -9,6 +9,7 @@ use crate::gate::check_trees;
 use crate::gate::matching::State;
 use crate::gate::rules::Verdict;
 use crate::model::{Finding, PathClass};
+use crate::ontology::HybridSetting;
 use crate::plan::{Eligibility, plan};
 use crate::report::cbom::check_output_target;
 use crate::report::text::escape;
@@ -163,6 +164,19 @@ pub fn fix_with(
         written: None,
         partial: PARTIAL,
     };
+    // Decision 2 leaves the hybrid setting to the judgment; under `ask` a human adds a hybrid
+    // group, whatever the codemod or the edit function would do.
+    if let Some((_, name)) = group_for(c, cx.ont, cx.min_category)
+        && cx.ont.algorithm(name).is_some_and(|a| a.hybrid)
+        && control.policy.hybrid == HybridSetting::Ask
+    {
+        report.state = FixState::Rejected;
+        report.adds = Some(name.to_string());
+        report.reasons.push(format!(
+            "hybrid group {name}: the policy's hybrid setting is ask, so a human decides whether to add it"
+        ));
+        return Ok(report);
+    }
     let Some(e) = edit(c, f, text, &cx).map_err(|why| anyhow!("{p}: {}", escape(&why)))? else {
         report.reasons.push(already_offers(f, control));
         return Ok(report);

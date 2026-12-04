@@ -447,9 +447,15 @@ fn claims(
 /// `edit` on a copy of `fixture` is rejected with a line that starts with `line`, and nothing is
 /// written, with each target.
 fn rejected_everywhere(fixture: &str, rule: &str, edit: EditFn, line: &str) {
+    rejected_after(fixture, &|_| {}, rule, edit, line);
+}
+
+/// `rejected_everywhere` on a copy that `prepare` changes first.
+fn rejected_after(fixture: &str, prepare: &dyn Fn(&Path), rule: &str, edit: EditFn, line: &str) {
     let outside = tempfile::tempdir().unwrap();
     for target in targets(outside.path()) {
         let td = copy(fixture);
+        prepare(td.path());
         let id = id_of(td.path(), rule);
         let old = files(td.path());
         let r = run_with(td.path(), &id, &target, edit).unwrap();
@@ -521,4 +527,30 @@ fn the_right_insertion_inside_the_directive_name_is_rejected() {
         &inside,
         "removed tls-protocols deploy/nginx.conf:3",
     );
+}
+
+/// A user policy with `hybrid: ask` and minimum category 3.
+fn hybrid_ask(root: &Path) {
+    let dir = root.join(".pqc-anything");
+    std::fs::write(
+        dir.join("ontology.yaml"),
+        "policies:\n  - name: hybrid-ask\n    min_category: 3\n    hybrid: ask\n    deadline: '2035-12-31'\n    allowed: [ML-KEM-768, ML-KEM-1024]\n",
+    )
+    .unwrap();
+    let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    std::fs::write(
+        dir.join("config.yaml"),
+        format!("policy: hybrid-ask\n{config}"),
+    )
+    .unwrap();
+}
+
+/// Under `hybrid: ask`, adding a hybrid group is a human's decision for every codemod alike.
+#[test]
+fn a_hybrid_group_under_hybrid_ask_is_rejected() {
+    let real: EditFn = &pqc_anything::fix::codemods::edit;
+    for fixture in ["go-curve-preferences", "node-ecdh-curve", "nginx-groups"] {
+        rejected_after(fixture, &hybrid_ask, "tls-groups", real, "hybrid ");
+    }
+    rejected_after("sshd-kex", &hybrid_ask, "ssh-kex", real, "hybrid ");
 }
