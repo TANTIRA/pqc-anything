@@ -19,7 +19,8 @@ comma: `// expect: tls-groups, tls-protocols`. A call split over several lines i
 line that names the call: its first line, or in a chain written over several lines, the line of
 `.createHash(`. A type in a signature is labelled too, as the rules cover references.
 
-Every finding that a rule reports from a library name is labelled. A line that names two library
+Every finding that a rule reports from a library name is labelled, except the `use` line of
+`rust/pq_exchange.rs` (line 4), listed below. A line that names two library
 items gets two labels: `rust/tls_setup.rs` line 61 names `ring`'s verify API `UnparsedPublicKey`
 (`rust-ring-signature`) and the RSA parameters `RSA_PKCS1_2048_8192_SHA256`
 (`rust-ring-signature-rsa`); line 68 names `EphemeralPrivateKey::generate` (`rust-ring-agreement`)

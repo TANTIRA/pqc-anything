@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   scan:
@@ -20,8 +19,9 @@ jobs:
       # The runner image has rustup and a current stable toolchain (edition 2024 needs 1.85 or newer).
       - run: cargo build --release --locked
       - run: target/release/pqc-anything scan . --as-of "$(date -u +%F)" --sarif "$RUNNER_TEMP/pqc-anything.sarif"
-      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      # Not uploaded to code scanning: the rule files, the ontology and the tests of this repository
+      # name every algorithm, so the upload made thousands of alerts with nothing to act on.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          sarif_file: ${{ runner.temp }}/pqc-anything.sarif
-          category: pqc-anything
+          name: pqc-anything-sarif
+          path: ${{ runner.temp }}/pqc-anything.sarif

@@ -1,11 +1,11 @@
-//! Every command that README.md shows is checked (decision 7 of Plan 8). Each fenced block whose
-//! info string is `bash`, `sh` or `console`, or whose first line starts with `$ pqc-anything`,
-//! follows a marker `<!-- readme-test: <class> [key=value ...] [flag ...] -->`:
+//! Every command that README.md shows is checked (decision 7 of Plan 8). Each shell block (see
+//! below) follows a marker `<!-- readme-test: <class> [key=value ...] [flag ...] -->`:
 //!
 //! - `run`: each line runs with the built binary in a temporary directory, a copy of
 //!   `tests/fixtures/<fixture>` when `fixture=` is given; it must exit with `exit=` (default 0).
-//! - `output`: the `$ ` line runs as for `run`, and its stdout (then its stderr, with the flag
-//!   `stderr`) must equal the rest of the block, after the replacements in `replace=`: `port`,
+//! - `output`: the `$ ` line runs as for `run`, and its stdout must equal the rest of the block;
+//!   with `stderr=N` the last N lines are its stderr, compared on their own. Both after the
+//!   replacements in `replace=`: `port`,
 //!   `time` and `date`. `server=tls` starts a loopback TLS server and writes its CA as `ca.pem`;
 //!   the flag `config` writes the nearest `yaml` block above as `.pqc-anything/config.yaml`.
 //!   `8443` in the command and the config becomes the server's real port. `copy=<path>` copies
@@ -15,7 +15,13 @@
 //! - `external`: another tool's command, never run; its first word is `npx` or `claude`.
 //!
 //! Every run sets `HOME` and `XDG_CONFIG_HOME` to the temporary directory, so `setup --dry-run`
-//! reads no real configuration. No block contacts a host other than 127.0.0.1.
+//! reads no real configuration, and on Unix an empty `PATH`. The checker refuses a `run` or
+//! `output` block that runs anything but `pqc-anything`, runs `setup` without `--dry-run`, or
+//! names a host other than loopback; a `parse` block may name only loopback or reserved names.
+//!
+//! Fences may be indented and use ``` or ~~~. A block is checked when its info string is a
+//! shell (`bash`, `sh`, `console`, `shell`, `zsh`) or any line starts with `pqc-anything` or `$ `.
+//! `yaml` blocks are configuration and are not checked.
 
 mod support;
 
@@ -74,10 +80,15 @@ fn parse_marker(line: &str) -> Option<Result<Marker, String>> {
     }
     for w in words {
         match w.split_once('=') {
-            Some((k, v)) if ["fixture", "copy", "exit", "replace", "server"].contains(&k) => {
+            Some((k @ ("exit" | "stderr"), v)) if v.parse::<u8>().is_err() => {
+                return Some(Err(format!("{k}={v} is not a number")));
+            }
+            Some((k, v))
+                if ["fixture", "copy", "exit", "replace", "server", "stderr"].contains(&k) =>
+            {
                 m.keys.insert(k.to_string(), v.to_string());
             }
-            None if ["config", "stderr"].contains(&w) => m.flags.push(w.to_string()),
+            None if w == "config" => m.flags.push(w.to_string()),
             _ => return Some(Err(format!("unknown marker word {w:?}"))),
         }
     }
@@ -90,27 +101,37 @@ fn blocks(text: &str) -> Result<Vec<Block>, String> {
     let lines: Vec<&str> = text.lines().collect();
     let (mut out, mut yaml_above, mut i) = (vec![], None, 0);
     while i < lines.len() {
-        let Some(info) = lines[i].strip_prefix("```") else {
+        // A fence may be indented (inside a list item) and may use ``` or ~~~.
+        let trimmed = lines[i].trim_start();
+        let indent = lines[i].len() - trimmed.len();
+        let Some(fence) = ["```", "~~~"].into_iter().find(|f| trimmed.starts_with(f)) else {
             i += 1;
             continue;
         };
+        let info = trimmed[3..].trim().to_ascii_lowercase();
         let start = i;
         let end = (start + 1..lines.len())
-            .find(|&j| lines[j].starts_with("```"))
+            .find(|&j| lines[j].trim_start().starts_with(fence))
             .ok_or(format!("README.md:{}: a block that never ends", start + 1))?;
         let body: Vec<String> = lines[start + 1..end]
             .iter()
-            .map(|l| l.to_string())
+            .map(|l| match l.get(..indent) {
+                Some(pad) if pad.trim().is_empty() => l[indent..].to_string(),
+                _ => l.trim_start().to_string(),
+            })
             .collect();
         i = end + 1;
         if info == "yaml" {
             yaml_above = Some(body.join("\n") + "\n");
             continue;
         }
-        let shell = ["bash", "sh", "console"].contains(&info)
-            || body
-                .first()
-                .is_some_and(|l| l.starts_with("$ pqc-anything"));
+        // Beyond decision 7's forms: any shell info string, and any block with a line that starts
+        // like a command, so a block cannot escape the check by its info string.
+        let shell = ["bash", "sh", "console", "shell", "zsh"].contains(&info.as_str())
+            || body.iter().any(|l| {
+                let l = l.trim_start();
+                l.starts_with("pqc-anything") || l.starts_with("$ ")
+            });
         if !shell {
             continue;
         }
@@ -164,7 +185,74 @@ fn words(line: &str) -> Vec<String> {
     out
 }
 
-/// The checks that run no process: markers, `parse`, `install` and `external`.
+/// The hosts a command or a config names: `host:port` and `[v6]:port` words, and the
+/// `address:` values of a config.
+fn hosts(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    for w in words(&text.replace("address:", " ")) {
+        if w.starts_with('-') {
+            continue;
+        }
+        let host = match w.strip_prefix('[') {
+            Some(rest) => rest.split_once("]:").map(|(h, _)| h),
+            None => w
+                .rsplit_once(':')
+                .filter(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                .map(|(h, _)| h),
+        };
+        if let Some(h) = host.filter(|h| !h.is_empty() && !h.contains('/')) {
+            out.push(h.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+fn loopback(host: &str) -> bool {
+    ["localhost", "127.0.0.1", "::1"].contains(&host)
+}
+
+/// Names reserved for documentation (RFC 2606, RFC 6761, RFC 3849): they reach nobody real
+/// when copied.
+fn reserved(host: &str) -> bool {
+    ["example.com", "example.test"].contains(&host)
+        || [".example.com", ".test", ".example"]
+            .iter()
+            .any(|s| host.ends_with(s))
+        || host.starts_with("2001:db8:")
+}
+
+/// What a `run` or `output` block may run: `pqc-anything` only, never `setup` without
+/// `--dry-run`, and no host other than loopback (decision 7: the test contacts no real host).
+fn safe_to_run(at: &str, command: &str) -> Result<(), String> {
+    let w = words(command);
+    match w.first().map(String::as_str) {
+        Some("claude" | "npx") => {
+            return Err(format!(
+                "{at}: a block that runs must not run claude or npx: {command}"
+            ));
+        }
+        Some("pqc-anything") => {}
+        _ => {
+            return Err(format!(
+                "{at}: a block that runs must run pqc-anything: {command}"
+            ));
+        }
+    }
+    if w.get(1).map(String::as_str) == Some("setup") && !w.iter().any(|x| x == "--dry-run") {
+        return Err(format!(
+            "{at}: setup runs only with --dry-run here: {command}"
+        ));
+    }
+    if let Some(h) = hosts(command).into_iter().find(|h| !loopback(h)) {
+        return Err(format!(
+            "{at}: a block that runs may contact only loopback, not {h}"
+        ));
+    }
+    Ok(())
+}
+
+/// The checks that run no process: markers, `parse`, `install` and `external`, and the safety
+/// of `run` and `output` blocks.
 fn check_static(b: &Block) -> Result<(), String> {
     let at = format!("README.md:{}", b.line);
     let lines: Vec<&String> = b.body.iter().filter(|l| !l.trim().is_empty()).collect();
@@ -181,6 +269,11 @@ fn check_static(b: &Block) -> Result<(), String> {
                     ));
                 }
                 Cli::try_parse_from(&w).map_err(|e| format!("{at}: {l}: {e}"))?;
+                if let Some(h) = hosts(l).into_iter().find(|h| !loopback(h) && !reserved(h)) {
+                    return Err(format!(
+                        "{at}: {h} is not a reserved name; use example.com or example.test"
+                    ));
+                }
             }
         }
         "install" => {
@@ -201,18 +294,26 @@ fn check_static(b: &Block) -> Result<(), String> {
         }
         "run" => {
             for l in lines {
-                if !l.starts_with("pqc-anything ") {
-                    return Err(format!(
-                        "{at}: a run line must start with pqc-anything: {l}"
-                    ));
-                }
+                safe_to_run(&at, l)?;
             }
         }
         "output" => {
-            if !lines[0].starts_with("$ pqc-anything ") {
+            let Some(command) = lines[0].strip_prefix("$ ") else {
                 return Err(format!(
                     "{at}: an output block starts with `$ pqc-anything`"
                 ));
+            };
+            safe_to_run(&at, command)?;
+            if b.marker.flags.iter().any(|f| f == "config")
+                && let Some(h) = b
+                    .yaml_above
+                    .as_deref()
+                    .map(hosts)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|h| !loopback(h))
+            {
+                return Err(format!("{at}: the config may list only loopback, not {h}"));
             }
         }
         _ => unreachable!(),
@@ -317,15 +418,18 @@ fn check_running(b: &Block) -> Result<(), String> {
     }
     let run = |line: &str| {
         let w = words(&with_port(line));
-        Command::new(env!("CARGO_BIN_EXE_pqc-anything"))
-            .args(&w[1..])
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pqc-anything"));
+        c.args(&w[1..])
             .current_dir(&dir)
             .env("HOME", td.path())
-            .env("XDG_CONFIG_HOME", td.path().join(".config"))
-            .output()
-            .unwrap()
+            .env("XDG_CONFIG_HOME", td.path().join(".config"));
+        // Nothing the binary could start (`claude`, `git`) is found. Windows keeps its PATH,
+        // which its system libraries need.
+        #[cfg(unix)]
+        c.env("PATH", "");
+        c.output().unwrap()
     };
-    let want_exit: i32 = m.keys.get("exit").map_or(0, |e| e.parse().unwrap());
+    let want_exit: i32 = m.keys.get("exit").map_or(0, |e| e.parse().unwrap_or(-1));
     let lines: Vec<&String> = b.body.iter().filter(|l| !l.trim().is_empty()).collect();
     if m.class == "run" {
         for l in lines {
@@ -349,21 +453,35 @@ fn check_running(b: &Block) -> Result<(), String> {
             String::from_utf8_lossy(&o.stderr)
         ));
     }
-    let mut got = String::from_utf8_lossy(&o.stdout).into_owned();
-    if m.flags.iter().any(|f| f == "stderr") {
-        got += &String::from_utf8_lossy(&o.stderr);
-    }
     let replace: Vec<&str> = m
         .keys
         .get("replace")
         .map_or(vec![], |r| r.split(',').collect());
-    let want = b.body[1..].join("\n") + "\n";
-    if normalise(&got, &replace, port) != normalise(&want, &replace, None) {
-        // Shown with only the port put back, so that it can go into README.md as it is.
-        let shown = normalise(&got, &["port"], port);
+    // `stderr=N`: the last N lines of the block are stderr, the lines before them stdout. Without
+    // it, stderr is not compared. Each stream is compared on its own.
+    let n: usize = m.keys.get("stderr").map_or(0, |n| n.parse().unwrap_or(0));
+    let shown = &b.body[1..];
+    if n > shown.len() {
         return Err(format!(
-            "{at}: the output of {command} is not what README.md shows\n--- README.md\n{want}--- the tool\n{shown}"
+            "{at}: stderr={n} but the block shows {} lines",
+            shown.len()
         ));
+    }
+    let (want_out, want_err) = shown.split_at(shown.len() - n);
+    let joined = |l: &[String]| l.iter().map(|x| x.clone() + "\n").collect::<String>();
+    let mut pairs = vec![("stdout", &o.stdout, joined(want_out))];
+    if n > 0 {
+        pairs.push(("stderr", &o.stderr, joined(want_err)));
+    }
+    for (stream, got, want) in pairs {
+        let got = String::from_utf8_lossy(got);
+        if normalise(&got, &replace, port) != normalise(&want, &replace, None) {
+            // Shown with only the port put back, so that it can go into README.md as it is.
+            let shown = normalise(&got, &["port"], port);
+            return Err(format!(
+                "{at}: the {stream} of {command} is not what README.md shows\n--- README.md\n{want}--- the tool\n{shown}"
+            ));
+        }
     }
     Ok(())
 }
@@ -449,6 +567,14 @@ fn a_marked_block_must_fit_its_class() {
         block("<!-- readme-test: run fast -->", "pqc-anything scan ."),
         block("<!-- not a marker -->", "pqc-anything scan ."),
         "```\n$ pqc-anything scan .\n```\n".to_string(),
+        "- a list item:\n\n  ```bash\n  pqc-anything scan .\n  ```\n".to_string(),
+        "~~~\npqc-anything scan .\n~~~\n".to_string(),
+        "```text\nsome words\npqc-anything scan .\n```\n".to_string(),
+        block("<!-- readme-test: run exit=x -->", "pqc-anything scan ."),
+        block(
+            "<!-- readme-test: output stderr=x -->",
+            "$ pqc-anything scan .",
+        ),
     ];
     for c in cases {
         assert!(check(&c).is_err(), "passed: {c}");
@@ -500,4 +626,127 @@ fn the_install_command_is_the_one_ci_runs() {
             "{job} does not run {local}: {runs:?}"
         );
     }
+}
+
+/// The fence line of the first block whose body has `needle`.
+fn fence_of(text: &str, needle: &str) -> usize {
+    blocks(text)
+        .unwrap()
+        .into_iter()
+        .find(|b| b.body.iter().any(|l| l.contains(needle)))
+        .unwrap_or_else(|| panic!("no block has {needle}"))
+        .line
+}
+
+/// `changed` must fail at the fence of the block that holds `needle` in `changed`.
+fn refused(changed: &str, needle: &str, why: &str) {
+    let line = fence_of(changed, needle);
+    let err = check(changed).expect_err("the changed README passed");
+    assert!(err.starts_with(&format!("README.md:{line}: ")), "{err}");
+    assert!(err.contains(why), "{err}");
+}
+
+#[test]
+fn setup_without_dry_run_is_refused() {
+    let changed = readme().replace(
+        "pqc-anything setup cursor --dry-run",
+        "pqc-anything setup cursor",
+    );
+    refused(&changed, "pqc-anything setup cursor", "only with --dry-run");
+}
+
+#[test]
+fn a_run_block_with_npx_is_refused() {
+    let text = readme();
+    let at = text.find("npx skills add").unwrap();
+    let marker = text[..at].rfind("<!-- readme-test: external -->").unwrap();
+    let mut changed = text.clone();
+    changed.replace_range(
+        marker..marker + "<!-- readme-test: external -->".len(),
+        "<!-- readme-test: run -->",
+    );
+    refused(&changed, "npx skills add", "must not run claude or npx");
+}
+
+#[test]
+fn a_run_block_with_a_real_host_is_refused() {
+    let text = readme();
+    let at = text.find("pqc-anything probe example.com:443").unwrap();
+    let marker = text[..at].rfind("<!-- readme-test: parse -->").unwrap();
+    let mut changed = text.clone();
+    changed.replace_range(
+        marker..marker + "<!-- readme-test: parse -->".len(),
+        "<!-- readme-test: run -->",
+    );
+    refused(
+        &changed,
+        "probe example.com:443",
+        "only loopback, not example.com",
+    );
+}
+
+#[test]
+fn a_parse_block_with_an_unreserved_host_is_refused() {
+    let changed = readme().replace(
+        "pqc-anything probe example.com:443",
+        "pqc-anything probe github.com:443",
+    );
+    refused(
+        &changed,
+        "probe github.com:443",
+        "github.com is not a reserved name",
+    );
+}
+
+#[test]
+fn a_config_with_a_real_host_is_refused() {
+    let changed = readme().replace(
+        "      - address: \"127.0.0.1:8443\"",
+        "      - address: \"github.com:443\"",
+    );
+    refused(
+        &changed,
+        "$ pqc-anything probe --expect",
+        "only loopback, not github.com",
+    );
+}
+
+#[test]
+fn a_message_on_the_wrong_stream_fails() {
+    // The README shows four stderr lines after the diff; claim five, so the last diff line is
+    // expected on stderr.
+    let changed = readme().replace("stderr=4 -->", "stderr=5 -->");
+    let err = check(&changed).expect_err("a line on the wrong stream passed");
+    assert!(err.contains("the stdout of pqc-anything fix"), "{err}");
+}
+
+#[test]
+fn the_release_targets_are_the_ones_release_yml_builds() {
+    let release: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+        &std::fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap(),
+    )
+    .unwrap();
+    let built: Vec<&str> = release["jobs"]["build"]["strategy"]["matrix"]["include"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|e| e["target"].as_str().unwrap())
+        .collect();
+    let text = readme();
+    let section = text
+        .split("\n## Download a release\n")
+        .nth(1)
+        .and_then(|s| s.split("\n## ").next())
+        .expect("a Download a release section");
+    // The first column of the table: "| `<target>` | <platform> |".
+    let listed: Vec<&str> = section
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `"))
+        .filter_map(|l| l.split_once('`').map(|(t, _)| t))
+        .collect();
+    assert!(built.len() >= 3, "{built:?}");
+    assert_eq!(
+        listed, built,
+        "README.md lists other release targets than release.yml"
+    );
 }

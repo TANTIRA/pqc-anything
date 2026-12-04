@@ -59,9 +59,10 @@ fn run_pcap(file: &Path, as_json: bool, cbom_file: Option<&Path>) -> Result<Exit
             text::escape(&shown)
         )
     };
-    if let Some(out) = cbom_file {
-        check_pcap_output_target(file, out)?;
-    }
+    let cbom_out = match cbom_file {
+        Some(out) => Some(check_pcap_output_target(file, out)?),
+        None => None,
+    };
     let f = std::fs::File::open(file).map_err(|e| cannot(&e))?;
     let mut r = Watched {
         inner: f,
@@ -78,26 +79,15 @@ fn run_pcap(file: &Path, as_json: bool, cbom_file: Option<&Path>) -> Result<Exit
         };
         emit(&mut std::io::stdout(), &out)?;
     }
-    if let Some(out) = cbom_file
+    if let Some(out) = cbom_out
         && (r.error.is_none() || a.counts.packets > 0)
     {
-        let text = serde_json::to_string_pretty(&pcap_cbom(&a, &ont))? + "\n";
-        write_file(out, &text)?;
+        out.write((serde_json::to_string_pretty(&pcap_cbom(&a, &ont))? + "\n").as_bytes())?;
     }
     if let Some(e) = &r.error {
         return Err(cannot(e));
     }
     Ok(ExitCode::from(if a.error.is_some() { 3 } else { 0 }))
-}
-
-/// Writes a `--cbom` or `--sarif` file.
-fn write_file(file: &Path, text: &str) -> Result<()> {
-    std::fs::write(file, text).map_err(|e| {
-        anyhow::anyhow!(
-            "cannot write {}: {e}; check that you can write there",
-            text::shown_path(file)
-        )
-    })
 }
 
 fn as_of_or_today(as_of: Option<String>) -> Result<String> {
@@ -218,7 +208,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             dry_run: *dry_run,
             remove: *remove,
         };
-        let results = setup::run(agents, &opts, &setup::Env::from_process()?)?;
+        let env = setup::Env::from_process()?;
+        if let Some(w) = setup::npx_warning(&env.exe) {
+            emit(&mut std::io::stderr(), &(w + "\n"))?;
+        }
+        let results = setup::run(agents, &opts, &env)?;
         let mut out: String = results.iter().map(|r| r.line.clone() + "\n").collect();
         if !remove {
             out += "skill: run `npx skills add TANTIRA/pqc-anything` to add the agent skill\n";
@@ -328,9 +322,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         let as_of = as_of_or_today(as_of)?;
         // Read on demand: no walk of the directory, no git, git-ignored files visible.
         let tree = open_on_demand(Path::new("."))?;
-        if let Some(file) = &cbom_file {
-            check_output_target(Path::new("."), file, "--cbom")?;
-        }
+        let cbom_out = match &cbom_file {
+            Some(file) => Some(check_output_target(Path::new("."), file, "--cbom")?),
+            None => None,
+        };
         // The tree lists the control files, so they load as `scan` loads them, links checked.
         let control = load_checked_control(tree.as_ref(), config.as_deref())?;
         let input = ListInput {
@@ -346,10 +341,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         };
         let mut rows = probe::run(&list, &control, &opts);
         check::add_checks(&mut rows, &control, &as_of);
-        if let Some(file) = &cbom_file {
+        if let Some(out) = cbom_out {
             let text =
                 serde_json::to_string_pretty(&probe_cbom(&rows, &as_of, &control.ontology))? + "\n";
-            write_file(file, &text)?;
+            out.write(text.as_bytes())?;
         }
         let policy = &control.policy.name;
         let out = if as_json {
@@ -387,7 +382,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(file) => Some(check_output_target(&path, file, "--sarif")?),
         None => None,
     };
-    if cbom_target.is_some() && cbom_target == sarif_target {
+    if let (Some(c), Some(s)) = (&cbom_target, &sarif_target)
+        && c.same_file(s)
+    {
         bail!("--cbom and --sarif name the same file; give each its own file");
     }
     let control = load_checked_control(tree.as_ref(), config.as_deref())?;
@@ -400,14 +397,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let mut r = scan(tree.as_ref(), &control, &as_of);
-    if let Some(file) = &cbom_file {
-        write_file(
-            file,
-            &(serde_json::to_string_pretty(&cbom(&r, &control.ontology))? + "\n"),
-        )?;
+    if let Some(out) = cbom_target {
+        out.write((serde_json::to_string_pretty(&cbom(&r, &control.ontology))? + "\n").as_bytes())?;
     }
-    if let Some(file) = &sarif_file {
-        write_file(file, &(serde_json::to_string_pretty(&sarif(&r))? + "\n"))?;
+    if let Some(out) = sarif_target {
+        out.write((serde_json::to_string_pretty(&sarif(&r))? + "\n").as_bytes())?;
     }
     if !check {
         let out = if as_json {
@@ -448,8 +442,9 @@ fn report_panic(w: &mut impl std::io::Write, info: &std::panic::PanicHookInfo) {
     let at = info
         .location()
         .map_or_else(String::new, |l| format!(" at {}:{}", l.file(), l.line()));
-    // One line: a message that holds a line break would split it.
-    let message = message.replace(['\n', '\r'], " ");
+    // One line: a message that holds a line break would split it. The message may hold text from
+    // a scanned file, so it is escaped as all such text is.
+    let message = text::escape(&message.replace(['\n', '\r'], " "));
     let _ = writeln!(
         w,
         "error: internal error: {message}{at}; this is a bug, report it as SECURITY.md says"
@@ -531,12 +526,15 @@ mod tests {
         std::panic::set_hook(Box::new(|info| {
             report_panic(&mut *REPORTED.lock().unwrap(), info);
         }));
-        let code = guarded(|| panic!("boom\nsecond line"));
+        let code = guarded(|| panic!("boom\nsecond line \x1b[31mred"));
         std::panic::set_hook(before);
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(3)));
         let line = String::from_utf8(REPORTED.lock().unwrap().clone()).unwrap();
         assert_eq!(line.matches('\n').count(), 1, "one line only: {line:?}");
-        assert!(line.starts_with("error: internal error: boom second line at "));
+        assert!(
+            line.starts_with("error: internal error: boom second line \\u{1b}[31mred at "),
+            "{line:?}"
+        );
         assert!(
             line.contains(&format!("{}:", file!())),
             "names file and line: {line}"

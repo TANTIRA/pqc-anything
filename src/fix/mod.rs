@@ -237,14 +237,9 @@ pub fn fix_with(
     }
     report.patch = diff::unified(&f.path, text, &after);
     match (target, out) {
-        (Target::File(_), Some(out)) => {
-            std::fs::write(&out, &report.patch).map_err(|e| {
-                anyhow!(
-                    "cannot write {}: {e}; check that you can write there",
-                    shown_path(&out)
-                )
-            })?;
-            report.written = Some(out.display().to_string());
+        (Target::File(file), Some(out)) => {
+            out.write(report.patch.as_bytes())?;
+            report.written = Some(file.display().to_string());
         }
         (Target::WorkingTree, _) => {
             write_checked(root, &f.path, &before, after.as_bytes())?;
@@ -321,7 +316,9 @@ pub fn write_checked(root: &Path, path: &str, before: &[u8], after: &[u8]) -> an
         anyhow!("{p}: not a file name; this is a bug, report it as SECURITY.md says")
     })?;
     let tmp = file.with_file_name(format!(".{}.pqc-anything-fix", name.to_string_lossy()));
-    let perms = std::fs::metadata(&file)?.permissions();
+    let perms = std::fs::metadata(&file)
+        .map_err(|e| cannot_read(&p, &e))?
+        .permissions();
     let mut w = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

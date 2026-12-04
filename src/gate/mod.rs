@@ -87,7 +87,8 @@ pub fn gate(o: &Options) -> Report {
     judge(o, &crate::witness::run_witness, !cfg!(windows))
 }
 
-/// `gate` with another witness runner, which runs on every system.
+/// `gate` with another witness runner. The runner is taken to work on every system, Windows
+/// too, so tests can pass a stub witness there.
 pub fn gate_with(o: &Options, run: &Runner) -> Report {
     judge(o, run, true)
 }

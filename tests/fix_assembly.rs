@@ -157,6 +157,37 @@ fn a_fix_that_check_rejects_is_never_written() {
     }
 }
 
+/// `fix --out` opens its file as `--cbom` does: a FIFO is refused and nothing waits for a reader.
+#[cfg(unix)]
+#[test]
+fn a_fifo_as_the_out_file_is_refused_without_waiting() {
+    let td = copy("nginx-groups");
+    let id = id_of(td.path(), "tls-groups");
+    let outside = tempfile::tempdir().unwrap();
+    let fifo = outside.path().join("p.diff");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    let root = td.path().to_path_buf();
+    std::thread::spawn(move || {
+        let r = run(&root, &id, &Target::File(fifo)).map(|_| ());
+        tx.send(r.map_err(|e| format!("{e:#}"))).unwrap();
+    });
+    let e = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("fix waited on the FIFO")
+        .unwrap_err();
+    assert!(
+        e.contains("--out") && e.contains("not a regular file"),
+        "{e}"
+    );
+}
+
 #[test]
 fn an_accepted_fix_goes_to_its_target_and_only_there() {
     let after = std::fs::read(fixture("nginx-groups", "after").join(NGINX)).unwrap();
