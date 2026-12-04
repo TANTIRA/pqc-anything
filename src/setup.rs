@@ -120,8 +120,10 @@ pub fn run(agents: &[Agent], opts: &Options, env: &Env) -> Result<Vec<AgentResul
         agents.to_vec()
     };
     if chosen.is_empty() {
+        let dirs: Vec<String> = Agent::ALL.iter().map(|a| shown_path(&a.dir(env))).collect();
         bail!(
-            "no agent found: none of ~/.claude, ~/.codex, ~/.cursor, ~/.gemini and ~/.config/opencode exists; name the agent, as in `pqc-anything setup cursor`"
+            "no agent found: none of {} exists; name the agent, as in `pqc-anything setup cursor`",
+            dirs.join(", ")
         );
     }
     Ok(chosen
@@ -184,7 +186,13 @@ fn claude(opts: &Options, env: &Env) -> Result<String, String> {
             .stdin(Stdio::null())
             .output()
     };
-    if !opts.remove && claude_cmd(&["mcp", "get", NAME]).is_ok_and(|o| o.status.success()) {
+    let listed = claude_cmd(&["mcp", "get", NAME]).is_ok_and(|o| o.status.success());
+    if opts.remove && !listed {
+        return Ok(format!(
+            "`claude mcp get {NAME}` does not list it; nothing to remove"
+        ));
+    }
+    if !opts.remove && listed {
         return Ok(format!(
             "already set up: `claude mcp get {NAME}` lists it; to replace it, run `claude mcp remove --scope user {NAME}`, then this again"
         ));
@@ -249,12 +257,43 @@ fn entry(agent: Agent, exe: &str) -> (&'static [&'static str], Value) {
     }
 }
 
-/// The new text of the file, or `None` when it already holds what was asked.
-fn edit_json(text: &str, keys: &[&str], entry: Option<&Value>) -> Result<Option<String>, String> {
+/// What a change did: the line's verb.
+type Done = &'static str;
+
+/// The new text and what changed, or `None` when the file already holds what was asked. A text
+/// that cannot be made is an error, never an empty file.
+fn rendered<E: std::fmt::Display>(
+    done: Option<Done>,
+    render: impl FnOnce() -> Result<String, E>,
+) -> Result<Option<(String, Done)>, String> {
+    let Some(done) = done else { return Ok(None) };
+    render()
+        .map(|t| Some((t, done)))
+        .map_err(|e| format!("the new text could not be made ({e})"))
+}
+
+/// What inserting or removing our entry in `servers` does.
+fn change<V: PartialEq>(old: Option<&V>, new: Option<&V>) -> Option<Done> {
+    match (old, new) {
+        (Some(o), Some(n)) if o == n => None,
+        (Some(_), Some(_)) => Some("replaced the existing entry in"),
+        (None, Some(_)) => Some("added to"),
+        (Some(_), None) => Some("removed from"),
+        (None, None) => None,
+    }
+}
+
+fn edit_json(
+    text: &str,
+    keys: &[&str],
+    entry: Option<&Value>,
+) -> Result<Option<(String, Done)>, String> {
     let mut doc: Value = if text.trim().is_empty() {
         json!({})
     } else {
-        serde_json::from_str(text).map_err(|e| e.to_string())?
+        serde_json::from_str(text).map_err(|e| {
+            format!("it does not parse as plain JSON, and setup does not edit comments or trailing commas ({e})")
+        })?
     };
     let mut at = &mut doc;
     for k in keys {
@@ -269,27 +308,30 @@ fn edit_json(text: &str, keys: &[&str], entry: Option<&Value>) -> Result<Option<
     let servers = at
         .as_object_mut()
         .ok_or_else(|| format!("`{}` is not an object", keys.join(".")))?;
-    let changed = match entry {
-        Some(e) if servers.get(NAME) == Some(e) => false,
-        Some(e) => {
-            servers.insert(NAME.to_string(), e.clone());
-            true
-        }
-        None => servers.remove(NAME).is_some(),
+    let done = change(servers.get(NAME), entry);
+    match entry {
+        Some(e) => servers.insert(NAME.to_string(), e.clone()),
+        None => servers.remove(NAME),
     };
-    Ok(changed.then(|| serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n"))
+    rendered(done, || {
+        serde_json::to_string_pretty(&doc).map(|t| t + "\n")
+    })
 }
 
-/// The same for TOML. Comments in the file are not kept; the backup keeps them.
-fn edit_toml(text: &str, keys: &[&str], entry: Option<&Value>) -> Result<Option<String>, String> {
+/// The same for TOML. Comments in the file are not kept; the first backup keeps them.
+fn edit_toml(
+    text: &str,
+    keys: &[&str],
+    entry: Option<&Value>,
+) -> Result<Option<(String, Done)>, String> {
     // The line number only: the error's own text quotes the line, which may hold a token.
     let mut doc: toml::Table = text.parse().map_err(|e: toml::de::Error| match e.span() {
         Some(s) => format!(
-            "line {}: {}",
+            "it does not parse as TOML, line {}: {}",
             text.get(..s.start).unwrap_or(text).matches('\n').count() + 1,
             e.message()
         ),
-        None => e.message().to_string(),
+        None => format!("it does not parse as TOML: {}", e.message()),
     })?;
     let entry = entry
         .map(|e| toml::Value::try_from(e).map_err(|e| e.to_string()))
@@ -305,15 +347,12 @@ fn edit_toml(text: &str, keys: &[&str], entry: Option<&Value>) -> Result<Option<
             .as_table_mut()
             .ok_or_else(|| format!("`{k}` is not a table"))?;
     }
-    let changed = match entry {
-        Some(e) if at.get(NAME) == Some(&e) => false,
-        Some(e) => {
-            at.insert(NAME.to_string(), e);
-            true
-        }
-        None => at.remove(NAME).is_some(),
+    let done = change(at.get(NAME), entry.as_ref());
+    match entry {
+        Some(e) => at.insert(NAME.to_string(), e),
+        None => at.remove(NAME),
     };
-    Ok(changed.then(|| toml::to_string(&doc).unwrap_or_default()))
+    rendered(done, || toml::to_string(&doc))
 }
 
 /// The entry as it appears in the file, alone: what a dry run shows and a person would add.
@@ -362,57 +401,80 @@ fn file_agent(agent: Agent, opts: &Options, env: &Env) -> Result<String, String>
     let verb = if opts.remove { "remove" } else { "add" };
     let new = edited.map_err(|e| {
         format!(
-            "{shown} does not parse ({}), so it was left alone; edit it by hand to {verb}:{}",
+            "{shown} was left alone: {}; edit it by hand to {verb}:{}",
             escape(&e),
             snippet(agent, keys, &ours)
         )
     })?;
-    let Some(new) = new else {
+    let Some((new, done)) = new else {
         return Ok(if opts.remove {
             format!("{NAME} is not in {shown}; nothing to remove")
         } else {
             format!("already set up in {shown}")
         });
     };
+    let comments = if agent == Agent::Codex && text.contains('#') {
+        " (its comments are not kept: the original stays in the .pqc-anything.bak)"
+    } else {
+        ""
+    };
     if opts.dry_run {
-        let to = if opts.remove { "remove from" } else { "add to" };
         return Ok(format!(
-            "would {to} {shown}:{}",
+            "would have {done} {shown}{comments}:{}",
             snippet(agent, keys, &ours)
         ));
     }
-    let had_file = !text.is_empty() || file.exists();
-    write(&file, &new, had_file).map_err(|e| {
+    let bak = write(&file, &new).map_err(|e| {
         format!(
             "cannot write {shown}: {}; check that you can write there",
             escape(&e.to_string())
         )
     })?;
-    let done = if opts.remove {
-        "removed from"
-    } else {
-        "added to"
-    };
-    Ok(if had_file {
-        format!("{done} {shown}; the old file is {shown}.pqc-anything.bak")
-    } else {
-        format!("{done} {shown}")
+    Ok(match bak {
+        Some(b) => format!(
+            "{done} {shown}{comments}; the original is kept in {}",
+            shown_path(&b)
+        ),
+        None => format!("{done} {shown}"),
     })
 }
 
-/// Copies the old file to `<file>.pqc-anything.bak`, then replaces the file in one rename.
-fn write(file: &Path, text: &str, had_file: bool) -> std::io::Result<()> {
-    let dir = file.parent().unwrap_or(Path::new("."));
+/// Replaces the file in one rename, through a link to the file it points at. The first change
+/// copies the user's original to `<file>.pqc-anything.bak`; a later change keeps that copy.
+/// Returns the backup's path when there is one.
+fn write(file: &Path, text: &str) -> std::io::Result<Option<PathBuf>> {
+    let mut bak = file.as_os_str().to_owned();
+    bak.push(".pqc-anything.bak");
+    let bak = PathBuf::from(bak);
+    let old = std::fs::metadata(file).ok();
+    if old.is_some() && !bak.exists() {
+        std::fs::copy(file, &bak)?;
+    }
+    // A link made by a dotfiles tool stays a link: the file it points at is replaced.
+    let target = match std::fs::symlink_metadata(file) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(file)?,
+        _ => file.to_path_buf(),
+    };
+    let dir = target.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(text.as_bytes())?;
-    if had_file {
-        let mut bak = file.as_os_str().to_owned();
-        bak.push(".pqc-anything.bak");
-        std::fs::copy(file, &bak)?;
-        tmp.as_file()
-            .set_permissions(std::fs::metadata(file)?.permissions())?;
+    if let Some(m) = &old {
+        tmp.as_file().set_permissions(m.permissions())?;
     }
-    tmp.persist(file).map_err(|e| e.error)?;
-    Ok(())
+    tmp.as_file().sync_all()?;
+    tmp.persist(&target).map_err(|e| e.error)?;
+    Ok(bak.exists().then_some(bak))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rendered;
+
+    #[test]
+    fn a_text_that_cannot_be_made_is_an_error_not_an_empty_file() {
+        let r = rendered(Some("added to"), || Err::<String, _>("no"));
+        assert_eq!(r.unwrap_err(), "the new text could not be made (no)");
+        assert_eq!(rendered(None, || Ok::<_, String>("x".into())), Ok(None));
+    }
 }

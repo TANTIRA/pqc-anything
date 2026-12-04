@@ -658,7 +658,12 @@ fn shown(s: &str) -> String {
     let mut out = String::from("\"");
     let mut len = 1;
     for c in s.chars() {
-        let e: String = c.escape_debug().collect();
+        // As `{:?}` on a string: `'` stays as it is.
+        let e: String = if c == '\'' {
+            c.into()
+        } else {
+            c.escape_debug().collect()
+        };
         len += e.chars().count();
         if len > 119 {
             break;

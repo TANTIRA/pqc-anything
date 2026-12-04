@@ -128,6 +128,8 @@ claude plugin install pqc-anything@pqc-anything
 The plugin also starts the MCP server as `pqc-anything mcp` in the project
 that Claude Code has open, so the tools work on that project. The plugin
 does not install the binary: install it first, as [Install](#install) says.
+With the plugin installed, `pqc-anything setup claude` adds a second
+server to Claude Code, so use one or the other.
 
 To start the server yourself, run `pqc-anything mcp` in the repository to
 scan. It reads requests on stdin and writes replies on stdout.

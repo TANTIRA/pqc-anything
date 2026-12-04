@@ -150,6 +150,13 @@ fn add_again_and_remove_keep_every_other_key() {
             "{}: after --remove",
             case.agent
         );
+        // The backup still holds the user's original after a second change.
+        assert_eq!(
+            std::fs::read_to_string(&bak).unwrap(),
+            case.fixture,
+            "{}: .bak after --remove",
+            case.agent
+        );
     }
 }
 
@@ -224,20 +231,69 @@ fn claude_without_the_cli_prints_the_command_and_writes_nothing() {
     assert!(snapshot(home.path()).is_empty(), "{out}");
 }
 
+/// A configuration file kept as a link (a dotfiles tool) stays a link; its target gets the entry.
 #[cfg(unix)]
 #[test]
-fn claude_with_the_cli_runs_mcp_add() {
-    use std::os::unix::fs::PermissionsExt;
+fn a_linked_config_file_is_written_through_the_link() {
     let home = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let case = &CASES[0];
+    std::fs::create_dir(home.path().join("dotfiles")).unwrap();
+    let target = home.path().join("dotfiles/mcp.json");
+    std::fs::write(&target, case.fixture).unwrap();
+    std::fs::create_dir(home.path().join(".cursor")).unwrap();
+    let link = home.path().join(case.file);
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let (out, code) = setup(home.path(), empty.path(), &["setup", "cursor"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link stays: {out}"
+    );
+    let mut doc = parse(case, &std::fs::read_to_string(&target).unwrap());
+    assert!(
+        servers(case, &mut doc).contains_key("pqc-anything"),
+        "{out}"
+    );
+}
+
+/// A fake `claude`: `mcp get` exits 1 until `mcp add` ran; every other call records its arguments.
+#[cfg(unix)]
+fn fake_claude() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
     let bin = tempfile::tempdir().unwrap();
     let fake = bin.path().join("claude");
     std::fs::write(
         &fake,
-        // As the real CLI: `mcp get` exits 1 for a server it does not have.
-        "#!/bin/sh\nif [ \"$2\" = get ]; then [ -f \"$HOME/claude-args\" ]; exit $?; fi\nprintf '%s\\n' \"$@\" > \"$HOME/claude-args\"\n",
+        "#!/bin/sh\nif [ \"$2\" = get ]; then [ -f \"$HOME/claude-added\" ]; exit $?; fi\n\
+         [ \"$2\" = add ] && : > \"$HOME/claude-added\"\n\
+         printf '%s\\n' \"$@\" > \"$HOME/claude-args\"\n",
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_remove_of_a_server_never_added_is_nothing_to_remove() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = fake_claude();
+    let (out, code) = setup(home.path(), bin.path(), &["setup", "claude", "--remove"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("nothing to remove"), "{out}");
+    assert!(!home.path().join("claude-args").exists(), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_with_the_cli_runs_mcp_add() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = fake_claude();
 
     let (out, code) = setup(home.path(), bin.path(), &["setup", "claude", "--dry-run"]);
     assert_eq!(code, 0, "{out}");
@@ -266,6 +322,14 @@ fn claude_with_the_cli_runs_mcp_add() {
     let (out, code) = setup(home.path(), bin.path(), &["setup", "claude"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("already set up"), "{out}");
+
+    let (out, code) = setup(home.path(), bin.path(), &["setup", "claude", "--remove"]);
+    assert_eq!(code, 0, "{out}");
+    let args = std::fs::read_to_string(home.path().join("claude-args")).unwrap();
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        ["mcp", "remove", "--scope", "user", "pqc-anything"]
+    );
 }
 
 /// As a project-scope server `${CLAUDE_PROJECT_DIR}` stays literal and the server exits 3.

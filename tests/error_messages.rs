@@ -155,8 +155,11 @@ const REASONS: [(&str, &[&str]); 14] = [
         &[
             "the value that should hold `{k}` is not an object",
             "`{}` is not an object",
-            "line {}: {}",
             "`{k}` is not a table",
+            "the new text could not be made ({e})",
+            "it does not parse as plain JSON, and setup does not edit comments or trailing commas ({e})",
+            "it does not parse as TOML, line {}: {}",
+            "it does not parse as TOML: {}",
         ],
     ),
 ];
