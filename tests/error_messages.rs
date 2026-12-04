@@ -50,7 +50,7 @@ const NOT_MESSAGES: [&str; 9] = [
 
 /// Texts that are not errors by themselves, named by file. They say why, not what to do: a
 /// report shows them as reasons or notes, or a caller wraps them in an error with its own advice.
-const REASONS: [(&str, &[&str]); 13] = [
+const REASONS: [(&str, &[&str]); 14] = [
     // The verdict's "approvals ignored" lines.
     (
         "src/gate/mod.rs",
@@ -147,6 +147,16 @@ const REASONS: [(&str, &[&str]); 13] = [
             "signature does not verify with the issuer's public key",
             "file is empty",
             "file has no certificate in PEM",
+        ],
+    ),
+    // Why a configuration file was left alone; `setup` adds "edit it by hand to add".
+    (
+        "src/setup.rs",
+        &[
+            "the value that should hold `{k}` is not an object",
+            "`{}` is not an object",
+            "line {}: {}",
+            "`{k}` is not a table",
         ],
     ),
 ];

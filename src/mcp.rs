@@ -653,7 +653,17 @@ fn inside(root: &Path, p: &str) -> Result<PathBuf, String> {
 }
 
 /// A client-given string, quoted with control characters escaped, and cut to 120 characters so
-/// that every message stays under 200.
+/// that every message stays under 200. The cut falls between escapes, before the closing quote.
 fn shown(s: &str) -> String {
-    format!("{s:?}").chars().take(120).collect()
+    let mut out = String::from("\"");
+    let mut len = 1;
+    for c in s.chars() {
+        let e: String = c.escape_debug().collect();
+        len += e.chars().count();
+        if len > 119 {
+            break;
+        }
+        out.push_str(&e);
+    }
+    out + "\""
 }

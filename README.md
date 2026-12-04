@@ -68,6 +68,40 @@ configuration, certificates and manifests; `scan --list-rules` prints every rule
 One Rust binary, usable as a CLI, as an MCP server, and through an agent
 skill that teaches the loop.
 
+## Install
+
+With Node.js, install the binary, then register its MCP server with your
+coding agents:
+
+```bash
+npm install -g pqc-anything
+```
+
+```bash
+pqc-anything setup
+```
+
+`setup` adds one MCP server entry, named `pqc-anything`, to each agent whose
+configuration directory exists: Claude Code (through `claude mcp add`),
+Codex, Cursor, Gemini CLI and OpenCode. Name agents to choose them, as in
+`pqc-anything setup cursor codex`. `--dry-run` shows each file and the
+change and writes nothing. `--remove` takes the entry out again. Every other
+setting in the file stays, and a changed file keeps its old copy as
+`<file>.pqc-anything.bak`. `setup` contacts no network.
+
+With Rust, from crates.io:
+
+```bash
+cargo install pqc-anything
+```
+
+Without either, download the archive for your platform from the
+[GitHub releases](https://github.com/TANTIRA/pqc-anything/releases), check
+it against `SHA256SUMS` in the same release, and put the `pqc-anything`
+binary on your `PATH`. Then run `pqc-anything setup`.
+
+To run the MCP server with no install, use `npx pqc-anything mcp`.
+
 ## Install the agent skill
 
 The skill teaches an agent the migration flow and the rules it must keep.
@@ -91,15 +125,9 @@ claude plugin marketplace add TANTIRA/pqc-anything
 claude plugin install pqc-anything@pqc-anything
 ```
 
-The plugin also starts the MCP server as
-`pqc-anything mcp --root <project directory>`, so the tools work on the
-project that Claude Code has open. The plugin does not install the binary.
-Install it first from a clone of this repository (there is no crates.io
-release):
-
-```bash
-cargo install --path .
-```
+The plugin also starts the MCP server as `pqc-anything mcp` in the project
+that Claude Code has open, so the tools work on that project. The plugin
+does not install the binary: install it first, as [Install](#install) says.
 
 To start the server yourself, run `pqc-anything mcp` in the repository to
 scan. It reads requests on stdin and writes replies on stdout.

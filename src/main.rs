@@ -188,6 +188,19 @@ enum Cmd {
         #[arg(long, value_name = "DIR", default_value = ".")]
         root: PathBuf,
     },
+    /// Register this binary's MCP server with Claude Code, Codex, Cursor, Gemini CLI and OpenCode.
+    /// Contacts no network; a changed file keeps a .pqc-anything.bak copy.
+    Setup {
+        /// The agents to set up (default: every agent whose configuration directory exists).
+        #[arg(value_enum, value_name = "AGENT")]
+        agents: Vec<pqc_anything::setup::Agent>,
+        /// Print each file and the exact change, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Remove the pqc-anything entry instead of adding it.
+        #[arg(long)]
+        remove: bool,
+    },
 }
 
 /// Writes the report. A reader that closed the pipe early (`| head -1`) is not an error.
@@ -374,6 +387,29 @@ fn run(cli: Cli) -> Result<ExitCode> {
         pqc_anything::mcp::serve(root, std::io::stdin().lock(), std::io::stdout().lock())?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Cmd::Setup {
+        agents,
+        dry_run,
+        remove,
+    } = &cli.command
+    {
+        use pqc_anything::setup;
+        let opts = setup::Options {
+            dry_run: *dry_run,
+            remove: *remove,
+        };
+        let results = setup::run(agents, &opts, &setup::Env::from_process()?)?;
+        let mut out: String = results.iter().map(|r| r.line.clone() + "\n").collect();
+        if !remove {
+            out += "skill: run `npx skills add TANTIRA/pqc-anything` to add the agent skill\n";
+        }
+        emit(&mut std::io::stdout(), &out)?;
+        return Ok(ExitCode::from(if results.iter().any(|r| r.failed) {
+            3
+        } else {
+            0
+        }));
+    }
     if let Cmd::Gate {
         base,
         head,
@@ -516,7 +552,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         list_rules,
     } = cli.command
     else {
-        unreachable!("`gate`, `check`, `mcp`, `fix`, `pcap`, `plan` and `probe` returned above")
+        unreachable!("every command but `scan` returned above")
     };
     let as_of = as_of_or_today(as_of)?;
     let tree = match &commit {

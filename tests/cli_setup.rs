@@ -1,0 +1,279 @@
+//! `pqc-anything setup`: every run uses a temporary home, so no test touches the real one.
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn exe() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_pqc-anything"))
+}
+
+/// Runs `pqc-anything <args>` with `home` as every home and config variable, and `path` as `PATH`.
+fn setup(home: &Path, path: &Path, args: &[&str]) -> (String, i32) {
+    let out = Command::new(exe())
+        .args(args)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("APPDATA", home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap();
+    (text, out.status.code().unwrap())
+}
+
+/// Every file under `dir`, path to bytes.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut m = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                m.insert(p.clone(), std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    m
+}
+
+struct Case {
+    agent: &'static str,
+    file: &'static str,
+    fixture: &'static str,
+}
+
+const CASES: [Case; 4] = [
+    Case {
+        agent: "cursor",
+        file: ".cursor/mcp.json",
+        fixture: r#"{"theme": "dark", "mcpServers": {"other": {"command": "other-server", "args": ["x"]}}}"#,
+    },
+    Case {
+        agent: "gemini",
+        file: ".gemini/settings.json",
+        fixture: r#"{"mcpServers": {"other": {"command": "node", "args": ["s.js"]}}, "theme": "Default"}"#,
+    },
+    Case {
+        agent: "opencode",
+        file: "opencode/opencode.json",
+        fixture: r#"{"$schema": "https://opencode.ai/config.json", "model": "a/b", "mcp": {"servers": {"other": {"type": "local", "command": ["other"]}}}}"#,
+    },
+    Case {
+        agent: "codex",
+        file: ".codex/config.toml",
+        fixture: "model = \"o3\"\n\n[mcp_servers.other]\ncommand = \"other\"\nargs = [\"x\"]\n",
+    },
+];
+
+/// The file as JSON (TOML converted), and the path to our entry.
+fn parse(case: &Case, text: &str) -> Value {
+    if case.file.ends_with(".toml") {
+        serde_json::to_value(text.parse::<toml::Table>().unwrap()).unwrap()
+    } else {
+        serde_json::from_str(text).unwrap()
+    }
+}
+
+fn servers<'a>(case: &Case, doc: &'a mut Value) -> &'a mut serde_json::Map<String, Value> {
+    let v = match case.agent {
+        "cursor" | "gemini" => &mut doc["mcpServers"],
+        "opencode" => &mut doc["mcp"]["servers"],
+        _ => &mut doc["mcp_servers"],
+    };
+    v.as_object_mut().unwrap()
+}
+
+fn expected_entry(case: &Case, exe: &str) -> Value {
+    match case.agent {
+        "cursor" => json!({"type": "stdio", "command": exe, "args": ["mcp"]}),
+        "opencode" => json!({"type": "local", "command": [exe, "mcp"]}),
+        _ => json!({"command": exe, "args": ["mcp"]}),
+    }
+}
+
+fn canon(p: &str) -> String {
+    std::fs::canonicalize(p)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn add_again_and_remove_keep_every_other_key() {
+    for case in &CASES {
+        let home = tempfile::tempdir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        let file = home.path().join(case.file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, case.fixture).unwrap();
+
+        let (out, code) = setup(home.path(), empty.path(), &["setup", case.agent]);
+        assert_eq!(code, 0, "{}: {out}", case.agent);
+        let mut doc = parse(case, &std::fs::read_to_string(&file).unwrap());
+        let mut ours = servers(case, &mut doc).remove("pqc-anything").unwrap();
+        // The binary path, compared after resolving links on both sides.
+        let command = match case.agent {
+            "opencode" => &mut ours["command"][0],
+            _ => &mut ours["command"],
+        };
+        *command = Value::String(canon(command.as_str().unwrap()));
+        assert_eq!(
+            ours,
+            expected_entry(case, &canon(exe().to_str().unwrap())),
+            "{}",
+            case.agent
+        );
+        assert_eq!(doc, parse(case, case.fixture), "{}: other keys", case.agent);
+        let bak = home.path().join(format!("{}.pqc-anything.bak", case.file));
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), case.fixture);
+
+        let before = std::fs::read(&file).unwrap();
+        let (out, code) = setup(home.path(), empty.path(), &["setup", case.agent]);
+        assert_eq!(code, 0, "{}: {out}", case.agent);
+        assert!(out.contains("already set up"), "{}: {out}", case.agent);
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{}", case.agent);
+
+        let (out, code) = setup(
+            home.path(),
+            empty.path(),
+            &["setup", case.agent, "--remove"],
+        );
+        assert_eq!(code, 0, "{}: {out}", case.agent);
+        assert_eq!(
+            parse(case, &std::fs::read_to_string(&file).unwrap()),
+            parse(case, case.fixture),
+            "{}: after --remove",
+            case.agent
+        );
+    }
+}
+
+#[test]
+fn dry_run_writes_nothing_and_shows_the_change() {
+    for case in &CASES {
+        let home = tempfile::tempdir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        let file = home.path().join(case.file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, case.fixture).unwrap();
+        let before = snapshot(home.path());
+        let (out, code) = setup(
+            home.path(),
+            empty.path(),
+            &["setup", case.agent, "--dry-run"],
+        );
+        assert_eq!(code, 0, "{}: {out}", case.agent);
+        assert_eq!(snapshot(home.path()), before, "{}", case.agent);
+        assert!(
+            out.contains(case.file),
+            "{}: names the file: {out}",
+            case.agent
+        );
+        assert!(out.contains("pqc-anything"), "{}: {out}", case.agent);
+        assert!(out.contains("mcp"), "{}: {out}", case.agent);
+    }
+}
+
+#[test]
+fn a_file_that_does_not_parse_is_left_alone() {
+    for case in &CASES {
+        let home = tempfile::tempdir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        let file = home.path().join(case.file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{ not = valid [\n").unwrap();
+        let before = snapshot(home.path());
+        let (out, code) = setup(home.path(), empty.path(), &["setup", case.agent]);
+        assert_eq!(code, 3, "{}: {out}", case.agent);
+        assert!(out.contains("edit it by hand"), "{}: {out}", case.agent);
+        assert_eq!(snapshot(home.path()), before, "{}", case.agent);
+    }
+}
+
+#[test]
+fn with_no_agent_named_only_present_agents_are_set_up() {
+    let home = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join(".cursor")).unwrap();
+    std::fs::create_dir(home.path().join(".gemini")).unwrap();
+    let (out, code) = setup(home.path(), empty.path(), &["setup"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(home.path().join(".cursor/mcp.json").is_file(), "{out}");
+    assert!(home.path().join(".gemini/settings.json").is_file(), "{out}");
+    assert!(!home.path().join(".codex").exists(), "{out}");
+    assert!(!home.path().join("opencode").exists(), "{out}");
+    assert!(!home.path().join(".claude").exists(), "{out}");
+    assert!(out.contains("npx skills add TANTIRA/pqc-anything"), "{out}");
+}
+
+#[test]
+fn claude_without_the_cli_prints_the_command_and_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let (out, code) = setup(home.path(), empty.path(), &["setup", "claude"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("claude mcp add --scope user pqc-anything -- "),
+        "{out}"
+    );
+    assert!(snapshot(home.path()).is_empty(), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_with_the_cli_runs_mcp_add() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let fake = bin.path().join("claude");
+    std::fs::write(
+        &fake,
+        // As the real CLI: `mcp get` exits 1 for a server it does not have.
+        "#!/bin/sh\nif [ \"$2\" = get ]; then [ -f \"$HOME/claude-args\" ]; exit $?; fi\nprintf '%s\\n' \"$@\" > \"$HOME/claude-args\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (out, code) = setup(home.path(), bin.path(), &["setup", "claude", "--dry-run"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!home.path().join("claude-args").exists(), "dry run: {out}");
+
+    let (out, code) = setup(home.path(), bin.path(), &["setup", "claude"]);
+    assert_eq!(code, 0, "{out}");
+    let args = std::fs::read_to_string(home.path().join("claude-args")).unwrap();
+    let mut args: Vec<String> = args.lines().map(str::to_owned).collect();
+    assert_eq!(args.len(), 8, "{args:?}");
+    args[6] = canon(&args[6]);
+    assert_eq!(
+        args,
+        [
+            "mcp",
+            "add",
+            "--scope",
+            "user",
+            "pqc-anything",
+            "--",
+            &canon(exe().to_str().unwrap()),
+            "mcp"
+        ]
+    );
+
+    let (out, code) = setup(home.path(), bin.path(), &["setup", "claude"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("already set up"), "{out}");
+}
+
+/// As a project-scope server `${CLAUDE_PROJECT_DIR}` stays literal and the server exits 3.
+#[test]
+fn the_repository_mcp_json_runs_mcp_with_no_other_argument() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(".mcp.json")).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["mcpServers"]["pqc-anything"]["command"], "pqc-anything");
+    assert_eq!(v["mcpServers"]["pqc-anything"]["args"], json!(["mcp"]));
+}

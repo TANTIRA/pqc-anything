@@ -27,6 +27,7 @@ pqc-anything --help
 | `check <id>` | fast, partial feedback on one finding while you work |
 | `fix <id>` | for one finding: a patch that adds the post-quantum kind beside the old one, judged before it is written |
 | `gate` | compare a change with its base commit: allow, ask or deny |
+| `setup` | register the MCP server with Claude Code, Codex, Cursor, Gemini CLI and OpenCode |
 
 If a command is missing, say so to the human. Do not replace the referee
 with your own judgement, and do not report a migration as verified.

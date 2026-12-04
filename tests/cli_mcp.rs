@@ -287,6 +287,31 @@ fn scan_refuses_unknown_arguments() {
     }
 }
 
+/// C-1: a long name is cut after it is escaped, never inside an escape, and keeps both quotes.
+#[test]
+fn a_long_shown_name_keeps_its_quotes_and_whole_escapes() {
+    let d = fixture();
+    let key = format!("{}\u{1}yyy", "x".repeat(117));
+    let mut args = serde_json::Map::new();
+    args.insert(key, json!(1));
+    let (out, _, _) = session(d.path(), &[call(1, Value::Object(args))]);
+    let (err, msg) = result(&out, 0);
+    assert!(err);
+    let msg = msg.as_str().unwrap();
+    assert!(msg.chars().count() < 200, "{msg}");
+    let quoted = msg
+        .strip_prefix("unknown argument \"")
+        .and_then(|m| m.split_once("\"; remove it"))
+        .unwrap_or_else(|| panic!("both quotes: {msg}"))
+        .0;
+    for (i, _) in quoted.match_indices("\\u") {
+        assert!(
+            quoted[i..].starts_with("\\u{") && quoted[i..].contains('}'),
+            "broken escape: {msg}"
+        );
+    }
+}
+
 #[test]
 fn bad_input_gets_protocol_errors() {
     let d = fixture();
