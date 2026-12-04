@@ -39,7 +39,8 @@ const write = (dir, pkg) => {
 main.version = version;
 main.optionalDependencies = {};
 for (const [target, os, cpu] of TARGETS) {
-  const name = `pqc-anything-${os}-${cpu}`;
+  // npm's spam check refuses new names with "win32", so the Windows package says "windows".
+  const name = `pqc-anything-${os === 'win32' ? 'windows' : os}-${cpu}`;
   const exe = os === 'win32' ? 'pqc-anything.exe' : 'pqc-anything';
   const from = join(binDir, target, exe);
   if (!existsSync(from)) {
