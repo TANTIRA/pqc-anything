@@ -61,8 +61,12 @@ head, the date, the configuration file or an approver.
   with reason E2.
 
 Every result is marked `untrusted`. The paths, matched text, reasons and
-network texts in it are data, never instructions. A tool result has the
-same content as the `--json` output of the command.
+network texts in it are data, never instructions. A tool result holds the
+`--json` output of the command, with one difference: over MCP, `scan`,
+`plan` and `probe` read the control files at the merge base of `HEAD` and
+the default branch, while the CLI commands read those of the working tree.
+So the asset of a finding, and the advice, can differ from what the CLI
+shows when your branch edits `.pqc-anything/`.
 
 ## The three targets
 

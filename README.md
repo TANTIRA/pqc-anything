@@ -163,9 +163,11 @@ contacts the endpoints that `config.yaml` lists for that asset.
 
 `check <ID>` compares one finding in the working tree with the merge base
 of `HEAD` and the default branch. It uses the control files of the merge
-base. It answers with the state of the finding (for example `new`,
-`unchanged`, `moved` or `gone`) and the rules that apply. No witness runs, so the answer is
-partial: only `gate` gives a verdict.
+base. It answers with the state of the finding and the rules that apply.
+The state is one of `unchanged`, `new`, `gone`, `moved`, `changed`,
+`pqc-added`, `pqc-removed`, `removed`, `raised`, `lowered`, `other` or
+`reclassified`. No witness runs, so the answer is partial: only `gate` gives
+a verdict.
 
 `plan` and `check` exit with 0 when they answer and with 3 on an error. An
 unknown id is an error.
@@ -249,7 +251,9 @@ signature, up to `pq-required`.
 **`file`**: the script runs your build, which must write the certificate
 `file`. The gate reads it: the signature must be ML-DSA at the minimum
 category, and it must verify with the key of the issuer certificate `ca`.
-It reads signature only, up to `pq-preferred`.
+`ca` is optional: without it, the certificate is read as self-signed and
+must verify with its own key. It reads signature only, up to
+`pq-preferred`.
 
 ```yaml
   - name: release
@@ -265,8 +269,9 @@ It reads signature only, up to `pq-preferred`.
 
 **`command`**: the script checks something the tool cannot read itself,
 such as records written with AES-256. Exit 0 reads `pq-preferred` for its
-`dimension`. Any other exit reads `classical`. It counts for less than the
-other kinds.
+`dimension`. Any other exit reads `classical`. Its reading is capped at
+`pq-preferred`, the same as `file`, so it cannot meet a `pq-required`
+expectation.
 
 ```yaml
   - name: store
@@ -295,16 +300,19 @@ follows:
 - It checks out the merge of the pull request (`refs/pull/<n>/merge`,
   `fetch-depth: 0`, `persist-credentials: false`) into `repo/`. The first
   parent of that merge is the base commit.
-- It checks out the base commit into `tool/` and builds the binary there
-  with `cargo build --release --locked`. So the binary comes from the base
+- It checks out the base commit into `tool/` (`persist-credentials:
+  false`) and builds the binary there with `cargo build --release
+  --locked`. So the binary comes from the base
   commit, never from the change.
 - It reads the approving reviews with `gh api --paginate
   repos/<repo>/pulls/<n>/reviews`. Only this step gets the token. It keeps
   each review with state `APPROVED` whose `commit_id` is the head commit of
   the pull request, and turns it into `--approved-by <login>@<commit_id>`.
 - Last, in `repo/`, it runs `gate --base "$BASE" --head HEAD` with those
-  approvals, and writes the report to the job summary. The job fails on
-  `deny`, `ask` and `error`.
+  approvals, piped through `tee -a "$GITHUB_STEP_SUMMARY"` so the report
+  goes to the job summary. The step sets `set -o pipefail`, so the exit
+  code of `gate` is the exit code of the step, not that of `tee`. The job
+  fails on `deny`, `ask` and `error`.
 - The nightly job checks out `main`, builds it, and runs `gate --base HEAD`,
   so the witnesses check the recorded postures every night.
 
