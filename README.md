@@ -23,6 +23,8 @@ never a silent pass.
 
 ## Quick start
 
+[![PQC Anything MCP server](https://mcprush.com/badge/pqc-anything-mcp/card.svg)](https://mcprush.com/to/pqc-anything-mcp?ref=badge)
+
 ### Install the binary
 
 <!-- readme-test: install -->
